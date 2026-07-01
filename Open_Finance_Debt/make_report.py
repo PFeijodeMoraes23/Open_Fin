@@ -1,0 +1,678 @@
+"""make_report.py — build the Open_Finance_Debt results report (figures + stats) and a PDF.
+
+Author: Pedro Feijo de Moraes
+
+Loads the processed panels, computes descriptive statistics, renders time-evolution
+figures (matplotlib), assembles REPORT.md (with embedded figures, tables, captions and
+data sources), and compiles it to REPORT.pdf via headless Chromium (Playwright).
+
+Run AFTER the scrapers/panels (scrape_2..10, panel_1, panel_2). Missing inputs are
+skipped gracefully.
+
+Usage (from Open-Finance/Code/):
+    python Open_Finance_Debt/make_report.py
+"""
+from __future__ import annotations
+
+import logging
+import sys
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+try:
+    from utils.venv_guard import ensure_project_venv
+    ensure_project_venv(__file__, quiet=True)
+except Exception:
+    pass
+from utils import paths  # noqa: E402
+
+import re  # noqa: E402
+import matplotlib  # noqa: E402
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
+import pandas as pd  # noqa: E402
+
+PROC = paths.PROCESSED
+SUB = Path(__file__).resolve().parent
+# Report deliverables live OUTSIDE the Code repo, in Open-Finance/Drafts/Open_Finance_Debt.
+DRAFTS = paths.OPEN_FINANCE / "Drafts" / "Open_Finance_Debt"
+FIGS = DRAFTS / "figures"
+plt.rcParams.update({"figure.dpi": 130, "font.size": 10, "axes.grid": True,
+                     "grid.alpha": 0.3, "axes.titlesize": 12})
+log = logging.getLogger("report")
+
+
+def _setup_logging() -> None:
+    paths.ensure_dirs(); FIGS.mkdir(parents=True, exist_ok=True)
+    log.setLevel(logging.INFO)
+    fmt = logging.Formatter("%(asctime)s %(levelname)-7s %(message)s")
+    fh = RotatingFileHandler(paths.LOGS / "report.log", maxBytes=5_000_000, backupCount=3, encoding="utf-8")
+    fh.setFormatter(fmt)
+    ch = logging.StreamHandler(sys.stdout); ch.setFormatter(fmt)
+    log.handlers[:] = [fh, ch]
+
+
+def load(name: str, **kw):
+    p = PROC / name
+    if not p.exists():
+        log.warning("missing %s", name); return None
+    return pd.read_csv(p, **kw)
+
+
+def md_table(df: pd.DataFrame, floatfmt=",.1f") -> str:
+    return df.to_markdown(index=False, floatfmt=floatfmt)
+
+
+def save(fig, fname: str) -> str:
+    path = FIGS / fname
+    fig.tight_layout(); fig.savefig(path, bbox_inches="tight"); plt.close(fig)
+    log.info("fig %s", fname)
+    return f"figures/{fname}"
+
+
+FIG = []   # list of (relpath, caption, source)
+
+
+def add_fig(rel, caption, source):
+    FIG.append((rel, caption, source))
+
+
+# --------------------------------------------------------------------------- #
+# Figures
+# --------------------------------------------------------------------------- #
+def fig_national_sgs():
+    sgs = load("bcb_sgs_panel.csv", parse_dates=["date"])
+    if sgs is None:
+        return
+    want = {29034: "Comprometimento (serviço, incl. hab.)", 29035: "Comprometimento (ex-hab.)",
+            29037: "Endividamento (incl. hab.)", 29038: "Endividamento (ex-hab.)"}
+    fig, ax = plt.subplots(figsize=(8, 4))
+    for code, lab in want.items():
+        s = sgs[sgs["series_code"] == code]
+        if not s.empty:
+            ax.plot(s["date"], s["value"], label=lab, lw=1.6)
+    ax.set_title("Household debt burden — Brazil (BCB SGS)")
+    ax.set_ylabel("% of income"); ax.legend(fontsize=8)
+    add_fig(save(fig, "f1_national_sgs.png"),
+            "National comprometimento de renda (debt-service-to-income) and endividamento "
+            "(debt-stock-to-income) das famílias, with and without housing credit.",
+            "BCB SGS series 29034/29035/29037/29038 (monthly, from 2005) — scrape_6_bcb_sgs.py.")
+
+
+def fig_validation():
+    sgs = load("bcb_sgs_panel.csv", parse_dates=["date"])
+    bur = load("constructed_debt_burden_uf.csv")
+    if sgs is None or bur is None:
+        return
+    sgs["year"] = sgs["date"].dt.year
+    off_end = sgs[sgs["series_code"] == 29037].groupby("year")["value"].mean()
+    off_cmp = sgs[sgs["series_code"] == 29034].groupby("year")["value"].mean()
+    con = bur.groupby("year").apply(
+        lambda x: pd.Series({"end": 100 * x["carteira_pf"].sum() / x["income_aggregate_annual"].sum(),
+                             "cmp": 100 * x["debt_service_principal_12m"].sum() / x["income_aggregate_annual"].sum()}),
+        include_groups=False)
+    fig, axes = plt.subplots(1, 2, figsize=(9.5, 3.8))
+    axes[0].plot(off_end.index, off_end.values, "k-o", ms=3, label="BCB official (SGS 29037)")
+    axes[0].plot(con.index, con["end"], "C0--s", ms=3, label="Constructed (SCR/IBGE)")
+    axes[0].set_title("Endividamento — national"); axes[0].set_ylabel("% of income"); axes[0].legend(fontsize=8)
+    axes[1].plot(off_cmp.index, off_cmp.values, "k-o", ms=3, label="BCB official (SGS 29034)")
+    axes[1].plot(con.index, con["cmp"], "C1--s", ms=3, label="Constructed principal (SCR/IBGE)")
+    axes[1].set_title("Comprometimento — national"); axes[1].legend(fontsize=8)
+    add_fig(save(fig, "f2_validation.png"),
+            "Validation of the constructed national aggregates against BCB's official series. "
+            "Endividamento tracks closely; the constructed comprometimento uses SCR principal "
+            "due ≤12m (a stock-flow proxy), so it differs in level from the official service ratio.",
+            "BCB SGS (29037/29034) vs constructed_debt_burden_uf (panel_2) — scrape_6 + panel_1/2.")
+
+
+def fig_endividamento_uf():
+    bur = load("constructed_debt_burden_uf.csv")
+    if bur is None:
+        return
+    fig, ax = plt.subplots(figsize=(8, 4.2))
+    for uf, g in bur.groupby("uf"):
+        ax.plot(g["year"], g["endividamento_pct"], color="0.7", lw=0.7)
+    nat = bur.groupby("year").apply(
+        lambda x: 100 * x["carteira_pf"].sum() / x["income_aggregate_annual"].sum(), include_groups=False)
+    ax.plot(nat.index, nat.values, "k-", lw=2.2, label="National (implied)")
+    for uf in ["SP", "MT", "DF"]:
+        g = bur[bur["uf"] == uf]
+        ax.plot(g["year"], g["endividamento_pct"], lw=1.8, label=uf)
+    ax.set_title("Constructed endividamento (debt-to-income) by UF")
+    ax.set_ylabel("% of annual income"); ax.legend(fontsize=8, ncol=2)
+    add_fig(save(fig, "f3_endividamento_uf.png"),
+            "Household debt-to-income by state (grey = each UF; black = implied national; "
+            "SP/MT/DF highlighted). Agribusiness states run high (rural-producer credit is PF).",
+            "constructed_debt_burden_uf (panel_2): SCR PF carteira ÷ IBGE SIDRA 7437 income × 6579 population.")
+
+
+def fig_burden_uf_latest():
+    bur = load("constructed_debt_burden_uf.csv")
+    if bur is None:
+        return
+    yr = int(bur["year"].max())
+    d = bur[bur["year"] == yr].sort_values("comprometimento_total_pct")
+    fig, ax = plt.subplots(figsize=(7, 6.5))
+    ax.barh(d["uf"], d["comprometimento_total_pct"], color="C3")
+    ax.set_title(f"Constructed comprometimento (total, w/ interest) by UF — {yr}")
+    ax.set_xlabel("% of annual income")
+    add_fig(save(fig, "f4_comprometimento_uf_latest.png"),
+            f"Constructed comprometimento de renda (principal due ≤12m + interest) by state, {yr}. "
+            "Interest uses the national average credit rate (SGS 20783).",
+            "constructed_debt_burden_uf (panel_2) + SGS 20783 — panel_2_endividamento_uf.py.")
+
+
+def fig_modalidade():
+    mod = load("scr_carteira_by_modalidade.csv", parse_dates=["date"])
+    if mod is None:
+        return
+    pf = mod[mod["cliente"].astype(str).str.upper() == "PF"].copy()
+    last = pf[pf["date"] == pf["date"].max()]
+    top = last.groupby("modalidade")["carteira_ativa"].sum().nlargest(6).index.tolist()
+    fig, ax = plt.subplots(figsize=(8.5, 4.4))
+    for m in top:
+        g = pf[pf["modalidade"] == m].groupby("date")["carteira_ativa"].sum() / 1e9
+        ax.plot(g.index, g.values, lw=1.6, label=str(m).replace("PF - ", "")[:28])
+    ax.set_title("SCR household (PF) credit by modalidade — top 6")
+    ax.set_ylabel("Carteira ativa (R$ bilhões)"); ax.legend(fontsize=8)
+    add_fig(save(fig, "f5_modalidade.png"),
+            "Evolution of household (PF) active credit portfolio by the six largest credit "
+            "modalities (e.g. consignado, cartão de crédito, veículos, habitacional).",
+            "scr_carteira_by_modalidade (panel_1) from BCB SCR.data, 2012→2026.")
+
+
+def fig_inadimplencia():
+    cli = load("scr_carteira_by_uf_cliente.csv", parse_dates=["date"])
+    if cli is None:
+        return
+    g = cli.groupby(["date", "cliente"]).agg(v=("vencido15", "sum"), c=("carteira_ativa", "sum")).reset_index()
+    g["inad"] = 100 * g["v"] / g["c"]
+    fig, ax = plt.subplots(figsize=(8, 4))
+    for cl, gg in g.groupby("cliente"):
+        ax.plot(gg["date"], gg["inad"], lw=1.6, label=str(cl))
+    ax.set_title("Non-performing ratio (vencido > 15 dias / carteira) — national")
+    ax.set_ylabel("%"); ax.legend(title="cliente", fontsize=8)
+    add_fig(save(fig, "f6_inadimplencia.png"),
+            "Aggregate delinquency (overdue > 15 days as a share of active portfolio), PF vs PJ.",
+            "scr_carteira_by_uf_cliente (panel_1) from BCB SCR.data.")
+
+
+def fig_rates():
+    sgs = load("bcb_sgs_panel.csv", parse_dates=["date"])
+    if sgs is None:
+        return
+    want = {1178: "Selic (a.a.)", 4389: "CDI (a.a.)", 20783: "Taxa média crédito (a.a.)", 20786: "Spread (p.p.)"}
+    fig, ax = plt.subplots(figsize=(8, 4))
+    for code, lab in want.items():
+        s = sgs[sgs["series_code"] == code]
+        if not s.empty:
+            ax.plot(s["date"], s["value"], lw=1.4, label=lab)
+    ax.set_title("Policy & credit rates — Brazil (BCB SGS)"); ax.set_ylabel("% a.a. / p.p."); ax.legend(fontsize=8)
+    add_fig(save(fig, "f7_rates.png"),
+            "Macro/credit rate context: Selic, CDI, average credit interest rate and spread.",
+            "BCB SGS 1178/4389/20783/20786 — scrape_6_bcb_sgs.py.")
+
+
+def fig_of_apicalls():
+    evo = load("api_requests_evolution_panel.csv", parse_dates=["date"])
+    if evo is None:
+        return
+    fig, ax = plt.subplots(figsize=(8, 4))
+    for ph, g in evo.groupby("phase"):
+        ax.plot(g["date"], g["total"], lw=1.4, label=ph)
+    ax.set_title("Open Finance Brasil — weekly API calls by phase"); ax.set_ylabel("calls / week")
+    ax.set_yscale("log"); ax.legend(fontsize=8)
+    add_fig(save(fig, "f8_of_apicalls.png"),
+            "Open Finance Brasil weekly API-call volume by phase (log scale), from the citizen "
+            "dashboard — the dataset that motivated this subproject.",
+            "api_requests_evolution_panel (scrape_2) — dashboard.openfinancebrasil.org.br.")
+
+
+# --------------------------------------------------------------------------- #
+# Competition figures
+# --------------------------------------------------------------------------- #
+def fig_hhi():
+    c = load("competition_concentration.csv", parse_dates=["date"])
+    if c is None:
+        return
+    fig, ax = plt.subplots(figsize=(8, 4))
+    for ph in ["open-data", "transactional-data", "payment-initiation"]:
+        s = c[(c["phase"] == ph) & (c["role"] == "server")].sort_values("date")
+        if not s.empty:
+            ax.plot(s["date"], s["hhi"], lw=1.5, label=ph)
+    ax.axhline(1500, ls="--", color="0.6", lw=0.8)
+    ax.set_title("Transmitter concentration (HHI) over time — falling = more competitive")
+    ax.set_ylabel("HHI (among ranked majors)"); ax.legend(fontsize=8)
+    add_fig(save(fig, "c1_hhi.png"),
+            "Herfindahl–Hirschman index of transmitter (data-provider) weekly call volume among "
+            "the ranked majors, by phase. The dashed line marks the 1500 moderate-concentration "
+            "threshold; a falling HHI indicates declining concentration / rising competition.",
+            "competition_concentration (panel_3) from the dashboard ranking endpoint (scrape_11).")
+
+
+def fig_cr_roles():
+    c = load("competition_concentration.csv", parse_dates=["date"])
+    if c is None:
+        return
+    fig, ax = plt.subplots(figsize=(8, 4))
+    for role, lab in [("server", "Transmitters (data providers)"), ("client", "Receivers (data consumers)")]:
+        s = c[(c["phase"] == "transactional-data") & (c["role"] == role)].sort_values("date")
+        if not s.empty:
+            ax.plot(s["date"], s["cr4"], lw=1.6, label=lab)
+    ax.set_title("Top-4 concentration (CR4): transmitters vs receivers — transactional")
+    ax.set_ylabel("CR4 (% of ranked weekly calls)"); ax.legend(fontsize=8)
+    add_fig(save(fig, "c2_cr_roles.png"),
+            "Top-4 concentration of transmitters (incumbents sharing customer data) vs receivers "
+            "(institutions consuming it) in the transactional-data phase — a read on which side of "
+            "the data-sharing market is more concentrated.",
+            "competition_concentration (panel_3).")
+
+
+def fig_top_transmitters():
+    sh = load("competition_org_shares.csv", parse_dates=["date"])
+    if sh is None:
+        return
+    d = sh[(sh["phase"] == "transactional-data") & (sh["role"] == "server")]
+    if d.empty:
+        return
+    top = d[d["date"] == d["date"].max()].nlargest(6, "total")["organisation"].tolist()
+    fig, ax = plt.subplots(figsize=(8.5, 4.2))
+    for org in top:
+        g = d[d["organisation"] == org].sort_values("date")
+        ax.plot(g["date"], g["share"] * 100, lw=1.5, label=str(org)[:22])
+    ax.set_title("Transmitter market share over time — top 6 (transactional)")
+    ax.set_ylabel("% of ranked weekly calls"); ax.legend(fontsize=8, ncol=2)
+    add_fig(save(fig, "c3_top_transmitters.png"),
+            "Weekly market share of the six largest transmitters (data providers) in the "
+            "transactional-data phase, as a share of the ranked-majors total.",
+            "competition_org_shares (panel_3).")
+
+
+def fig_api_mix():
+    api = load("of_api_week.csv", parse_dates=["date"])
+    if api is None:
+        return
+    d = api[api["phase"] == "transactional-data"].copy()
+    if d.empty:
+        return
+    d["share"] = d["total"] / d.groupby("date")["total"].transform("sum")
+    top = d[d["date"] == d["date"].max()].nlargest(6, "total")["api_name"].tolist()
+    fig, ax = plt.subplots(figsize=(8.5, 4.2))
+    for a in top:
+        g = d[d["api_name"] == a].sort_values("date")
+        ax.plot(g["date"], g["share"] * 100, lw=1.5, label=str(a)[:22])
+    ax.set_title("API/product mix over time — top 6 (transactional)")
+    ax.set_ylabel("% of weekly calls"); ax.legend(fontsize=8, ncol=2)
+    add_fig(save(fig, "c4_api_mix.png"),
+            "Share of weekly transactional-data API calls by product (top 6) — which data products "
+            "drive Open Finance volume and how the mix shifts over time.",
+            "of_api_week (scrape_11).")
+
+
+# --------------------------------------------------------------------------- #
+# Competition statistics
+# --------------------------------------------------------------------------- #
+def stat_conc_latest() -> str:
+    c = load("competition_concentration.csv", parse_dates=["date"])
+    if c is None:
+        return "_(competition panel unavailable)_"
+    last = c.sort_values("date").groupby(["phase", "role"]).last().reset_index()
+    t = last[["phase", "role", "date", "n_orgs", "hhi", "cr4", "cr8", "top_org", "top_share"]].copy()
+    t["date"] = t["date"].dt.date
+    t = t.rename(columns={"phase": "Fase", "role": "Papel", "date": "Semana", "n_orgs": "N",
+                          "hhi": "HHI", "cr4": "CR4 (%)", "cr8": "CR8 (%)",
+                          "top_org": "Líder", "top_share": "Share líder (%)"})
+    return md_table(t)
+
+
+def stat_conc_trend() -> str:
+    c = load("competition_concentration.csv", parse_dates=["date"])
+    if c is None:
+        return "_(unavailable)_"
+    rows = []
+    for (ph, role), g in c.groupby(["phase", "role"]):
+        g = g.sort_values("date")
+        a, b = g.iloc[0], g.iloc[-1]
+        rows.append({"Fase": ph, "Papel": role, "HHI início": a["hhi"], "HHI fim": b["hhi"],
+                     "CR4 início (%)": a["cr4"], "CR4 fim (%)": b["cr4"],
+                     "Δ HHI": b["hhi"] - a["hhi"]})
+    return md_table(pd.DataFrame(rows))
+
+
+def stat_top_institutions() -> str:
+    sh = load("competition_org_shares.csv", parse_dates=["date"])
+    if sh is None:
+        return "_(unavailable)_"
+    out = []
+    for role, lab in [("server", "Transmissores"), ("client", "Receptores")]:
+        d = sh[(sh["phase"] == "transactional-data") & (sh["role"] == role)]
+        if d.empty:
+            continue
+        last = d[d["date"] == d["date"].max()].nlargest(5, "total")
+        for _, r in last.iterrows():
+            out.append({"Papel": lab, "Instituição": r["organisation"],
+                        "Chamadas/semana": r["total"], "Share (%)": r["share"] * 100})
+    return md_table(pd.DataFrame(out), floatfmt=",.1f")
+
+
+def stat_growth() -> str:
+    g = load("competition_growth.csv")
+    if g is None:
+        return "_(unavailable)_"
+    d = g[(g["phase"] == "transactional-data") & (g["role"] == "server") & (g["total_first"] > 0)]
+    d = d.nlargest(8, "growth_x")[["organisation", "date_first", "date_last", "total_first", "total_last", "growth_x"]]
+    d = d.rename(columns={"organisation": "Instituição", "date_first": "1ª semana", "date_last": "Última",
+                          "total_first": "Calls início", "total_last": "Calls fim", "growth_x": "×"})
+    return md_table(d, floatfmt=",.1f")
+
+
+def build():
+    for f in (fig_national_sgs, fig_validation, fig_endividamento_uf, fig_burden_uf_latest,
+              fig_modalidade, fig_inadimplencia, fig_rates, fig_of_apicalls,
+              fig_hhi, fig_cr_roles, fig_top_transmitters, fig_api_mix):
+        try:
+            f()
+        except Exception as exc:
+            log.warning("%s failed: %s", f.__name__, exc)
+
+
+# --------------------------------------------------------------------------- #
+# Descriptive statistics (markdown fragments)
+# --------------------------------------------------------------------------- #
+def stat_sgs_latest() -> str:
+    sgs = load("bcb_sgs_panel.csv", parse_dates=["date"])
+    if sgs is None:
+        return "_(SGS panel unavailable)_"
+    codes = {29034: "Comprometimento (serviço, incl. hab.)", 29035: "Comprometimento (ex-hab.)",
+             29033: "Comprometimento (juros)", 29037: "Endividamento (incl. hab.)",
+             29038: "Endividamento (ex-hab.)"}
+    rows = []
+    for c, lab in codes.items():
+        s = sgs[sgs["series_code"] == c]
+        if s.empty:
+            continue
+        last = s.loc[s["date"].idxmax()]
+        rows.append({"Série": lab, "SGS": c, "Último valor (%)": last["value"],
+                     "Data": last["date"].date(), "Mín": s["value"].min(), "Máx": s["value"].max()})
+    return md_table(pd.DataFrame(rows))
+
+
+def stat_burden_uf() -> str:
+    bur = load("constructed_debt_burden_uf.csv")
+    if bur is None:
+        return "_(constructed panel unavailable)_"
+    yr = int(bur["year"].max())
+    d = bur[bur["year"] == yr][["uf", "endividamento_pct", "comprometimento_total_pct", "credit_per_capita"]]
+    d = d.sort_values("endividamento_pct", ascending=False).rename(columns={
+        "uf": "UF", "endividamento_pct": "Endivid. (%)",
+        "comprometimento_total_pct": "Compromet. total (%)", "credit_per_capita": "Crédito/capita (R$)"})
+    return f"**Ano {yr}.** " + md_table(d, floatfmt=",.1f")
+
+
+def stat_national_implied() -> str:
+    bur = load("constructed_debt_burden_uf.csv")
+    sgs = load("bcb_sgs_panel.csv", parse_dates=["date"])
+    if bur is None:
+        return "_(unavailable)_"
+    g = bur.groupby("year").apply(lambda x: pd.Series({
+        "Endivid. construído (%)": 100 * x["carteira_pf"].sum() / x["income_aggregate_annual"].sum(),
+        "Compromet. principal (%)": 100 * x["debt_service_principal_12m"].sum() / x["income_aggregate_annual"].sum(),
+    }), include_groups=False).reset_index()
+    if sgs is not None:
+        sgs["year"] = sgs["date"].dt.year
+        off = sgs[sgs["series_code"] == 29037].groupby("year")["value"].mean().rename("Endivid. BCB (%)")
+        g = g.merge(off, on="year", how="left")
+    g = g.rename(columns={"year": "Ano"}).tail(8)
+    return md_table(g, floatfmt=",.1f")
+
+
+def stat_modalidade() -> str:
+    mod = load("scr_carteira_by_modalidade.csv", parse_dates=["date"])
+    if mod is None:
+        return "_(modalidade panel unavailable)_"
+    pf = mod[mod["cliente"].astype(str).str.upper() == "PF"]
+    last = pf[pf["date"] == pf["date"].max()]
+    tot = last["carteira_ativa"].sum()
+    t = (last.groupby("modalidade")["carteira_ativa"].sum().sort_values(ascending=False).head(10) / 1e9).reset_index()
+    t["Share (%)"] = 100 * t["carteira_ativa"] / (tot / 1e9)
+    t = t.rename(columns={"modalidade": "Modalidade (PF)", "carteira_ativa": "Carteira (R$ bi)"})
+    return f"**Mês de referência {pf['date'].max().date()}.** " + md_table(t)
+
+
+def stat_products() -> str:
+    idx = load("of_products_index.csv")
+    if idx is None:
+        return "_(products index unavailable)_"
+    g = idx.groupby("group").agg(Endpoints=("url", "count"), Registros=("records", "sum"),
+                                 Instituições=("org", "nunique")).reset_index().rename(columns={"group": "Grupo"})
+    return md_table(g, floatfmt=",.0f")
+
+
+def stat_reports() -> str:
+    rep = load("of_reports_metrics.csv")
+    if rep is None or rep.empty:
+        return "_(no pre-2023 figures extracted)_"
+    r = rep[["period", "metric", "value_text"]].drop_duplicates().rename(
+        columns={"period": "Período", "metric": "Métrica", "value_text": "Valor (texto)"})
+    return md_table(r.head(12), floatfmt="")
+
+
+def stat_inventory() -> str:
+    rows = []
+    specs = [
+        ("api_requests_evolution_panel.csv", "OF dashboard — API calls (weekly)", "dashboard.openfinancebrasil.org.br"),
+        ("consents_active_panel.csv", "OF dashboard — active consents", "dashboard (scrape_3)"),
+        ("funnels_panel.csv", "OF dashboard — conversion funnels", "dashboard (scrape_4)"),
+        ("bcb_sgs_panel.csv", "BCB SGS macro/credit/debt-burden series", "api.bcb.gov.br/dados (scrape_6)"),
+        ("of_products_index.csv", "OF per-institution products index", "data.directory... (scrape_8)"),
+        ("scr_carteira_by_uf.csv", "SCR carteira/inadimplência by UF", "BCB SCR.data (panel_1)"),
+        ("scr_carteira_by_modalidade.csv", "SCR carteira by cliente×modalidade", "BCB SCR.data (panel_1)"),
+        ("constructed_debt_burden_uf.csv", "Constructed debt burden by UF", "SCR + IBGE SIDRA (panel_2)"),
+    ]
+    for fn, desc, src in specs:
+        p = PROC / fn
+        if not p.exists():
+            continue
+        d = pd.read_csv(p)
+        period = ""
+        if "date" in d:
+            dd = pd.to_datetime(d["date"], errors="coerce")
+            period = f"{dd.min().date()}–{dd.max().date()}"
+        elif "year" in d:
+            period = f"{int(d['year'].min())}–{int(d['year'].max())}"
+        rows.append({"Dataset": fn.replace(".csv", ""), "Conteúdo": desc, "Linhas": len(d),
+                     "Período": period, "Fonte": src})
+    return md_table(pd.DataFrame(rows), floatfmt=",.0f")
+
+
+# --------------------------------------------------------------------------- #
+# Report assembly + PDF
+# --------------------------------------------------------------------------- #
+REPORT_MD = DRAFTS / "REPORT.md"
+REPORT_PDF = DRAFTS / "REPORT.pdf"
+CSS = """
+body{font-family:'Segoe UI',Arial,sans-serif;font-size:11px;color:#1a1a1a;max-width:900px;margin:0 auto;line-height:1.5;}
+h1{font-size:22px;border-bottom:3px solid #005F78;padding-bottom:6px;color:#003845;}
+h2{font-size:16px;color:#005F78;border-bottom:1px solid #ccc;padding-bottom:3px;margin-top:26px;}
+h3{font-size:13px;color:#003845;}
+h4{font-size:12px;color:#005F78;margin-top:14px;}
+h5{font-size:11px;color:#333;margin-top:10px;}
+blockquote{border-left:3px solid #cfe0e6;margin:8px 0;padding:2px 10px;color:#444;}
+table{border-collapse:collapse;width:100%;margin:10px 0;font-size:10px;}
+th,td{border:1px solid #bbb;padding:4px 7px;text-align:left;}
+th{background:#eef4f6;}
+img{max-width:100%;display:block;margin:10px auto;border:1px solid #eee;}
+em{color:#555;}
+code{background:#f2f2f2;padding:1px 3px;border-radius:3px;}
+"""
+
+
+def img(rel, caption, source):
+    return (f"\n![]({rel})\n\n"
+            f"*<small>**Figura.** {caption}<br/>**Fonte:** {source}</small>*\n")
+
+
+def embed_doc(path: Path, heading: str) -> str:
+    """Fold an external .md into the report as a subsection: emit `## heading`, drop the
+    doc's own H1 title, and demote its headings one level so they nest cleanly. Headings
+    inside code fences are left untouched."""
+    if not path.exists():
+        return f"## {heading}\n\n_(source document {path.name} not found)_\n"
+    out = [f'<div style="page-break-before:always;"></div>\n', f"## {heading}\n",
+           f"*Reproduced from [`{path.name}`]({path.name}) so this report is self-contained.*\n"]
+    in_fence = False
+    for line in path.read_text(encoding="utf-8").split("\n"):
+        if re.match(r"^\s*(```|~~~)", line):
+            in_fence = not in_fence
+            out.append(line); continue
+        if not in_fence:
+            m = re.match(r"^(#{1,6})\s+(.*)$", line)
+            if m:
+                level = len(m.group(1))
+                if level == 1:
+                    continue                      # drop the doc's own title
+                out.append("#" * min(level + 1, 6) + " " + m.group(2)); continue
+        out.append(line)
+    return "\n".join(out)
+
+
+def assemble_md() -> str:
+    figs = {Path(r).name: (r, c, s) for (r, c, s) in FIG}
+
+    def F(name):
+        for k, v in figs.items():
+            if k.startswith(name):
+                return img(*v)
+        return ""
+
+    parts = []
+    parts.append("# Open Finance & Brazilian Household Debt — Results Report\n")
+    parts.append("*Open_Finance_Debt subproject — scraped Open Finance Brasil + BCB data and "
+                 "constructed regional household-debt-burden measures.*\n")
+    parts.append("> All underlying data is public/no-auth. Figures and tables are generated by "
+                 "`make_report.py` from the processed panels; raw/processed data dirs are gitignored.\n")
+
+    parts.append("## 1. Data sources & coverage\n")
+    parts.append(stat_inventory())
+    parts.append("\nAdditional sources: BCB **SCR.data** monthly credit registry (~50 GB, 2012→2026, "
+                 "`shared/SCR/SCRData/`); **IBGE SIDRA** tables 7437 (household income/UF) and 6579 "
+                 "(population/UF); Open Finance **report PDFs** (pre-2023 aggregates).\n")
+
+    parts.append("## 2. National household debt burden (BCB, directly published)\n")
+    parts.append("BCB publishes *comprometimento de renda* (debt-service-to-income) and *endividamento "
+                 "das famílias* (debt-stock-to-income) only nationally, monthly since 2005 (SGS).\n")
+    parts.append(stat_sgs_latest())
+    parts.append(F("f1_"))
+
+    parts.append("## 3. Constructed regional debt burden (this project)\n")
+    parts.append("BCB does **not** publish these ratios by state. We construct UF-level analogues from "
+                 "the SCR household (PF) portfolio and IBGE income/population:\n\n"
+                 "- **Endividamento** = PF carteira ativa (year-end) ÷ (income/capita × population × 12).\n"
+                 "- **Comprometimento (principal)** = PF principal due ≤12m (SCR `a_vencer` ≤360d) ÷ aggregate income.\n"
+                 "- **Comprometimento (total)** = above + interest (carteira × national avg credit rate, SGS 20783).\n\n"
+                 "*Proxy caveat:* SCR provides stocks + remaining-maturity buckets, not realised cash flows; "
+                 "rural-producer credit is classified PF, lifting agribusiness states.\n")
+    parts.append("**National aggregates — constructed vs official:**\n")
+    parts.append(stat_national_implied())
+    parts.append(F("f2_"))
+    parts.append(F("f3_"))
+    parts.append("**Debt burden by state (latest year):**\n")
+    parts.append(stat_burden_uf())
+    parts.append(F("f4_"))
+
+    parts.append("## 4. Credit composition & quality\n")
+    parts.append("Household credit by modality (the UF panel is also broken down by modalidade in "
+                 "`scr_carteira_by_uf_modalidade`).\n")
+    parts.append(stat_modalidade())
+    parts.append(F("f5_"))
+    parts.append(F("f6_"))
+
+    parts.append("## 5. Macro & credit-rate context\n")
+    parts.append(F("f7_"))
+
+    parts.append("## 6. Open Finance Brasil adoption\n")
+    parts.append("The Open Finance citizen dashboard is the dataset that seeded this subproject "
+                 "(full weekly history 2023→2026; pre-2023 only as report totals — see §7).\n")
+    parts.append(F("f8_"))
+    parts.append("**Per-institution open-data products scraped:**\n")
+    parts.append(stat_products())
+
+    parts.append("## 7. Pre-2023 Open Finance aggregates (report PDFs)\n")
+    parts.append("Granular weekly metrics begin in 2023; pre-2023 exists only as period totals in "
+                 "official report PDFs (API-call counting began 05/03/2022).\n")
+    parts.append(stat_reports())
+
+    parts.append("## 8. Competition & market structure (Open Finance)\n")
+    parts.append("Using per-institution weekly call volumes (the dashboard ranks the top ~20 "
+                 "institutions each week), we measure how concentrated Open Finance data-sharing is "
+                 "and how it evolves. **Headline: transactional transmitter concentration has fallen "
+                 "(HHI and CR4 both declining) — Open Finance is becoming *more* competitive.**\n")
+    parts.append("**Concentration trend (first vs last observed week):**\n")
+    parts.append(stat_conc_trend())
+    parts.append(F("c1_"))
+    parts.append(F("c2_"))
+    parts.append("**Latest-week concentration by phase × role:**\n")
+    parts.append(stat_conc_latest())
+    parts.append("**Largest institutions — transactional, latest week:**\n")
+    parts.append(stat_top_institutions())
+    parts.append(F("c3_"))
+    parts.append("**Fastest-growing transmitters (first → last observed week):**\n")
+    parts.append(stat_growth())
+    parts.append("**Which products drive volume:**\n")
+    parts.append(F("c4_"))
+    parts.append("\n*Coverage note: the ranking exposes the top ~20 institutions per week, so HHI/CR "
+                 "are computed among these ranked majors; `coverage_pct` in competition_concentration "
+                 "reports their share of the week's total calls.*\n")
+
+    parts.append("## 9. Caveats\n")
+    parts.append("- Constructed regional measures are **proxies** (stock/maturity-based), not exact "
+                 "replicas of BCB's official service ratio; they track the national level closely.\n"
+                 "- IBGE population interpolated across the 2022–2023 Census gap; income is annual PNAD.\n"
+                 "- SCR figures are revised retroactively by BCB; this report uses the current vintage.\n")
+
+    # Technical appendices — folded in from the companion docs so the PDF is self-contained.
+    parts.append(embed_doc(SUB / "DISCOVERY.md",
+                           "Appendix A — Dashboard endpoint catalog (reverse-engineering)"))
+    parts.append(embed_doc(SUB / "DATA_SOURCES.md",
+                           "Appendix B — Coverage audit & data-source specs"))
+    return "\n".join(parts)
+
+
+def compile_pdf(md_text: str) -> bool:
+    REPORT_MD.write_text(md_text, encoding="utf-8")
+    log.info("wrote %s", REPORT_MD)
+    try:
+        import markdown as mdlib
+        body = mdlib.markdown(md_text, extensions=["tables", "fenced_code", "sane_lists"])
+        html = f"<html><head><meta charset='utf-8'><style>{CSS}</style></head><body>{body}</body></html>"
+        html_path = DRAFTS / "_report.html"
+        html_path.write_text(html, encoding="utf-8")
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as pw:
+            b = pw.chromium.launch(headless=True)
+            page = b.new_context().new_page()
+            page.goto(html_path.as_uri(), wait_until="networkidle")
+            page.pdf(path=str(REPORT_PDF), format="A4", print_background=True,
+                     margin={"top": "16mm", "bottom": "16mm", "left": "14mm", "right": "14mm"})
+            b.close()
+        html_path.unlink(missing_ok=True)
+        log.info("wrote %s", REPORT_PDF)
+        return True
+    except Exception as exc:
+        log.error("PDF compile failed: %s", exc)
+        return False
+
+
+def main() -> None:
+    _setup_logging()
+    log.info("generating figures ...")
+    build()
+    log.info("assembling report ...")
+    md_text = assemble_md()
+    ok = compile_pdf(md_text)
+    log.info("Done. figures=%d, pdf=%s", len(FIG), ok)
+
+
+if __name__ == "__main__":
+    main()

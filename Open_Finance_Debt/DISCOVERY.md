@@ -1,0 +1,157 @@
+# Phase A — discovery results (CONFIRMED)
+
+Captured 2026-06-30 by [`scrape_1_discover_endpoints.py`](scrape_1_discover_endpoints.py)
+(Playwright/Chromium, full network HAR + `endpoint_manifest.json` under
+`raw/_manifest/`, both gitignored). This file is the committed summary of what was
+found, so the knowledge survives even though the raw capture isn't versioned.
+
+## TL;DR
+
+- The dashboard is a **Next.js App Router** app (parallel route slots `@filters`,
+  `@chart`, `@tabs`, `layout`).
+- **The metrics data endpoint is `POST /api/api-requests`** — public, no-auth, JSON.
+  It fires only on **interaction** (changing the period/filters), which is why it
+  isn't visible in the page's static bundle or initial-load capture. On first load
+  the chart's default **last-90-days** window is server-rendered into the RSC flight
+  payload instead.
+- Three more public `POST` routes feed the **filter dropdowns**: `/api/apis`,
+  `/api/endpoints`, `/api/organisations` (plus `/api/updated-at` for the timestamp).
+- **Everything is pullable browser-free** by replaying `POST /api/api-requests`.
+
+## THE data endpoint — `POST /api/api-requests`
+
+Request body: `{"axis": <axis>, "dates": [<ISO week timestamps>], "phase": <phase>, "role"?: <role>}`
+
+- **`dates`** is an *explicit list* of weekly timestamps (Fridays at `00:00:00.000Z`),
+  **not** a `[start, end]` range. The response contains the points matching those
+  dates. Omitting `dates` returns the default 90-day window. So **all history =
+  pass every weekly Friday** from data-start to today in one request (≈287 dates;
+  the server accepts the full list in a single call — but rejects ~2000+ all-days).
+- **`phase`**: `open-data` | `transactional-data` | `payment-initiation`
+
+| Dashboard section | `axis` | extra | response row shape |
+| --- | --- | --- | --- |
+| api-requests/evolution | `date` | — | `{_id, total, date}` (weekly series) |
+| ranking/apis | `api` | — | `{_id, total, api, name}` |
+| ranking/transmitters | `organisation` | `role:"server"` | `{_id, total, organisation}` |
+| ranking/receivers | `organisation` | `role:"client"` | `{_id, total, organisation}` |
+
+Confirmed full-history coverage (weekly, browser-free):
+
+| phase | weekly points | range |
+| --- | --- | --- |
+| open-data | 130 | 2023-11-17 → 2026-06-26 |
+| transactional-data | 178 | 2023-01-06 → 2026-05-29 |
+| payment-initiation | 158 | 2023-05-26 → 2026-05-29 |
+
+The UI's "Selecionar Período" picker only enables the actual weekly data dates and is
+bounded to [data-start, latest]; the right-side dropdowns (Transmissores / APIs /
+Endpoints / Status) filter *what* is counted, not the time span. An **"Exportar"**
+button also produces an XLSX of the currently-selected data (same `{_id,total,date}`
+rows) client-side — handy for manual checks, but the API replay above is the scraper path.
+
+## The data (evolution chart)
+
+Embedded array, decoded from the RSC flight of
+`GET /open-data/api-requests/evolution`:
+
+```json
+[
+  {"_id":"$D2026-04-03T00:00:00.000Z","total":404542,"date":"$D2026-04-03T00:00:00.000Z"},
+  {"_id":"$D2026-04-10T00:00:00.000Z","total":382976,"date":"$D2026-04-10T00:00:00.000Z"},
+  ...
+  {"_id":"$D2026-06-26T00:00:00.000Z","total":290727,"date":"$D2026-06-26T00:00:00.000Z"}
+]
+```
+
+- **Granularity:** weekly points. **Fields:** `_id`, `total`, `date` (`$D` = RSC Date marker).
+- Default load = 13 weekly points (Apr–Jun 2026) = the 90-day window.
+
+### How to extract it (no browser needed for the pull)
+
+1. `GET` the page URL (optionally with the RSC header / `?_rsc=` to get just the flight).
+2. Concatenate the `self.__next_f.push([1,"<escaped>"])` chunks.
+3. `unicode_escape`-decode, then parse the `{"data":[ … ]}` array (and convert `$D…` → ISO date).
+
+## Filter-option endpoints (public, no auth, POST JSON)
+
+Exact payloads, read straight from the minified `@filters` source:
+
+| Endpoint | Request body | Populates |
+| --- | --- | --- |
+| `POST /api/apis` | `{"phase": <phase>}` | API dropdown |
+| `POST /api/endpoints` | `{"phase": <phase>, "apis": [<api>...]}` | endpoint dropdown |
+| `POST /api/organisations` | `{"role": <role>, "phase": <phase>, "collection": <collection>}` | organisation dropdown |
+| `POST /api/updated-at` | `{"pathname": <route>}` | "last updated" label |
+
+- **phases:** `open-data`, `transactional-data`, `payment-initiation`
+- **roles:** `client`, `server`
+- **collection:** `opendata` for open-data (per-phase value still to confirm for the other two)
+
+## Route inventory (live, HTTP 200)
+
+Loaded successfully during discovery:
+
+```text
+/open-data/api-requests/evolution        /transactional-data/api-requests/evolution
+/open-data/ranking/apis                   /transactional-data/ranking/apis
+/open-data/ranking/transmitters           /transactional-data/ranking/transmitters
+/payment-initiation/api-requests/evolution /transactional-data/ranking/receivers
+```
+
+Additional real routes surfaced via in-page prefetch links (seen in the HAR; not all
+guessed paths exist — e.g. `open-data` has no `ranking/receivers`):
+
+```text
+/open-data/api-requests/status                 /transactional-data/api-requests/status
+/payment-initiation/api-requests/status        /transactional-data/active-consents/receivers
+/payment-initiation/payment-funnel             /transactional-data/consents-funnel/receivers
+/payment-initiation/ranking/endpoints          /transactional-data/unique-consents/receivers
+/monitoring/it-services
+```
+
+> The dashboard's section set differs per phase. Phase B should enumerate routes from
+> these confirmed paths rather than assume a uniform phase×section grid.
+
+## Full page → endpoint catalog (ALL pages)
+
+Every dashboard page was mapped. Three mechanisms in total:
+
+**A. JSON API (`POST`, public, no-auth)** — pass all weekly Fridays in `dates`:
+
+| Page(s) | Endpoint | Body | Response row |
+| --- | --- | --- | --- |
+| api-requests/evolution | `/api/api-requests` | `{axis:"date", dates[], phase}` | `{_id, total, date}` |
+| api-requests/status (success/failure) | `/api/api-requests` | `{axis:"status", dates[], phase}` | `{_id, date, total, status:[{code,count}]}` |
+| ranking/apis | `/api/api-requests` | `{axis:"api", dates[], phase}` | `{_id, total, api, name}` |
+| ranking/transmitters | `/api/api-requests` | `{axis:"organisation", dates[], phase, role:"server"}` | `{_id, total, organisation}` |
+| ranking/receivers · ranking/endpoints | `/api/api-requests` | `{axis:"organisation", dates[], phase, role:"client"}` | `{_id, total, organisation}` |
+| active-consents | `/api/consents` | `{dates[], role}` | `{date, value}` |
+| unique-consents | `/api/unique-consents` | `{dates[], role}` | `{_id, date, cpf, cnpj}` |
+
+(`role`: `server` = Perspectiva do Transmissor, `client` = Perspectiva do Receptor. Consents are transactional-data only.)
+
+**B. Server Action (funnels)** — `POST <route>`, header `next-action:<per-build hash>`,
+`content-type: text/plain`, body `[{phase, api|role, correlations:[{client:null,server:null}], dates:[$D…]}]`,
+RSC reply containing `rates:[{date, rate}]`. The hash is shared across all funnel variants
+and is grabbed live with one headless-browser step (no session/cookies needed):
+
+| Funnel variant | action route | distinguishing field |
+| --- | --- | --- |
+| payment / payments | `/payment-initiation/payment-funnel/payments` | `api:"payments"` |
+| payment / automatic-payments | `/payment-initiation/payment-funnel/automatic-payments` | `api:"automatic-payments"` |
+| consents / receivers | `/transactional-data/consents-funnel/receivers` | `role:"client"` |
+| consents / transmitters | `/transactional-data/consents-funnel/transmitters` | `role:"server"` |
+
+**C. RSC-embedded snapshot (monitoring)** — `/monitoring/it-services` has no API; the
+last-~90-days uptime per IT service is server-rendered into the page RSC and parsed out
+(7 services × ~89 daily points). This is a rolling snapshot, not full history.
+
+Confirmed data-start per phase (weekly Fridays): open-data 2023-11-17, transactional-data
+2023-01-06, payment-initiation 2023-05-26; automatic-payments funnel begins mid-2024.
+
+> Resolved earlier open questions: the date range is **not** a URL search param — date
+> changes POST to the data endpoints above with an explicit `dates` list; `dates` is an
+> explicit week list (not `[start,end]`); the `collection` field only scopes the filter
+> dropdowns (`api_requests_weekly` / `consents_weekly` / `unique_consents_weekly`) and is
+> not needed to pull the series.

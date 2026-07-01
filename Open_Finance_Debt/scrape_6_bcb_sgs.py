@@ -1,0 +1,171 @@
+"""scrape_6_bcb_sgs.py — BCB SGS (Sistema Gerenciador de Séries Temporais) macro series.
+
+Author: Pedro Feijo de Moraes
+
+Pulls Banco Central do Brasil macro/credit time series from the public SGS JSON API
+(no auth). Underpins rate/spread/credit analysis for the debt project.
+
+    GET https://api.bcb.gov.br/dados/serie/bcdata.sgs.{code}/dados?formato=json
+        &dataInicial=DD/MM/YYYY&dataFinal=DD/MM/YYYY
+    -> [{"data":"DD/MM/YYYY","valor":"<number>"}]
+
+The API caps long daily series per request, so each series is fetched in <=9-year
+windows and merged. Series that 404 / return nothing are logged and skipped, so the
+SERIES dict below can be edited freely.
+
+Outputs:
+    raw/BCB_SGS/sgs_<code>.json
+    processed/bcb_sgs_panel.csv/.parquet     (series_code, series_name, date, value)
+
+Usage (from Open-Finance/Code/):
+    python Open_Finance_Debt/scrape_6_bcb_sgs.py
+    python Open_Finance_Debt/scrape_6_bcb_sgs.py --start 2010-01-01
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import logging
+import sys
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+try:
+    from utils.venv_guard import ensure_project_venv
+    ensure_project_venv(__file__, quiet=True)
+except Exception:
+    pass
+from utils import paths  # noqa: E402
+
+import requests  # noqa: E402
+import pandas as pd  # noqa: E402
+from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type  # noqa: E402
+
+API = "https://api.bcb.gov.br/dados/serie/bcdata.sgs.{code}/dados"
+
+# Curated series for a deposits / credit / rates project. Codes that fail are skipped
+# (the run logs which survived). Edit freely.
+SERIES = {
+    432:   "Meta Selic definida pelo Copom (% a.a.)",
+    1178:  "Taxa Selic anualizada base 252 (% a.a.)",
+    11:    "Taxa Selic (% a.d.)",
+    12:    "Taxa CDI (% a.d.)",
+    4389:  "Taxa CDI anualizada base 252 (% a.a.)",
+    433:   "IPCA - variacao mensal (%)",
+    13522: "IPCA acumulado 12 meses (%)",
+    189:   "IGP-M - variacao mensal (%)",
+    # Credit aggregates (Estatisticas monetarias e de credito)
+    20539: "Saldo da carteira de credito - Total (R$ milhoes)",
+    20542: "Saldo da carteira de credito - PF (R$ milhoes)",
+    20541: "Saldo da carteira de credito - PJ (R$ milhoes)",
+    20749: "Inadimplencia da carteira - Total (%)",
+    20783: "Taxa media de juros das operacoes de credito - Total (% a.a.)",
+    20786: "Spread medio das operacoes de credito - Total (p.p.)",
+    21082: "Concessoes de credito - Total (R$ milhoes)",
+    13667: "Inadimplencia - instituicoes publicas (%)",
+    13685: "Inadimplencia - instituicoes privadas (%)",
+    # --- Household debt burden: comprometimento de renda (monthly, from Mar 2005) ---
+    29034: "Comprometimento de renda - servico da divida, c/ ajuste sazonal (inclui habitacional) (%)",
+    29035: "Comprometimento de renda - servico da divida exceto habitacional, c/ ajuste sazonal (%)",
+    29033: "Comprometimento de renda - juros, c/ ajuste sazonal (%)",
+    29036: "Comprometimento de renda - amortizacao, c/ ajuste sazonal (%)",
+    29265: "Comprometimento de renda - servico da divida, s/ ajuste sazonal (inclui habitacional) (%)",
+    29266: "Comprometimento de renda - servico da divida exceto habitacional, s/ ajuste sazonal (%)",
+    29264: "Comprometimento de renda - juros, s/ ajuste sazonal (%)",
+    # --- Household indebtedness: endividamento das familias (monthly, from Jan 2005) ---
+    29037: "Endividamento das familias com SFN, inclui habitacional (%)",
+    29038: "Endividamento das familias com SFN, exclui habitacional (%)",
+}
+
+log = logging.getLogger("sgs")
+
+
+def _setup_logging() -> None:
+    paths.ensure_dirs()
+    log.setLevel(logging.INFO)
+    fmt = logging.Formatter("%(asctime)s %(levelname)-7s %(message)s")
+    fh = RotatingFileHandler(paths.LOGS / "sgs.log", maxBytes=5_000_000, backupCount=3, encoding="utf-8")
+    fh.setFormatter(fmt)
+    ch = logging.StreamHandler(sys.stdout)
+    ch.setFormatter(fmt)
+    log.handlers[:] = [fh, ch]
+
+
+@retry(stop=stop_after_attempt(4),
+       wait=wait_exponential(multiplier=1, min=2, max=20),
+       retry=retry_if_exception_type((requests.RequestException, ValueError)))
+def _get(code: int, d0: dt.date, d1: dt.date) -> list[dict]:
+    r = requests.get(API.format(code=code),
+                     params={"formato": "json",
+                             "dataInicial": d0.strftime("%d/%m/%Y"),
+                             "dataFinal": d1.strftime("%d/%m/%Y")},
+                     headers={"accept": "application/json"}, timeout=60)
+    if r.status_code in (404, 406):
+        return []                                  # 404 = no series; 406 = window too large
+    r.raise_for_status()
+    try:
+        j = r.json()
+    except Exception as exc:                        # transient non-JSON (XML/HTML) -> retry
+        raise ValueError(f"non-JSON SGS response for series {code}") from exc
+    return j if isinstance(j, list) else []         # JSON error objects -> empty
+
+
+def fetch_series(code: int, start: dt.date, end: dt.date) -> list[dict]:
+    """Fetch one series across <=8-year windows (SGS caps daily series at 10y/request)."""
+    rows, win_start = [], start
+    while win_start <= end:
+        win_end = min(end, dt.date(win_start.year + 8, win_start.month, win_start.day))
+        try:
+            rows.extend(_get(code, win_start, win_end))
+        except Exception as exc:
+            log.warning("  series %d window %s..%s failed: %s", code, win_start, win_end, exc)
+        win_start = win_end + dt.timedelta(days=1)
+    return rows
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Pull BCB SGS macro/credit time series.")
+    ap.add_argument("--start", default="2000-01-01", help="earliest date (YYYY-MM-DD); series return from their own start.")
+    args = ap.parse_args()
+
+    _setup_logging()
+    start = dt.date.fromisoformat(args.start)
+    end = dt.date.today()
+    raw_dir = paths.RAW / "BCB_SGS"
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    log.info("SGS pull: %d series, %s .. %s", len(SERIES), start, end)
+
+    panel = []
+    for code, name in SERIES.items():
+        data = fetch_series(code, start, end)
+        if not data:
+            log.warning("[%d] %s -> no data (skipped)", code, name)
+            continue
+        (raw_dir / f"sgs_{code}.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        for d in data:
+            try:
+                date = dt.datetime.strptime(d["data"], "%d/%m/%Y").date()
+                val = float(str(d["valor"]).replace(",", "."))
+            except Exception:
+                continue
+            panel.append({"series_code": code, "series_name": name, "date": date, "value": val})
+        log.info("[%d] %s -> %d obs", code, name, len(data))
+
+    df = pd.DataFrame(panel)
+    if df.empty:
+        log.error("No SGS data pulled.")
+        raise SystemExit(2)
+    df = df.sort_values(["series_code", "date"]).reset_index(drop=True)
+    df.to_csv(paths.PROCESSED / "bcb_sgs_panel.csv", index=False, encoding="utf-8")
+    try:
+        df.to_parquet(paths.PROCESSED / "bcb_sgs_panel.parquet", index=False)
+    except Exception as exc:
+        log.warning("parquet write failed: %s", exc)
+    log.info("wrote bcb_sgs_panel (%d rows, %d series)", len(df), df["series_code"].nunique())
+    log.info("Done.")
+
+
+if __name__ == "__main__":
+    main()
