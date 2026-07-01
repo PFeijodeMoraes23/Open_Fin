@@ -77,6 +77,23 @@ SERIES = {
     # --- Household indebtedness: endividamento das familias (monthly, from Jan 2005) ---
     29037: "Endividamento das familias com SFN, inclui habitacional (%)",
     29038: "Endividamento das familias com SFN, exclui habitacional (%)",
+    # --- GDP / real activity (macro controls) ---
+    4380:  "PIB mensal - valores correntes (R$ milhoes)",
+    22109: "PIB acumulado 12 meses - valores correntes (R$ milhoes)",
+    22099: "PIB trimestral dessazonalizado - indice encadeado (media 1995=100)",
+    7326:  "PIB - variacao real anual (% a.a.)",
+    24363: "IBC-Br - indice de atividade economica dessazonalizado (2002=100)",
+    24364: "IBC-Br - indice de atividade economica, s/ ajuste sazonal (2002=100)",
+    # --- Labour market: PNAD Continua (mensal, a partir de 2012) ---
+    24369: "Taxa de desocupacao - PNAD Continua (%)",
+    28763: "Populacao desocupada - PNAD Continua (mil pessoas)",
+    28764: "Populacao ocupada - PNAD Continua (mil pessoas)",
+    24382: "Rendimento medio real habitual - PNAD Continua (R$)",
+    # --- Public-sector debt (macro controls) ---
+    13762: "Divida bruta do governo geral - % do PIB",
+    4536:  "Divida liquida do setor publico (total) - % do PIB",
+    4513:  "Divida liquida do setor publico (total) - R$ milhoes",
+    4467:  "Resultado primario do setor publico consolidado - % do PIB (fluxo 12m)",
 }
 
 log = logging.getLogger("sgs")

@@ -21,8 +21,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
-    from utils.venv_guard import ensure_project_venv
+    from utils.venv_guard import ensure_project_venv, ensure_module
     ensure_project_venv(__file__, quiet=True)
+    # df.to_markdown needs `tabulate`, which is in the system Python, not the Egan .venv.
+    ensure_module("tabulate", __file__)
 except Exception:
     pass
 from utils import paths  # noqa: E402
@@ -370,7 +372,10 @@ def stat_growth() -> str:
 def build():
     for f in (fig_national_sgs, fig_validation, fig_endividamento_uf, fig_burden_uf_latest,
               fig_modalidade, fig_inadimplencia, fig_rates, fig_of_apicalls,
-              fig_hhi, fig_cr_roles, fig_top_transmitters, fig_api_mix):
+              fig_hhi, fig_cr_roles, fig_top_transmitters, fig_api_mix,
+              # macro additions (GDP / employment / inflation / public debt / geographic panel)
+              fig_gdp_national, fig_unemployment, fig_public_debt, fig_gdp_municipal,
+              fig_employment_geo, fig_caged, fig_ipca_metro, fig_macro_scatter):
         try:
             f()
         except Exception as exc:
@@ -469,6 +474,12 @@ def stat_inventory() -> str:
         ("scr_carteira_by_uf.csv", "SCR carteira/inadimplência by UF", "BCB SCR.data (panel_1)"),
         ("scr_carteira_by_modalidade.csv", "SCR carteira by cliente×modalidade", "BCB SCR.data (panel_1)"),
         ("constructed_debt_burden_uf.csv", "Constructed debt burden by UF", "SCR + IBGE SIDRA (panel_2)"),
+        ("gdp_muni_panel.csv", "Municipal GDP + value-added by sector", "IBGE SIDRA t/5938 (scrape_12)"),
+        ("population_muni_panel.csv", "Municipal population estimates", "IBGE SIDRA t/6579 (scrape_12)"),
+        ("ipca_metro_panel.csv", "IPCA by metropolitan area (sub-national inflation)", "IBGE SIDRA t/7060 (scrape_12)"),
+        ("employment_rais_muni.csv", "Municipal formal-job stock + wages (RAIS)", "Base dos Dados br_me_rais (scrape_13)"),
+        ("employment_caged_muni.csv", "Municipal monthly net formal hirings (CAGED)", "Base dos Dados br_me_caged (scrape_13)"),
+        ("macro_mca_panel.csv", "Master macro panel — MCA×year (GDP+emprego+dívida+controles)", "panel_4_macro_mca.py"),
     ]
     for fn, desc, src in specs:
         p = PROC / fn
@@ -484,6 +495,272 @@ def stat_inventory() -> str:
         rows.append({"Dataset": fn.replace(".csv", ""), "Conteúdo": desc, "Linhas": len(d),
                      "Período": period, "Fonte": src})
     return md_table(pd.DataFrame(rows), floatfmt=",.0f")
+
+
+# --------------------------------------------------------------------------- #
+# Macro figures — GDP, employment, inflation, public debt (national)
+# --------------------------------------------------------------------------- #
+def _sgs_series(sgs, code):
+    s = sgs[sgs["series_code"] == code].sort_values("date")
+    return s if not s.empty else None
+
+
+def fig_gdp_national():
+    sgs = load("bcb_sgs_panel.csv", parse_dates=["date"])
+    if sgs is None:
+        return
+    fig, ax = plt.subplots(1, 2, figsize=(9.5, 3.8))
+    lvl = _sgs_series(sgs, 22109)          # PIB acumulado 12m (R$ milhões)
+    if lvl is not None:
+        ax[0].plot(lvl["date"], lvl["value"] / 1e6, "C0-", lw=1.6)
+        ax[0].set_title("PIB acumulado 12 meses"); ax[0].set_ylabel("R$ trilhões (correntes)")
+    gr = _sgs_series(sgs, 7326)            # variação real anual %
+    if gr is not None:
+        ax[1].bar(gr["date"].dt.year, gr["value"], color=["C3" if v < 0 else "C2" for v in gr["value"]])
+        ax[1].axhline(0, color="0.5", lw=0.8)
+        ax[1].set_title("PIB — variação real anual"); ax[1].set_ylabel("% a.a.")
+    add_fig(save(fig, "m1_gdp_national.png"),
+            "Brazilian GDP: 12-month accumulated level (current prices) and annual real growth "
+            "(green = expansion, red = recession — note 2015-16 and 2020).",
+            "BCB SGS 22109 (PIB acum. 12m) and 7326 (PIB variação real anual) — scrape_6_bcb_sgs.py.")
+
+
+def fig_unemployment():
+    sgs = load("bcb_sgs_panel.csv", parse_dates=["date"])
+    if sgs is None:
+        return
+    un = _sgs_series(sgs, 24369)
+    if un is None:
+        return
+    fig, ax = plt.subplots(figsize=(8, 4))
+    ax.plot(un["date"], un["value"], "C1-", lw=1.6, label="Taxa de desocupação (PNAD Contínua)")
+    rend = _sgs_series(sgs, 24382)         # rendimento médio real
+    if rend is not None:
+        ax2 = ax.twinx()
+        ax2.plot(rend["date"], rend["value"], "C0--", lw=1.2, label="Rendimento médio real (R$)")
+        ax2.set_ylabel("R$ (rendimento médio real)")
+    ax.set_title("Labour market — Brazil (PNAD Contínua)"); ax.set_ylabel("% desocupação"); ax.legend(fontsize=8, loc="upper right")
+    add_fig(save(fig, "m2_unemployment.png"),
+            "Unemployment rate and average real labour income (PNAD Contínua, monthly since 2012). "
+            "The 2020-21 pandemic spike above 14% and subsequent decline are visible.",
+            "BCB SGS 24369 (taxa de desocupação) and 24382 (rendimento médio real) — scrape_6_bcb_sgs.py.")
+
+
+def fig_public_debt():
+    sgs = load("bcb_sgs_panel.csv", parse_dates=["date"])
+    if sgs is None:
+        return
+    fig, ax = plt.subplots(figsize=(8, 4))
+    for code, lab, c in [(13762, "Dívida bruta do governo geral", "C3"),
+                         (4536, "Dívida líquida do setor público", "C0")]:
+        s = _sgs_series(sgs, code)
+        if s is not None:
+            ax.plot(s["date"], s["value"], c, lw=1.6, label=lab)
+    ax.set_title("Public-sector debt — Brazil"); ax.set_ylabel("% do PIB"); ax.legend(fontsize=8)
+    add_fig(save(fig, "m3_public_debt.png"),
+            "General-government gross debt and consolidated public-sector net debt, both as a share "
+            "of GDP — the fiscal backdrop to household credit conditions.",
+            "BCB SGS 13762 (dívida bruta gov. geral) and 4536 (dívida líquida setor público) — scrape_6.")
+
+
+def fig_gdp_municipal():
+    muni = load("gdp_muni_panel.csv")
+    mca = load("gdp_mca_panel.csv")
+    if muni is None:
+        return
+    fig, ax = plt.subplots(1, 2, figsize=(9.5, 3.8))
+    nat = muni.dropna(subset=["gdp_total_brl1000"]).groupby("year")["gdp_total_brl1000"].sum() * 1000 / 1e12
+    ax[0].plot(nat.index, nat.values, "C2-o", ms=3, lw=1.6)
+    ax[0].set_title("GDP summed from municipalities"); ax[0].set_ylabel("R$ trilhões (correntes)")
+    if mca is not None and "gdp_per_capita_brl" in mca:
+        yr = int(mca.dropna(subset=["gdp_per_capita_brl"])["year"].max())
+        d = mca[(mca["year"] == yr) & mca["gdp_per_capita_brl"].notna()]
+        ax[1].hist(d["gdp_per_capita_brl"] / 1000, bins=40, color="C0", alpha=0.85)
+        ax[1].set_title(f"MCA GDP per capita — {yr}"); ax[1].set_xlabel("R$ mil por habitante"); ax[1].set_ylabel("nº de MCAs")
+    add_fig(save(fig, "m4_gdp_municipal.png"),
+            "Municipal GDP: national total rebuilt by summing the ~5 570 municipalities (validates the "
+            "IBGE municipal accounts), and the cross-sectional distribution of GDP per capita across the "
+            "468 Minimum Comparable Areas (MCAs) in the latest published year.",
+            "IBGE SIDRA table 5938 (PIB dos Municípios), var 37/543 — scrape_12_ibge_macro.py; aggregated by panel_4.")
+
+
+def fig_employment_geo():
+    rais = load("employment_rais_muni.csv")
+    emca = load("employment_mca_panel.csv")
+    if rais is None:
+        return
+    fig, ax = plt.subplots(1, 2, figsize=(9.7, 4.0))
+    nat = rais.groupby("year")["vinculos_ativos"].sum() / 1e6
+    ax[0].bar(nat.index, nat.values, color="C0")
+    ax[0].set_title("Formal jobs (RAIS active bonds)"); ax[0].set_ylabel("milhões de vínculos ativos")
+    if emca is not None:
+        yr = int(emca.dropna(subset=["rais_vinculos_ativos"])["year"].max())
+        top = emca[emca["year"] == yr].nlargest(10, "rais_vinculos_ativos")
+        ax[1].barh(top["mca_code"].astype(str), top["rais_vinculos_ativos"] / 1e6, color="C4")
+        ax[1].set_title(f"Top-10 MCAs by formal jobs — {yr}"); ax[1].set_xlabel("milhões"); ax[1].invert_yaxis()
+    add_fig(save(fig, "m5_employment_geo.png"),
+            "Formal employment (RAIS active labour bonds on 31 Dec): national total by year, and the ten "
+            "largest MCAs by formal-job count in the latest year (MCA codes; the big metros dominate).",
+            "RAIS via Base dos Dados br_me_rais.microdados_vinculos — scrape_13; aggregated to MCA by panel_4.")
+
+
+def fig_caged():
+    caged = load("employment_caged_muni.csv")
+    if caged is None:
+        return
+    m = caged.groupby(["year", "month"])["saldo"].sum().reset_index()
+    m["date"] = pd.to_datetime(dict(year=m["year"], month=m["month"], day=1))
+    m = m.sort_values("date")
+    fig, ax = plt.subplots(1, 2, figsize=(9.7, 3.8))
+    ax[0].plot(m["date"], m["saldo"] / 1e3, "C0-", lw=1.0)
+    ax[0].axhline(0, color="0.5", lw=0.8)
+    ax[0].set_title("CAGED — monthly net formal hirings"); ax[0].set_ylabel("mil empregos / mês")
+    ann = caged.groupby("year")["saldo"].sum() / 1e6
+    ax[1].bar(ann.index, ann.values, color=["C3" if v < 0 else "C2" for v in ann.values])
+    ax[1].axhline(0, color="0.5", lw=0.8)
+    ax[1].set_title("CAGED — annual net balance"); ax[1].set_ylabel("milhões de empregos / ano")
+    add_fig(save(fig, "m6_caged.png"),
+            "Net formal job creation (admissions − dismissals) from CAGED: monthly flow and annual balance. "
+            "The 2020 COVID collapse and 2021+ rebound stand out; note the 2020 old→Novo CAGED methodology break.",
+            "CAGED via Base dos Dados br_me_caged (microdados_movimentacao + microdados_antigos) — scrape_13.")
+
+
+def fig_ipca_metro():
+    ip = load("ipca_metro_panel.csv", parse_dates=["date"])
+    if ip is None or "ipca_var_12m_pct" not in ip.columns:
+        return
+    fig, ax = plt.subplots(figsize=(8.5, 4))
+    areas = (ip.groupby("area_name")["ipca_var_12m_pct"].count().nlargest(6).index.tolist())
+    for a in areas:
+        g = ip[ip["area_name"] == a].sort_values("date")
+        ax.plot(g["date"], g["ipca_var_12m_pct"], lw=1.3, label=str(a)[:22])
+    ax.set_title("IPCA 12-month inflation by metropolitan area"); ax.set_ylabel("% acum. 12 meses")
+    ax.legend(fontsize=7, ncol=2)
+    add_fig(save(fig, "m7_ipca_metro.png"),
+            "Sub-national inflation: 12-month IPCA for the metropolitan/capital price-collection areas — the "
+            "finest geographic inflation IBGE publishes (national IPCA/IGP-M are in the SGS panel).",
+            "IBGE SIDRA table 7060 (IPCA por área), var 69 — scrape_12_ibge_macro.py.")
+
+
+def fig_macro_scatter():
+    p = load("macro_mca_panel.csv")
+    if p is None:
+        return
+    need = {"gdp_per_capita_brl", "rais_vinculos_ativos", "population"}
+    if not need.issubset(p.columns):
+        return
+    d = p[p[list(need)].notna().all(axis=1) & (p["population"] > 0)].copy()
+    if d.empty:
+        return
+    yr = int(d["year"].max())
+    d = d[d["year"] == yr]
+    d["formal_jobs_per100"] = 100 * d["rais_vinculos_ativos"] / d["population"]
+    fig, ax = plt.subplots(figsize=(7.5, 5))
+    sc = ax.scatter(d["gdp_per_capita_brl"] / 1000, d["formal_jobs_per100"],
+                    s=14, c=d["uf_endividamento_pct"], cmap="viridis", alpha=0.8)
+    ax.set_xscale("log")
+    ax.set_title(f"Cross-MCA structure — {yr}")
+    ax.set_xlabel("GDP per capita (R$ mil, log)"); ax.set_ylabel("Formal jobs per 100 residents")
+    cb = fig.colorbar(sc, ax=ax); cb.set_label("UF endividamento (% renda)")
+    add_fig(save(fig, "m8_macro_scatter.png"),
+            f"What the assembled MCA panel enables: each point is one of the 468 MCAs in {yr}, plotting formal "
+            "employment intensity against GDP per capita, coloured by the state-level household debt burden. "
+            "Richer, more formalized MCAs cluster together — the panel supports exactly this kind of cross-city analysis.",
+            "macro_mca_panel (panel_4): IBGE GDP + RAIS employment + SCR/IBGE UF debt burden.")
+
+
+# --------------------------------------------------------------------------- #
+# Macro statistics
+# --------------------------------------------------------------------------- #
+def stat_macro_national() -> str:
+    sgs = load("bcb_sgs_panel.csv", parse_dates=["date"])
+    if sgs is None:
+        return "_(SGS panel unavailable)_"
+    codes = {7326: "PIB — variação real anual (%)", 24369: "Desemprego — PNAD Contínua (%)",
+             13522: "IPCA acumulado 12m (%)", 432: "Meta Selic (% a.a.)",
+             13762: "Dívida bruta gov. geral (% PIB)", 4536: "Dívida líquida setor público (% PIB)"}
+    rows = []
+    for c, lab in codes.items():
+        s = sgs[sgs["series_code"] == c]
+        if s.empty:
+            continue
+        last = s.loc[s["date"].idxmax()]
+        rows.append({"Série": lab, "SGS": c, "Último valor": round(last["value"], 2),
+                     "Data": last["date"].date(), "Mín": round(s["value"].min(), 2), "Máx": round(s["value"].max(), 2)})
+    return md_table(pd.DataFrame(rows), floatfmt=",.2f")
+
+
+def stat_gdp_mca() -> str:
+    p = load("macro_mca_panel.csv")
+    if p is None or "gdp_per_capita_brl" not in p.columns:
+        return "_(MCA GDP unavailable)_"
+    yr = int(p.dropna(subset=["gdp_per_capita_brl"])["year"].max())
+    d = p[(p["year"] == yr) & p["gdp_per_capita_brl"].notna()].copy()
+    d["pc"] = (d["gdp_per_capita_brl"] / 1000).round(1)
+    cols = ["mca_code", "state_uf", "region", "pc"]
+    top = d.nlargest(5, "gdp_per_capita_brl")[cols]
+    bot = d.nsmallest(5, "gdp_per_capita_brl")[cols]
+    tbl = pd.concat([top, bot]).rename(columns={"mca_code": "MCA", "state_uf": "UF",
+                                                "region": "Região", "pc": "PIB p/cap (R$ mil)"})
+    tot = d["gdp_total_brl1000"].sum() * 1000 / 1e12
+    return (f"**Ano {yr}** — {d['mca_code'].nunique()} MCAs, PIB municipal somado ≈ **R$ {tot:,.1f} tri**. "
+            f"Maiores e menores MCAs por PIB per capita:\n\n" + md_table(tbl, floatfmt=",.1f"))
+
+
+def stat_employment() -> str:
+    rais = load("employment_rais_muni.csv")
+    caged = load("employment_caged_muni.csv")
+    if rais is None and caged is None:
+        return "_(employment panels unavailable)_"
+    df = None
+    if rais is not None:
+        r = rais.groupby("year").agg(vinc=("vinculos_ativos", "sum")).reset_index()
+        r["Vínculos ativos (mi)"] = (r["vinc"] / 1e6).round(2)
+        df = r[["year", "Vínculos ativos (mi)"]]
+    if caged is not None:
+        c = caged.groupby("year")["saldo"].sum().reset_index()
+        c["Saldo CAGED (mil)"] = (c["saldo"] / 1e3).round(1)
+        c = c[["year", "Saldo CAGED (mil)"]]
+        df = c if df is None else df.merge(c, on="year", how="outer")
+    df = df.sort_values("year").rename(columns={"year": "Ano"}).tail(8)
+    return md_table(df, floatfmt=",.1f")
+
+
+def stat_ipca_metro() -> str:
+    ip = load("ipca_metro_panel.csv", parse_dates=["date"])
+    if ip is None or "ipca_var_12m_pct" not in ip.columns:
+        return "_(metro IPCA unavailable)_"
+    last = ip.sort_values("date").groupby("area_name").last().reset_index()
+    d = last[["area_name", "date", "ipca_var_12m_pct"]].sort_values("ipca_var_12m_pct", ascending=False)
+    d["date"] = d["date"].dt.date
+    d = d.rename(columns={"area_name": "Área", "date": "Mês", "ipca_var_12m_pct": "IPCA 12m (%)"})
+    return md_table(d, floatfmt=",.2f")
+
+
+def stat_macro_panel_coverage() -> str:
+    p = load("macro_mca_panel.csv")
+    if p is None:
+        return "_(macro_mca_panel unavailable)_"
+    groups = {
+        "GDP (IBGE 5938)": ["gdp_total_brl1000", "gdp_per_capita_brl", "population"],
+        "Emprego RAIS": ["rais_vinculos_ativos", "rais_massa_salarial"],
+        "Fluxo CAGED": ["caged_saldo"],
+        "Dívida UF (SCR/IBGE)": ["uf_endividamento_pct", "uf_comprometimento_pct"],
+        "Controles nacionais (SGS)": ["nat_ipca_12m_pct", "nat_selic_meta_pct", "nat_unemployment_pct",
+                                      "nat_gdp_real_growth_pct", "nat_govt_gross_debt_pct_gdp"],
+    }
+    rows = []
+    for g, cols in groups.items():
+        cols = [c for c in cols if c in p.columns]
+        if not cols:
+            continue
+        cov = 100 * p[cols].notna().any(axis=1).mean()
+        yrs = p.loc[p[cols].notna().any(axis=1), "year"]
+        rows.append({"Bloco": g, "Colunas": len(cols), "Cobertura (%)": round(cov, 1),
+                     "Anos": f"{int(yrs.min())}–{int(yrs.max())}" if len(yrs) else "—"})
+    head = (f"**Unidade:** MCA × ano — **{p['mca_code'].nunique()} MCAs × "
+            f"{int(p['year'].min())}–{int(p['year'].max())} = {len(p):,} linhas.**\n\n")
+    return head + md_table(pd.DataFrame(rows), floatfmt=",.1f")
 
 
 # --------------------------------------------------------------------------- #
@@ -548,8 +825,9 @@ def assemble_md() -> str:
 
     parts = []
     parts.append("# Open Finance & Brazilian Household Debt — Results Report\n")
-    parts.append("*Open_Finance_Debt subproject — scraped Open Finance Brasil + BCB data and "
-                 "constructed regional household-debt-burden measures.*\n")
+    parts.append("*Open_Finance_Debt subproject — scraped Open Finance Brasil + BCB data, constructed "
+                 "regional household-debt-burden measures, and a cross-MCA macroeconomic panel "
+                 "(GDP, employment, inflation, public debt).*\n")
     parts.append("> All underlying data is public/no-auth. Figures and tables are generated by "
                  "`make_report.py` from the processed panels; raw/processed data dirs are gitignored.\n")
 
@@ -625,11 +903,60 @@ def assemble_md() -> str:
                  "are computed among these ranked majors; `coverage_pct` in competition_concentration "
                  "reports their share of the week's total calls.*\n")
 
-    parts.append("## 9. Caveats\n")
+    parts.append("## 9. Macroeconomic context — GDP, employment, inflation, public debt\n")
+    parts.append("To place the credit/debt findings in their macro backdrop, we added the standard "
+                 "Brazilian macro aggregates from official agencies. National series come from the **BCB "
+                 "SGS** API (scrape_6); municipal/sub-national series from **IBGE SIDRA** (scrape_12) and "
+                 "**RAIS/CAGED via Base dos Dados** (scrape_13). Inflation (IPCA/IGP-M) and household "
+                 "debt-burden were already collected (§2); here we close the GDP, employment and "
+                 "public-debt gaps.\n")
+    parts.append("**Latest national readings:**\n")
+    parts.append(stat_macro_national())
+    parts.append("\n### 9.1 GDP & activity\n")
+    parts.append(F("m1_"))
+    parts.append("### 9.2 Labour market\n")
+    parts.append("Formal employment has two complementary sources: **RAIS** (annual stock of formal "
+                 "labour bonds, Ministry of Labour) and **CAGED** (monthly net hirings). The national "
+                 "unemployment rate is PNAD Contínua (IBGE, via SGS).\n")
+    parts.append(F("m2_"))
+    parts.append(stat_employment())
+    parts.append(F("m6_"))
+    parts.append("### 9.3 Public-sector debt\n")
+    parts.append(F("m3_"))
+
+    parts.append("## 10. Geographical macro panel (MCA × year)\n")
+    parts.append("The headline deliverable of this round: a **cross-city panel** that joins every macro "
+                 "source onto the IBGE **Minimum Comparable Area** (MCA / Área Mínima Comparável) grid via "
+                 "the `muni_mca_regions_2010_2024` crosswalk. MCAs are boundary-stable geographic units, so "
+                 "the panel is comparable over time despite municipality splits. One row per (MCA, year).\n")
+    parts.append("**Panel coverage:**\n")
+    parts.append(stat_macro_panel_coverage())
+    parts.append("\n### 10.1 Municipal GDP → MCA\n")
+    parts.append("IBGE's *PIB dos Municípios* (table 5938) summed to MCA level; per-capita recomputed from "
+                 "population backed out of the GDP table.\n")
+    parts.append(F("m4_"))
+    parts.append(stat_gdp_mca())
+    parts.append("### 10.2 Formal employment → MCA\n")
+    parts.append(F("m5_"))
+    parts.append("### 10.3 Sub-national inflation (metro-region IPCA)\n")
+    parts.append("IBGE only disaggregates the IPCA to ~16 metropolitan/capital areas — coarser than MCAs, "
+                 "so this is kept as a companion series rather than merged into the panel.\n")
+    parts.append(F("m7_"))
+    parts.append(stat_ipca_metro())
+    parts.append("### 10.4 What the panel enables\n")
+    parts.append(F("m8_"))
+
+    parts.append("## 11. Caveats\n")
     parts.append("- Constructed regional measures are **proxies** (stock/maturity-based), not exact "
                  "replicas of BCB's official service ratio; they track the national level closely.\n"
                  "- IBGE population interpolated across the 2022–2023 Census gap; income is annual PNAD.\n"
-                 "- SCR figures are revised retroactively by BCB; this report uses the current vintage.\n")
+                 "- SCR figures are revised retroactively by BCB; this report uses the current vintage.\n"
+                 "- **Municipal GDP** (IBGE 5938) is published with a ~2-3 year lag, so GDP columns are "
+                 "empty for the most recent years; national GDP growth (SGS) covers the tail.\n"
+                 "- **CAGED** has a 2020 methodology break (old CAGED → Novo CAGED), flagged by `regime`; "
+                 "RAIS and CAGED count only *formal* employment.\n"
+                 "- **Metro-region IPCA** covers ~16 areas from 2020 only; it is a companion, not a full "
+                 "MCA-level inflation series.\n")
 
     # Technical appendices — folded in from the companion docs so the PDF is self-contained.
     parts.append(embed_doc(SUB / "DISCOVERY.md",

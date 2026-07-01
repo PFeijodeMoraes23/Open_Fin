@@ -54,3 +54,38 @@ def ensure_project_venv(script_file: str | Path, quiet: bool = False) -> None:
     cmd = [str(target), str(script_path), *sys.argv[1:]]
     result = subprocess.run(cmd, env=env)
     raise SystemExit(result.returncode)
+
+
+def ensure_module(module: str, script_file: str | Path, quiet: bool = False) -> None:
+    """Re-exec the script under an interpreter that CAN import ``module`` if the current one can't.
+
+    Some scripts need packages that live in a different interpreter than the one on PATH
+    (e.g. ``google.cloud.bigquery`` / ``tabulate`` are in the system Python, not a project
+    ``.venv``). Rather than force the user to remember ``py -3.11``, this transparently relaunches
+    the script with the first candidate interpreter that has the module. Safe no-op when the
+    current interpreter already has it. Guarded against infinite relaunch loops.
+    """
+    try:
+        __import__(module)
+        return                                    # current interpreter already has it
+    except Exception:
+        pass
+    if os.environ.get("OPEN_FINANCE_INTERP_REEXEC") == "1":
+        return                                    # already relaunched once — let the real ImportError surface
+
+    script_path = Path(script_file).resolve()
+    candidates = [["py", "-3.11"], ["py", "-3"], ["python3.11"], ["python3"], ["python"]]
+    for cand in candidates:
+        try:
+            chk = subprocess.run([*cand, "-c", f"import {module}"],
+                                 capture_output=True, timeout=60)
+        except Exception:
+            continue
+        if chk.returncode == 0:
+            env = os.environ.copy()
+            env["OPEN_FINANCE_INTERP_REEXEC"] = "1"
+            if not quiet:
+                print(f"[INTERP] '{module}' missing here; relaunching under: {' '.join(cand)}")
+            result = subprocess.run([*cand, str(script_path), *sys.argv[1:]], env=env)
+            raise SystemExit(result.returncode)
+    # No suitable interpreter found — fall through; the script's own import will raise a clear error.

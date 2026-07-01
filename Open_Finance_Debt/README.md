@@ -96,9 +96,12 @@ Open_Finance_Debt/
 ├── scrape_9_bcb_scr.py              # BCB SCR.data full credit-registry download
 ├── scrape_10_of_reports.py          # pre-2023 aggregate metrics from OF report PDFs
 ├── scrape_11_competition.py         # institution×week + api×week volumes (for competition metrics)
+├── scrape_12_ibge_macro.py          # IBGE SIDRA: municipal GDP (5938) + metro-region IPCA (7060)
+├── scrape_13_employment.py          # BigQuery/Base dos Dados: municipal RAIS + CAGED employment
 ├── panel_1_scr_aggregates.py        # SCR.data -> carteira/inadimplência by UF/cliente/modalidade
 ├── panel_2_endividamento_uf.py      # constructed household debt burden by UF (SCR + IBGE)
 ├── panel_3_competition.py           # HHI / CR4-CR8 / market share / rank / growth
+├── panel_4_macro_mca.py             # master macro panel at MCA×year (GDP+employment+debt+controls)
 ├── make_report.py                   # figures + stats -> REPORT.md + REPORT.pdf (in Drafts/)
 ├── requirements.txt
 ├── README.md · DISCOVERY.md · DATA_SOURCES.md
@@ -126,16 +129,23 @@ python Open_Finance_Debt/scrape_5_monitoring.py       # IT-services uptime
 python Open_Finance_Debt/scrape_1_discover_endpoints.py
 
 # beyond the dashboard — BCB + per-institution open data
-python Open_Finance_Debt/scrape_6_bcb_sgs.py                # BCB macro/credit series
+python Open_Finance_Debt/scrape_6_bcb_sgs.py                # BCB macro/credit/GDP/emprego/debt series
 python Open_Finance_Debt/scrape_8_of_products.py --all      # per-institution products
 python Open_Finance_Debt/scrape_9_bcb_scr.py --manifest-only  # SCR: see plan/sizes first
 python Open_Finance_Debt/scrape_9_bcb_scr.py                # SCR: download missing years (~GB)
 python Open_Finance_Debt/scrape_7_of_portal.py             # OF portal catalog (no files yet)
 python Open_Finance_Debt/scrape_10_of_reports.py          # pre-2023 aggregates from OF report PDFs
 
+# general macro (employment / inflation / GDP / debt) -> geographic panel
+python Open_Finance_Debt/scrape_12_ibge_macro.py           # IBGE SIDRA municipal GDP + population + metro IPCA
+python Open_Finance_Debt/scrape_13_employment.py --include-old-caged  # RAIS+CAGED (auto-relaunches under a Python w/ BigQuery)
+
 # constructed regional debt-burden (after SCR is downloaded)
 python Open_Finance_Debt/panel_1_scr_aggregates.py        # SCR -> carteira/inadimplência by UF (~15 min)
 python Open_Finance_Debt/panel_2_endividamento_uf.py      # constructed debt-to-income by UF
+
+# assemble the master macro panel at MCA×year (after scrape_6/12/13 + panel_2)
+python Open_Finance_Debt/panel_4_macro_mca.py             # GDP + employment + UF debt + national controls
 
 # competition / market structure (from the dashboard rankings)
 python Open_Finance_Debt/scrape_11_competition.py         # institution×week + api×week volumes

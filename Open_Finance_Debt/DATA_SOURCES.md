@@ -23,6 +23,9 @@ citizen-dashboard reverse-engineering).
 | `scrape_7_of_portal.py` | OF "Portal de Dados Abertos" | Dataset catalog (currently no downloadable files; data == dashboard) | `processed/of_portal_catalog` | ✅ |
 | `scrape_8_of_products.py` | OF per-institution open-data APIs | Credit / investments / channels product terms, rates, fees | `processed/of_products_*` | 🔧 building |
 | `scrape_9_bcb_scr.py` | BCB SCR.data | Full credit-registry aggregates (all years) + docs | `shared/SCR/SCRData/` | 🔧 downloading |
+| `scrape_12_ibge_macro.py` | IBGE SIDRA | Municipal GDP (table 5938) + metro-region IPCA (table 7060) | `processed/gdp_muni_panel`, `processed/ipca_metro_panel` | ✅ |
+| `scrape_13_employment.py` | Base dos Dados (BigQuery) | Municipal RAIS (annual job stock) + CAGED (monthly net flow) | `processed/employment_rais_muni`, `processed/employment_caged_muni` | ✅ |
+| `panel_4_macro_mca.py` | (derived) | Master macro panel at MCA×year: GDP + employment + UF debt + national controls | `processed/macro_mca_panel` (+ `gdp_mca_panel`, `employment_mca_panel`) | ✅ |
 
 All raw/processed outputs are gitignored. Run order + commands are in the README.
 
@@ -133,6 +136,54 @@ exposes `--investments` / `--channels` / `--all` flags; raw JSON is archived per
   BCB's official ~48–50%. Agro states (MT, MS, GO) highest (rural-producer credit is PF).
 - Institution-level burden isn't in public SCR (no bank id; only segment via `tcb`); use
   IF.Data (`scrape_1` in Egan) for per-institution carteira/inadimplência.
+
+## 6b. General macro data — employment, inflation, GDP, public debt (geographic panel)
+
+Added to give the debt work its macro backdrop and a **cross-MCA geographic panel**. Coverage
+audit (2026-07-01) found inflation + household-debt already covered nationally (SGS) and by UF
+(SCR); the gaps were GDP, employment, sub-national inflation, and public debt. Filled as:
+
+**National series — BCB SGS (`scrape_6_bcb_sgs.py`, added codes):**
+
+- GDP / activity: 4380 (PIB mensal), 22109 (PIB acum. 12m), 22099 (PIB trim. dessaz. índice),
+  7326 (PIB variação real anual %), 24363/24364 (IBC-Br).
+- Labour market (PNAD Contínua, monthly from 2012): 24369 (taxa de desocupação), 28763/28764
+  (população desocupada/ocupada), 24382 (rendimento médio real).
+- Public-sector debt: 13762 (dívida bruta gov. geral % PIB), 4536 (dívida líquida setor público
+  % PIB), 4513 (idem R$ mn), 4467 (resultado primário % PIB).
+
+**Municipal GDP — IBGE SIDRA table 5938 "PIB dos Municípios" (`scrape_12`):** total GDP (var 37,
+R$ mil) and value-added by sector (513 agro, 517 indústria, 6575 serviços, 525 impostos). Annual,
+5 570 municipalities, 2010→2021 (published with a ~2-3y lag; later years absent). One row per
+(municipality_code, year). *(Var 543 "PIB per capita" is inconsistently scaled in the SIDRA
+response and is not used.)* Municipal **population** comes separately from SIDRA table 6579 var
+9324 (`population_muni_panel.csv`); GDP-per-capita is computed from it downstream (panel_4).
+
+**Metro-region inflation — IBGE SIDRA table 7060 (`scrape_12`):** IPCA monthly variation +
+12-month accumulated for the ~10-16 metropolitan/capital price-collection areas (N7), from
+2020. This is the finest sub-national inflation IBGE publishes (national IPCA/IGP-M remain in
+SGS). Kept as a companion file — metro areas ≠ MCAs, so it is **not** force-joined to the panel.
+
+**Municipal employment — Base dos Dados / BigQuery (`scrape_13`):**
+
+- **RAIS** `basedosdados.br_me_rais.microdados_vinculos` — annual formal-job STOCK on 31 Dec by
+  municipality: `vinculos_ativos`, `vinculos_total`, `remuneracao_media`, `massa_salarial_ativos`.
+  2010-2023, 5 571 municipalities. (~26 GB scanned.)
+- **CAGED** `basedosdados.br_me_caged.microdados_movimentacao` (Novo CAGED, 2020→) +
+  `microdados_antigos` (old CAGED, 2007-2019, `regime` flag) — monthly net formal hirings
+  (`saldo`) by municipality. **Methodology breaks at 2020** (old→Novo CAGED); the `regime`
+  column marks it — do not splice blindly.
+- Auth: public tables billed to the existing RAIS service account
+  (`shared/RAIS/RAIS Publica/rais-publica-*.json`, project `rais-publica-460719`). Requires a
+  Python with `google-cloud-bigquery` (the repo's `py -3.11`), not the Egan `.venv`.
+
+**Master geographic panel — `panel_4_macro_mca.py`:** joins the above onto the IBGE Minimum
+Comparable Area grid via `IBGE/muni_mca_regions_2010_2024_panel.csv`. One row per (mca_code,
+year); **468 MCAs × 2010-2024 = 7 000 rows.** Municipal GDP + RAIS + CAGED are summed to MCA
+(GDP-per-capita recomputed from summed pop); UF-level SCR debt burden (panel_2) is broadcast onto
+MCAs by modal UF; SGS national controls (IPCA 12m, Selic, GDP growth, unemployment, endividamento,
+public debt) are collapsed to annual and broadcast by year. Companion outputs `gdp_mca_panel`,
+`employment_mca_panel`.
 
 ## 7. Pre-2023 Open Finance metrics — `scrape_10_of_reports.py`
 
