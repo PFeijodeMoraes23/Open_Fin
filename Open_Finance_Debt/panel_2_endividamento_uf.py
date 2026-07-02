@@ -11,7 +11,7 @@ BCB publishes comprometimento/endividamento das famílias only at the NATIONAL l
 
   comprometimento (debt service / income) — two variants:
       principal = (a_vencer_ate_90 + a_vencer_91_360)            # PF principal due <=12m
-      interest  = carteira_ativa_PF * SGS avg credit rate (20783)
+      interest  = carteira_ativa_PF * SGS avg PF credit rate (20716)
       comprometimento_principal = principal / aggregate_income
       comprometimento_total     = (principal + interest) / aggregate_income
 
@@ -20,7 +20,7 @@ flows; the national avg rate is applied to the PF book as an interest approximat
 as regional debt-burden indicators, not exact replicas of SGS 29034/29037.
 
 Inputs:  processed/scr_carteira_by_uf_cliente.csv (panel_1, with a_vencer buckets)
-         processed/bcb_sgs_panel.csv (scrape_6, series 20783 avg credit rate)
+         processed/bcb_sgs_panel.csv (scrape_6, series 20716 avg PF credit rate)
          IBGE SIDRA t/7437 v/10750 (income/person/month), t/6579 v/9324 (population)
 Output:  processed/constructed_debt_burden_uf.csv/.parquet
 
@@ -82,12 +82,17 @@ def fetch_sidra(t: int, v: int, value_name: str) -> pd.DataFrame:
 
 
 def sgs_rate_by_year() -> dict:
-    """National avg credit rate (% a.a., SGS 20783) averaged per year, from bcb_sgs_panel."""
+    """National avg PF credit rate (% a.a., SGS 20716) averaged per year, from bcb_sgs_panel.
+
+    2026-07 fix: this previously used 20783, which is actually the average credit SPREAD
+    (p.p.), not the interest rate — it understated the interest component. 20716 is the
+    verified 'Taxa média de juros das operações de crédito - Pessoas físicas - Total'.
+    """
     p = paths.PROCESSED / "bcb_sgs_panel.csv"
     if not p.exists():
         log.warning("bcb_sgs_panel.csv missing — interest component will be 0"); return {}
     s = pd.read_csv(p)
-    s = s[s["series_code"] == 20783].copy()
+    s = s[s["series_code"] == 20716].copy()
     if s.empty:
         return {}
     s["year"] = pd.to_datetime(s["date"]).dt.year

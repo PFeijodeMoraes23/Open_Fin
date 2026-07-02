@@ -57,15 +57,42 @@ SERIES = {
     13522: "IPCA acumulado 12 meses (%)",
     189:   "IGP-M - variacao mensal (%)",
     # Credit aggregates (Estatisticas monetarias e de credito)
+    # NOTE 2026-07: codes verified against dadosabertos.bcb.gov.br + value probes; the
+    # original dict mislabeled 20541/20542 (PJ/PF swap-ish), 20749 (veiculos rate, not
+    # inadimplencia), 20783/20786 (both are SPREADS, not the avg rate = 20714) and
+    # 21082 (inadimplencia total, not concessoes = 20631).
     20539: "Saldo da carteira de credito - Total (R$ milhoes)",
-    20542: "Saldo da carteira de credito - PF (R$ milhoes)",
-    20541: "Saldo da carteira de credito - PJ (R$ milhoes)",
-    20749: "Inadimplencia da carteira - Total (%)",
-    20783: "Taxa media de juros das operacoes de credito - Total (% a.a.)",
-    20786: "Spread medio das operacoes de credito - Total (p.p.)",
-    21082: "Concessoes de credito - Total (R$ milhoes)",
+    20541: "Saldo da carteira de credito - Pessoas fisicas - Total (R$ milhoes)",
+    20540: "Saldo da carteira de credito - Pessoas juridicas - Total (R$ milhoes)",
+    20542: "Saldo da carteira de credito com recursos livres - Total (R$ milhoes)",
+    21082: "Inadimplencia da carteira de credito - Total (%)",
+    21083: "Inadimplencia da carteira de credito - Pessoas juridicas - Total (%)",
+    21084: "Inadimplencia da carteira de credito - Pessoas fisicas - Total (%)",
+    20714: "Taxa media de juros das operacoes de credito - Total (% a.a.)",
+    20716: "Taxa media de juros das operacoes de credito - Pessoas fisicas - Total (% a.a.)",
+    20715: "Taxa media de juros das operacoes de credito - Pessoas juridicas - Total (% a.a.)",
+    20783: "Spread medio das operacoes de credito - Total (p.p.)",
+    20786: "Spread medio das operacoes de credito com recursos livres - Total (p.p.)",
+    20631: "Concessoes de credito - Total (R$ milhoes)",
+    20633: "Concessoes de credito - Pessoas fisicas - Total (R$ milhoes)",
     13667: "Inadimplencia - instituicoes publicas (%)",
     13685: "Inadimplencia - instituicoes privadas (%)",
+    # --- Household cost of debt: modality-level rates, recursos livres PF (% a.a.) ---
+    20740: "Taxa media de juros livres PF - Total (% a.a.)",
+    20741: "Taxa media de juros livres PF - Cheque especial (% a.a.)",
+    20742: "Taxa media de juros livres PF - Credito pessoal nao consignado (% a.a.)",
+    20747: "Taxa media de juros livres PF - Credito pessoal consignado total (% a.a.)",
+    20749: "Taxa media de juros livres PF - Aquisicao de veiculos (% a.a.)",
+    22022: "Taxa media de juros livres PF - Cartao de credito rotativo (% a.a.)",
+    22023: "Taxa media de juros livres PF - Cartao de credito parcelado (% a.a.)",
+    # --- Household credit quality: modality-level inadimplencia, recursos livres PF (%) ---
+    21112: "Inadimplencia livres PF - Total (%)",
+    21113: "Inadimplencia livres PF - Cheque especial (%)",
+    21114: "Inadimplencia livres PF - Credito pessoal nao consignado (%)",
+    21119: "Inadimplencia livres PF - Credito pessoal consignado total (%)",
+    21121: "Inadimplencia livres PF - Aquisicao de veiculos (%)",
+    21127: "Inadimplencia livres PF - Cartao de credito rotativo (%)",
+    21129: "Inadimplencia livres PF - Cartao de credito total (%)",
     # --- Household debt burden: comprometimento de renda (monthly, from Mar 2005) ---
     29034: "Comprometimento de renda - servico da divida, c/ ajuste sazonal (inclui habitacional) (%)",
     29035: "Comprometimento de renda - servico da divida exceto habitacional, c/ ajuste sazonal (%)",

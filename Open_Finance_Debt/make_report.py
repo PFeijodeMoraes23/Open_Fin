@@ -161,8 +161,8 @@ def fig_burden_uf_latest():
     ax.set_xlabel("% of annual income")
     add_fig(save(fig, "f4_comprometimento_uf_latest.png"),
             f"Constructed comprometimento de renda (principal due ≤12m + interest) by state, {yr}. "
-            "Interest uses the national average credit rate (SGS 20783).",
-            "constructed_debt_burden_uf (panel_2) + SGS 20783 — panel_2_endividamento_uf.py.")
+            "Interest uses the national average PF credit rate (SGS 20716).",
+            "constructed_debt_burden_uf (panel_2) + SGS 20716 — panel_2_endividamento_uf.py.")
 
 
 def fig_modalidade():
@@ -204,7 +204,7 @@ def fig_rates():
     sgs = load("bcb_sgs_panel.csv", parse_dates=["date"])
     if sgs is None:
         return
-    want = {1178: "Selic (a.a.)", 4389: "CDI (a.a.)", 20783: "Taxa média crédito (a.a.)", 20786: "Spread (p.p.)"}
+    want = {1178: "Selic (a.a.)", 4389: "CDI (a.a.)", 20714: "Taxa média crédito (a.a.)", 20783: "Spread (p.p.)"}
     fig, ax = plt.subplots(figsize=(8, 4))
     for code, lab in want.items():
         s = sgs[sgs["series_code"] == code]
@@ -213,7 +213,7 @@ def fig_rates():
     ax.set_title("Policy & credit rates — Brazil (BCB SGS)"); ax.set_ylabel("% a.a. / p.p."); ax.legend(fontsize=8)
     add_fig(save(fig, "f7_rates.png"),
             "Macro/credit rate context: Selic, CDI, average credit interest rate and spread.",
-            "BCB SGS 1178/4389/20783/20786 — scrape_6_bcb_sgs.py.")
+            "BCB SGS 1178/4389/20714/20783 — scrape_6_bcb_sgs.py.")
 
 
 def fig_of_apicalls():
@@ -848,7 +848,7 @@ def assemble_md() -> str:
                  "the SCR household (PF) portfolio and IBGE income/population:\n\n"
                  "- **Endividamento** = PF carteira ativa (year-end) ÷ (income/capita × population × 12).\n"
                  "- **Comprometimento (principal)** = PF principal due ≤12m (SCR `a_vencer` ≤360d) ÷ aggregate income.\n"
-                 "- **Comprometimento (total)** = above + interest (carteira × national avg credit rate, SGS 20783).\n\n"
+                 "- **Comprometimento (total)** = above + interest (carteira × national avg PF credit rate, SGS 20716).\n\n"
                  "*Proxy caveat:* SCR provides stocks + remaining-maturity buckets, not realised cash flows; "
                  "rural-producer credit is classified PF, lifting agribusiness states.\n")
     parts.append("**National aggregates — constructed vs official:**\n")

@@ -10,9 +10,10 @@ Brazilian Ministry of Labour microdata, via Google BigQuery. Two complementary s
         -> processed/employment_rais_muni.csv   (id_municipio × year)
 
   * CAGED (Cadastro Geral de Empregados e Desempregados) — monthly FLOW (net formal hirings)
-    by municipality. Novo CAGED `basedosdados.br_me_novo_caged.microdados_movimentacao`
-    (2020→) and, optionally, the old CAGED `basedosdados.br_me_caged.microdados_antigo`
-    (2007-2019 — different methodology, flagged `regime`).
+    by municipality. Novo CAGED `basedosdados.br_me_caged.microdados_movimentacao`
+    (2020→) and, optionally, the old CAGED `basedosdados.br_me_caged.microdados_antigos`
+    (2007-2019 — different methodology, flagged `regime`). Table names verified against
+    `br_me_caged.INFORMATION_SCHEMA.TABLES` (2026-07).
         -> processed/employment_caged_muni.csv  (id_municipio × ano × mes)
 
 Auth: these are PUBLIC tables in the `basedosdados` GCP project, billable to any GCP project.

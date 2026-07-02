@@ -201,8 +201,10 @@ def national_controls() -> pd.DataFrame | None:
     sgs["year"] = sgs["date"].dt.year
     # (series_code, aggregation, output column)
     dec = lambda s: s.loc[s["date"].idxmax()]["value"] if len(s) else np.nan  # last obs in year
+    # 2026-07 fix: 20714 is the avg credit RATE; 20783 is the avg SPREAD (the old
+    # mapping had 20783 as the rate and 20786 — the free-resources spread — as spread).
     specs_mean = {24369: "nat_unemployment_pct", 432: "nat_selic_meta_pct",
-                  20783: "nat_credit_rate_pct", 20786: "nat_spread_pp"}
+                  20714: "nat_credit_rate_pct", 20783: "nat_spread_pp"}
     specs_last = {13522: "nat_ipca_12m_pct", 7326: "nat_gdp_real_growth_pct",
                   29037: "nat_endividamento_pct", 29034: "nat_comprometimento_pct",
                   13762: "nat_govt_gross_debt_pct_gdp", 4536: "nat_net_public_debt_pct_gdp",

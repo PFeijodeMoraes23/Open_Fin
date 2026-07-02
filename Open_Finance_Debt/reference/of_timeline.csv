@@ -1,0 +1,14 @@
+date,event,category,detail,source
+2020-05-04,Resolucao Conjunta CMN/BCB n 1/2020,regulation,"Institui o Open Banking no Brasil: escopo, participantes obrigatorios (S1/S2) e cronograma de implementacao",bcb.gov.br (Resolucao Conjunta 1/2020)
+2020-04-09,Auxilio Emergencial - inicio dos pagamentos,debt-policy,"Transferencias emergenciais COVID-19 elevam renda disponivel das familias em 2020-21 (afeta o denominador do comprometimento)",gov.br
+2021-02-01,Fase 1 - dados abertos das instituicoes,phase,"Canais de atendimento e caracteristicas de produtos/servicos das participantes tornam-se publicos via APIs",Febraban noticia 3591; BCB
+2021-08-13,Fase 2 - compartilhamento de dados de clientes,phase,"Clientes passam a consentir o compartilhamento de cadastro e transacoes entre participantes (inicio escalonado)",Agencia Brasil; BCB
+2021-10-29,Fase 3 - iniciacao de pagamentos (ITP),phase,"Iniciador de Transacao de Pagamento (Pix via Open Banking) e encaminhamento de proposta de credito",Agencia Brasil; BCB
+2021-12-15,Fase 4 - dados ampliados (Open Finance),phase,"Extensao a investimentos, seguros, previdencia e cambio (dados abertos); inicio da migracao conceitual para Open Finance",InfoMoney; BCB
+2022-03-05,Inicio da contagem de chamadas de APIs,metric,"Data a partir da qual o total acumulado de chamadas de APIs passou a ser contabilizado pela estrutura de governanca",Relatorio Semestral OFB ago/2022
+2022-03-24,Rebranding Open Banking -> Open Finance,regulation,"Resolucao Conjunta n 4/2022 altera a denominacao oficial do ecossistema para Open Finance",bcb.gov.br (Resolucao Conjunta 4/2022)
+2023-01-06,Inicio da serie semanal de consentimentos (dashboard),metric,"Primeira semana coberta pelo dashboard cidadao (consents_active_panel); artefato de dados, nao evento de mercado",dashboard.openfinancebrasil.org.br
+2023-07-17,Desenrola Brasil - inicio,debt-policy,"Programa federal de renegociacao de dividas de pessoas fisicas (reduz estoque de negativados em 2023-24)",gov.br
+2023-11-17,Inicio da serie semanal de chamadas de APIs por fase (dashboard),metric,"Primeira semana coberta por api_requests_evolution_panel; artefato de dados",dashboard.openfinancebrasil.org.br
+2024-12-01,Criacao da Associacao Open Finance (AOF),governance,"Estrutura definitiva de governanca com CNPJ proprio (dezembro/2024; Resolucao BCB n 400/2024)",Relatorio Anual OFB 2024
+2025-06-16,Pix Automatico,infrastructure,"Lancamento nacional do Pix Automatico; impulso a pagamentos recorrentes via iniciacao Open Finance",bcb.gov.br
