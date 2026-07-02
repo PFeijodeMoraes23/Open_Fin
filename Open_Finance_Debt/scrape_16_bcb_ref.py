@@ -124,7 +124,8 @@ def tidy_sheet(df: pd.DataFrame, edition: str, sheet: str, title: str) -> list[d
     header = df.iloc[hdr_idx].tolist()
     names = []
     for j, v in enumerate(header):
-        names.append(str(v).strip() if pd.notna(v) and str(v).strip() else f"col{j}")
+        clean = re.sub(r"\s+", " ", str(v)).strip() if pd.notna(v) else ""
+        names.append(clean if clean else f"col{j}")
     body = df.iloc[hdr_idx + 1:].copy()
     body.columns = names
     dates = pd.to_datetime(body.iloc[:, 0], errors="coerce")

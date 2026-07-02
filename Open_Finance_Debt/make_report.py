@@ -33,6 +33,7 @@ import re  # noqa: E402
 import matplotlib  # noqa: E402
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
+import matplotlib.dates as mdates  # noqa: E402
 import pandas as pd  # noqa: E402
 
 PROC = paths.PROCESSED
@@ -43,6 +44,36 @@ FIGS = DRAFTS / "figures"
 plt.rcParams.update({"figure.dpi": 130, "font.size": 10, "axes.grid": True,
                      "grid.alpha": 0.3, "axes.titlesize": 12})
 log = logging.getLogger("report")
+
+# Okabe–Ito colorblind-safe qualitative palette (validated: adjacent-pair CVD ΔE ≈ 37,
+# well above the 12 floor). Used for the "Since 2020" figures; the legacy figures keep
+# matplotlib's defaults. Ordered blue, orange, green, vermillion, purple, sky, yellow.
+OKABE = ["#0072B2", "#E69F00", "#009E73", "#D55E00", "#CC79A7", "#56B4E9", "#F0E442"]
+# Sequential blue ramp (light→dark) for ORDERED categories (e.g. income brackets).
+BLUES_SEQ = ["#9ecae1", "#4292c6", "#08519c", "#08306b"]
+
+
+def load_timeline():
+    """Curated Open Finance rollout / debt-policy milestones (processed/of_timeline.csv)."""
+    p = PROC / "of_timeline.csv"
+    if not p.exists():
+        return None
+    t = pd.read_csv(p, parse_dates=["date"])
+    return t
+
+
+def mark_events(ax, categories=("phase",), y_frac=0.98, fontsize=6.5):
+    """Draw vertical event lines for the given timeline categories on a time-axis figure."""
+    t = load_timeline()
+    if t is None:
+        return
+    sel = t[t["category"].isin(categories)]
+    ymin, ymax = ax.get_ylim()
+    for _, r in sel.iterrows():
+        ax.axvline(r["date"], color="0.55", ls=":", lw=0.8, zorder=0)
+        short = re.sub(r"\s*[-–].*$", "", str(r["event"]))[:16]
+        ax.text(r["date"], ymin + y_frac * (ymax - ymin), " " + short, rotation=90,
+                va="top", ha="left", fontsize=fontsize, color="0.4")
 
 
 def _setup_logging() -> None:
@@ -232,6 +263,174 @@ def fig_of_apicalls():
 
 
 # --------------------------------------------------------------------------- #
+# "Since 2020" figures — the household-debt / Open-Finance evolution
+# --------------------------------------------------------------------------- #
+def fig_debt_since_2020():
+    """National comprometimento & endividamento since 2020 with rollout event markers."""
+    sgs = load("bcb_sgs_panel.csv", parse_dates=["date"])
+    if sgs is None:
+        return
+    since = pd.Timestamp("2019-06-01")
+    fig, ax = plt.subplots(figsize=(8.6, 4.4))
+    want = [(29037, "Endividamento (incl. habitação)", OKABE[0]),
+            (29038, "Endividamento (ex-habitação)", OKABE[5]),
+            (29034, "Comprometimento (serviço, incl. hab.)", OKABE[3]),
+            (29035, "Comprometimento (ex-hab.)", OKABE[1])]
+    for code, lab, c in want:
+        s = sgs[(sgs["series_code"] == code) & (sgs["date"] >= since)].sort_values("date")
+        if not s.empty:
+            ax.plot(s["date"], s["value"], label=lab, lw=2.0, color=c)
+    ax.set_ylim(bottom=0)
+    mark_events(ax, categories=("phase",))
+    ax.set_title("Household debt burden since 2020, with Open Finance phase launches")
+    ax.set_ylabel("% of income"); ax.legend(fontsize=7.5, loc="center left", framealpha=0.9)
+    add_fig(save(fig, "s1_debt_since_2020.png"),
+            "The two national household-debt ratios BCB publishes, from 2020 on, overlaid with the "
+            "four Open Finance phase-launch dates (Feb–Dec 2021, dotted). Endividamento (debt stock ÷ "
+            "12-month income) climbed from ~45% to ~52% as the ecosystem rolled out; the debt-service "
+            "comprometimento is flatter, squeezed between rising balances and the Selic-driven cost of "
+            "carrying them.",
+            "BCB SGS 29034/29035/29037/29038 + processed/of_timeline.csv — scrape_6 + panel_5.")
+
+
+def fig_of_adoption_splice():
+    """Pre-2023 report totals spliced with the weekly dashboard series."""
+    pre = load("of_prehistory_panel.csv", parse_dates=["date"])
+    con = load("consents_active_panel.csv", parse_dates=["date"])
+    evo = load("api_requests_evolution_panel.csv", parse_dates=["date"])
+    if pre is None:
+        return
+    fig, axes = plt.subplots(1, 2, figsize=(9.6, 4.0))
+
+    # (a) cumulative API calls — report points only (dashboard is weekly flow, not cumulative)
+    ap = pre[pre["metric"] == "chamadas_apis"].sort_values("date")
+    axes[0].plot(ap["date"], ap["value"] / 1e9, "o-", color=OKABE[0], lw=1.8, ms=6)
+    for _, r in ap.iterrows():
+        axes[0].annotate(f"{r['value']/1e9:.0f}", (r["date"], r["value"] / 1e9),
+                         textcoords="offset points", xytext=(0, 8), fontsize=7.5, ha="center")
+    axes[0].set_title("Chamadas de APIs acumuladas (relatórios OFB)")
+    axes[0].set_ylabel("bilhões de chamadas (acum.)"); axes[0].set_ylim(bottom=0)
+    axes[0].xaxis.set_major_locator(mdates.YearLocator())
+    axes[0].xaxis.set_major_formatter(mdates.DateFormatter("%Y"))
+
+    # (b) active consents — pre-2023 report totals + weekly dashboard series
+    cpre = pre[pre["metric"] == "consentimentos"].sort_values("date")
+    axes[1].plot(cpre["date"], cpre["value"] / 1e6, "o", color=OKABE[3], ms=7,
+                 label="Totais de relatórios (pré-dashboard)", zorder=5)
+    if con is not None:
+        c = con[con["role"] == "client"].sort_values("date")
+        axes[1].plot(c["date"], c["value"] / 1e6, "-", color=OKABE[0], lw=1.6,
+                     label="Série semanal (dashboard)")
+    axes[1].set_title("Consentimentos ativos")
+    axes[1].set_ylabel("milhões"); axes[1].set_ylim(bottom=0); axes[1].legend(fontsize=7.5)
+    add_fig(save(fig, "s2_of_adoption_splice.png"),
+            "Reconstructing the 2021–2022 'unleashing' the weekly dashboard misses. Left: cumulative "
+            "API calls from the official OFB reports (2.7 bi by mid-2022 → 102 bi by end-2024). Right: "
+            "active consents — the report totals (orange) bridge the gap back to the phase-2 launch and "
+            "join the weekly dashboard series (blue) that only begins Jan-2023.",
+            "processed/of_prehistory_panel (panel_5: OFB report PDFs via scrape_10) + consents_active_panel (scrape_3).")
+
+
+def fig_peic_vs_bcb():
+    """Survey (PEIC) extensive margin vs administrative (BCB SGS) intensive margin."""
+    peic = load("peic_panel.csv", parse_dates=["date"])
+    sgs = load("bcb_sgs_panel.csv", parse_dates=["date"])
+    ser = load("serasa_inadimplencia.csv", parse_dates=["date"])
+    if peic is None or sgs is None:
+        return
+    since = pd.Timestamp("2019-06-01")
+    peic = peic[peic["date"] >= since]
+    fig, axes = plt.subplots(1, 2, figsize=(9.8, 4.1))
+
+    # (a) extensive margin — share of families (CNC PEIC survey)
+    axes[0].plot(peic["date"], peic["endividadas_pct"], color=OKABE[0], lw=2.0,
+                 label="Famílias endividadas")
+    axes[0].plot(peic["date"], peic["atraso_pct"], color=OKABE[3], lw=2.0,
+                 label="Com contas em atraso")
+    axes[0].plot(peic["date"], peic["sem_condicoes_pct"], color=OKABE[1], lw=2.0,
+                 label="Sem condições de pagar")
+    axes[0].set_title("Extensive margin — % de famílias (PEIC/CNC)")
+    axes[0].set_ylabel("% das famílias"); axes[0].set_ylim(bottom=0)
+    axes[0].legend(fontsize=7.5, loc="center left", framealpha=0.9)
+
+    # (b) intensive margin — BCB debt-to-income ratios (+ Serasa negativados on right context)
+    for code, lab, c in [(29037, "Endividamento (÷ renda 12m)", OKABE[0]),
+                         (29034, "Comprometimento (serviço)", OKABE[3])]:
+        s = sgs[(sgs["series_code"] == code) & (sgs["date"] >= since)].sort_values("date")
+        axes[1].plot(s["date"], s["value"], lw=2.0, color=c, label=lab)
+    axes[1].set_title("Intensive margin — razões BCB (% da renda)")
+    axes[1].set_ylabel("% da renda"); axes[1].set_ylim(bottom=0)
+    axes[1].legend(fontsize=7.5, loc="center left", framealpha=0.9)
+    add_fig(save(fig, "s3_peic_vs_bcb.png"),
+            "Two complementary readings of household distress, kept on their own axes. Left (survey, "
+            "CNC PEIC): the *share of families* that are indebted (~78%), in arrears, or unable to pay — "
+            "the extensive margin. Right (administrative, BCB SGS): debt *stock and service as a share of "
+            "income* — the intensive margin. Both rise after 2020, but they answer different questions "
+            "and are not the same quantity.",
+            "PEIC/CNC (scrape_15, via ABINEE mirror) + BCB SGS 29034/29037 (scrape_6).")
+
+
+def fig_ref_distribution():
+    """REF distributional comprometimento: by income bracket + interquartile fan."""
+    ref = load("ref_household_debt.csv", parse_dates=["date"])
+    if ref is None or ref.empty:
+        return
+    ref["series_clean"] = ref["series"].str.replace(r"\s+", " ", regex=True).str.strip()
+
+    def dedup_latest(df):
+        """Collapse overlapping editions to one value per (series, date): newest edition wins."""
+        return (df.sort_values("edition").drop_duplicates(subset=["series_clean", "date"], keep="last")
+                  .sort_values("date"))
+
+    fig, axes = plt.subplots(1, 2, figsize=(9.8, 4.1))
+
+    # (a) comprometimento by income bracket (ordered -> sequential blue ramp)
+    faixa = ref[ref["indicator"].str.contains("faixa de renda", case=False, na=False)]
+    order = ["Até 2 s.m.", "Entre 2 e 5 s.m.", "Entre 5 e 10 s.m.", "Acima de 10 s.m."]
+    if not faixa.empty:
+        latest_ind = faixa.groupby("indicator")["date"].max().idxmax()
+        fb = dedup_latest(faixa[faixa["indicator"] == latest_ind])
+        for i, br in enumerate(order):
+            g = fb[fb["series_clean"] == br].sort_values("date")
+            if not g.empty:
+                axes[0].plot(g["date"], g["value"], lw=2.0, color=BLUES_SEQ[i], label=br)
+        axes[0].set_title("Comprometimento por faixa de renda (REF)")
+        axes[0].set_ylabel("% da renda"); axes[0].set_ylim(bottom=0)
+        axes[0].legend(fontsize=7, title="Renda (salários mín.)", title_fontsize=7)
+
+    # (b) comprometimento interquartile fan (individual-level dispersion)
+    iqr = ref[ref["indicator"].str.contains("Intervalo interquartil", case=False, na=False)
+              & ref["indicator"].str.contains("Comprometimento", case=False, na=False)]
+    if not iqr.empty:
+        latest_ind = iqr.groupby("indicator")["date"].max().idxmax()
+        fb = dedup_latest(iqr[iqr["indicator"] == latest_ind])
+
+        def ser(name):
+            return fb[fb["series_clean"].str.startswith(name)].sort_values("date")
+        q1, med, q3 = ser("Primeiro quartil"), ser("Mediana"), ser("Terceiro quartil")
+        if not med.empty:
+            if not q1.empty and not q3.empty and len(q1) == len(q3):
+                axes[1].fill_between(q1["date"], q1["value"].values, q3["value"].values,
+                                     color=OKABE[0], alpha=0.18, label="Q1–Q3")
+            axes[1].plot(med["date"], med["value"], color=OKABE[0], lw=2.0, label="Mediana")
+            sgs = load("bcb_sgs_panel.csv", parse_dates=["date"])
+            if sgs is not None:
+                agg = sgs[(sgs["series_code"] == 29034) & (sgs["date"] >= med["date"].min())]
+                axes[1].plot(agg["date"], agg["value"], color=OKABE[3], lw=1.6, ls="--",
+                             label="Agregado (SGS 29034)")
+        axes[1].set_title("Comprometimento individual — dispersão (REF)")
+        axes[1].set_ylabel("% da renda"); axes[1].set_ylim(bottom=0); axes[1].legend(fontsize=7)
+    add_fig(save(fig, "s4_ref_distribution.png"),
+            "The distributional detail the aggregate ratio hides, from BCB's Financial Stability Report "
+            "(REF) statistical annexes. Left: debt-service comprometimento by household income bracket — "
+            "lower-income families (≤2 minimum wages) commit a far larger share of income. Right: the "
+            "individual-level interquartile range around the median, with the published aggregate (SGS "
+            "29034, dashed) for reference — the aggregate sits well below the squeezed upper quartile.",
+            "BCB REF statistical annexes 2022–2026 (scrape_16): comprometimento de renda individual by "
+            "faixa de renda / interquartile.")
+
+
+# --------------------------------------------------------------------------- #
 # Competition figures
 # --------------------------------------------------------------------------- #
 def fig_hhi():
@@ -372,6 +571,8 @@ def stat_growth() -> str:
 def build():
     for f in (fig_national_sgs, fig_validation, fig_endividamento_uf, fig_burden_uf_latest,
               fig_modalidade, fig_inadimplencia, fig_rates, fig_of_apicalls,
+              # "Since 2020" — the debt/Open-Finance evolution
+              fig_debt_since_2020, fig_of_adoption_splice, fig_peic_vs_bcb, fig_ref_distribution,
               fig_hhi, fig_cr_roles, fig_top_transmitters, fig_api_mix,
               # macro additions (GDP / employment / inflation / public debt / geographic panel)
               fig_gdp_national, fig_unemployment, fig_public_debt, fig_gdp_municipal,
@@ -463,6 +664,41 @@ def stat_reports() -> str:
     return md_table(r.head(12), floatfmt="")
 
 
+def stat_prehistory() -> str:
+    pre = load("of_prehistory_panel.csv", parse_dates=["date"])
+    if pre is None or pre.empty:
+        return "_(prehistory panel unavailable)_"
+    labels = {"chamadas_apis": "Chamadas de APIs (acum.)", "consentimentos": "Consentimentos ativos",
+              "instituicoes": "Instituições participantes"}
+    d = pre.copy()
+    d["Métrica"] = d["metric"].map(labels).fillna(d["metric"])
+    d["Data"] = d["date"].dt.date
+    d = d[["Data", "Métrica", "value_text", "source"]].rename(
+        columns={"value_text": "Valor", "source": "Fonte"})
+    return md_table(d.sort_values(["Métrica", "Data"]), floatfmt="")
+
+
+def stat_peic() -> str:
+    peic = load("peic_panel.csv", parse_dates=["date"])
+    if peic is None:
+        return "_(PEIC unavailable)_"
+    p = peic.sort_values("date")
+    first, last = p.iloc[0], p.iloc[-1]
+    # annual December snapshots since 2019 for a compact trend
+    p["year"] = p["date"].dt.year
+    dec = p[p["date"].dt.month.isin([12, 5])].groupby("year").last().reset_index()
+    dec = dec[dec["year"] >= 2019][["year", "endividadas_pct", "atraso_pct",
+                                    "sem_condicoes_pct", "renda_comprometida_pct"]].copy()
+    dec["year"] = dec["year"].astype(int).astype(str)
+    dec = dec.rename(columns={"year": "Ano", "endividadas_pct": "Endividadas (%)",
+                              "atraso_pct": "Em atraso (%)", "sem_condicoes_pct": "Sem condições (%)",
+                              "renda_comprometida_pct": "Renda comprom. (%)"})
+    head = (f"**PEIC/CNC, {first['date'].date()}→{last['date'].date()}** "
+            f"({len(p)} meses). Famílias endividadas: {first['endividadas_pct']:.0f}% → "
+            f"{last['endividadas_pct']:.0f}%.\n\n")
+    return head + md_table(dec, floatfmt=",.1f")
+
+
 def stat_inventory() -> str:
     rows = []
     specs = [
@@ -470,6 +706,10 @@ def stat_inventory() -> str:
         ("consents_active_panel.csv", "OF dashboard — active consents", "dashboard (scrape_3)"),
         ("funnels_panel.csv", "OF dashboard — conversion funnels", "dashboard (scrape_4)"),
         ("bcb_sgs_panel.csv", "BCB SGS macro/credit/debt-burden series", "api.bcb.gov.br/dados (scrape_6)"),
+        ("peic_panel.csv", "PEIC/CNC — % famílias endividadas/atraso (survey)", "CNC via ABINEE (scrape_15)"),
+        ("serasa_inadimplencia.csv", "Serasa — nº de inadimplentes (registry)", "Serasa releases (scrape_15)"),
+        ("ref_household_debt.csv", "BCB REF — comprometimento distribucional", "REF annexes (scrape_16)"),
+        ("of_prehistory_panel.csv", "OF pré-2023 — chamadas/consentimentos", "OFB report PDFs (panel_5)"),
         ("of_products_index.csv", "OF per-institution products index", "data.directory... (scrape_8)"),
         ("scr_carteira_by_uf.csv", "SCR carteira/inadimplência by UF", "BCB SCR.data (panel_1)"),
         ("scr_carteira_by_modalidade.csv", "SCR carteira by cliente×modalidade", "BCB SCR.data (panel_1)"),
@@ -869,19 +1109,49 @@ def assemble_md() -> str:
     parts.append("## 5. Macro & credit-rate context\n")
     parts.append(F("f7_"))
 
-    parts.append("## 6. Open Finance Brasil adoption\n")
+    parts.append("## 6. Since 2020 — household debt distress and the Open Finance rollout\n")
+    parts.append("This section draws the three threads together over the period the project is really "
+                 "about. Brazil enters the 2020s with a pandemic shock, then a credit boom under a high "
+                 "Selic; household indebtedness climbs from ~45% to ~52% of income (§2), while the Open "
+                 "Finance ecosystem is built out from scratch — the four phases launch across 2021 and "
+                 "usage compounds from there. The panels below place the debt evolution and the rollout "
+                 "on the same 2020→ timeline.\n")
+    parts.append("### 6.1 Household debt burden, with the rollout marked\n")
+    parts.append(F("s1_"))
+    parts.append("### 6.2 Extensive vs intensive margin — survey and administrative measures\n")
+    parts.append("BCB's ratios (§2) are the *intensive* margin: how much of income goes to debt. The CNC's "
+                 "**PEIC** survey adds the *extensive* margin — how many families are indebted or behind — "
+                 "and **Serasa** counts consumers with negativated debts. These are the standard public "
+                 "complements to the BCB series and move together but measure different things.\n")
+    parts.append(stat_peic())
+    parts.append(F("s3_"))
+    parts.append("### 6.3 Who is squeezed — the distribution behind the average\n")
+    parts.append("The national comprometimento is an average. BCB's **Financial Stability Report** (REF) "
+                 "statistical annexes publish the *distribution*: comprometimento de renda **individual** by "
+                 "income bracket and its interquartile range — the piece needed to say whom rising debt "
+                 "service actually pressures.\n")
+    parts.append(F("s4_"))
+    parts.append("### 6.4 The Open Finance rollout, reconstructed back to 2021\n")
+    parts.append("The citizen dashboard only starts in 2023. Splicing the official OFB report totals onto "
+                 "the weekly series recovers the 2021–2022 'unleashing': API calls compound from 2.7 billion "
+                 "(mid-2022) to over 100 billion (end-2024); active consents run from the phase-2 launch to "
+                 "~60 million by end-2024.\n")
+    parts.append(stat_prehistory())
+    parts.append(F("s2_"))
+
+    parts.append("## 7. Open Finance Brasil adoption\n")
     parts.append("The Open Finance citizen dashboard is the dataset that seeded this subproject "
                  "(full weekly history 2023→2026; pre-2023 only as report totals — see §7).\n")
     parts.append(F("f8_"))
     parts.append("**Per-institution open-data products scraped:**\n")
     parts.append(stat_products())
 
-    parts.append("## 7. Pre-2023 Open Finance aggregates (report PDFs)\n")
+    parts.append("## 8. Pre-2023 Open Finance aggregates (report PDFs)\n")
     parts.append("Granular weekly metrics begin in 2023; pre-2023 exists only as period totals in "
                  "official report PDFs (API-call counting began 05/03/2022).\n")
     parts.append(stat_reports())
 
-    parts.append("## 8. Competition & market structure (Open Finance)\n")
+    parts.append("## 9. Competition & market structure (Open Finance)\n")
     parts.append("Using per-institution weekly call volumes (the dashboard ranks the top ~20 "
                  "institutions each week), we measure how concentrated Open Finance data-sharing is "
                  "and how it evolves. **Headline: transactional transmitter concentration has fallen "
@@ -903,7 +1173,7 @@ def assemble_md() -> str:
                  "are computed among these ranked majors; `coverage_pct` in competition_concentration "
                  "reports their share of the week's total calls.*\n")
 
-    parts.append("## 9. Macroeconomic context — GDP, employment, inflation, public debt\n")
+    parts.append("## 10. Macroeconomic context — GDP, employment, inflation, public debt\n")
     parts.append("To place the credit/debt findings in their macro backdrop, we added the standard "
                  "Brazilian macro aggregates from official agencies. National series come from the **BCB "
                  "SGS** API (scrape_6); municipal/sub-national series from **IBGE SIDRA** (scrape_12) and "
@@ -924,7 +1194,7 @@ def assemble_md() -> str:
     parts.append("### 9.3 Public-sector debt\n")
     parts.append(F("m3_"))
 
-    parts.append("## 10. Geographical macro panel (MCA × year)\n")
+    parts.append("## 11. Geographical macro panel (MCA × year)\n")
     parts.append("The headline deliverable of this round: a **cross-city panel** that joins every macro "
                  "source onto the IBGE **Minimum Comparable Area** (MCA / Área Mínima Comparável) grid via "
                  "the `muni_mca_regions_2010_2024` crosswalk. MCAs are boundary-stable geographic units, so "
@@ -946,7 +1216,7 @@ def assemble_md() -> str:
     parts.append("### 10.4 What the panel enables\n")
     parts.append(F("m8_"))
 
-    parts.append("## 11. Caveats\n")
+    parts.append("## 12. Caveats\n")
     parts.append("- Constructed regional measures are **proxies** (stock/maturity-based), not exact "
                  "replicas of BCB's official service ratio; they track the national level closely.\n"
                  "- IBGE population interpolated across the 2022–2023 Census gap; income is annual PNAD.\n"
@@ -956,7 +1226,18 @@ def assemble_md() -> str:
                  "- **CAGED** has a 2020 methodology break (old CAGED → Novo CAGED), flagged by `regime`; "
                  "RAIS and CAGED count only *formal* employment.\n"
                  "- **Metro-region IPCA** covers ~16 areas from 2020 only; it is a companion, not a full "
-                 "MCA-level inflation series.\n")
+                 "MCA-level inflation series.\n"
+                 "- **PEIC** (% de famílias) and BCB endividamento (debt÷income) are *different quantities* — "
+                 "the extensive vs intensive margin — and must not be read off one axis; the report keeps "
+                 "them on separate panels (§6.2).\n"
+                 "- **Serasa** figures are hand-extracted from press releases (no official time series), so "
+                 "the panel is sparse and each row carries its source URL for audit; PEIC carries the clean "
+                 "monthly survey signal.\n"
+                 "- **Pre-2023 Open Finance** numbers are period *totals* from report PDFs mapped to period-end "
+                 "dates; the Wayback Machine yielded no usable dashboard captures (the old dashboard rendered "
+                 "client-side), so the earliest hard point is mid-2022.\n"
+                 "- **REF distributional** series are digitized from the statistical-annex chart sheets; "
+                 "later editions revise history, so the newest edition's vintage is kept per indicator.\n")
 
     # Technical appendices — folded in from the companion docs so the PDF is self-contained.
     parts.append(embed_doc(SUB / "DISCOVERY.md",

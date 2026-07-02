@@ -134,7 +134,13 @@ python Open_Finance_Debt/scrape_8_of_products.py --all      # per-institution pr
 python Open_Finance_Debt/scrape_9_bcb_scr.py --manifest-only  # SCR: see plan/sizes first
 python Open_Finance_Debt/scrape_9_bcb_scr.py                # SCR: download missing years (~GB)
 python Open_Finance_Debt/scrape_7_of_portal.py             # OF portal catalog (no files yet)
-python Open_Finance_Debt/scrape_10_of_reports.py          # pre-2023 aggregates from OF report PDFs
+python Open_Finance_Debt/scrape_10_of_reports.py          # pre-2023 aggregates from OF report PDFs (Wayback fallback)
+
+# since-2020 gap-fill: survey/registry debt indicators, distributional debt, OF prehistory
+python Open_Finance_Debt/scrape_15_peic_serasa.py         # CNC PEIC (% famílias) + Serasa negativados
+python Open_Finance_Debt/scrape_16_bcb_ref.py            # BCB REF annexes -> distributional comprometimento
+python Open_Finance_Debt/scrape_14_of_wayback.py         # Wayback harvest of pre-2023 OF pages (sparse)
+python Open_Finance_Debt/panel_5_of_prehistory.py        # splice report totals + dashboard -> of_prehistory_panel
 
 # general macro (employment / inflation / GDP / debt) -> geographic panel
 python Open_Finance_Debt/scrape_12_ibge_macro.py           # IBGE SIDRA municipal GDP + population + metro IPCA

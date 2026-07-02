@@ -162,7 +162,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Municipal RAIS + CAGED employment via BigQuery.")
     ap.add_argument("--source", choices=["both", "rais", "caged"], default="both")
     ap.add_argument("--rais-start", type=int, default=2010)
-    ap.add_argument("--rais-end", type=int, default=2023)     # RAIS ~2yr lag
+    ap.add_argument("--rais-end", type=int, default=2024)     # RAIS ~1.5yr lag; 2024 final as of 2026
     ap.add_argument("--include-old-caged", action="store_true", help="also pull 2007-2019 old CAGED")
     ap.add_argument("--max-gb", type=float, default=500.0, help="cap on BigQuery bytes billed (GB)")
     args = ap.parse_args()

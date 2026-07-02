@@ -68,9 +68,11 @@ MONTHS = {m: i + 1 for i, m in enumerate(
      "agosto", "setembro", "outubro", "novembro", "dezembro"])}
 MONTHS["marco"] = 3
 
-# "83,5 milhões de inadimplentes|negativados|consumidores ... em maio de 2026" (any order nearby)
+# "83,5 milhões de inadimplentes|negativados ... em maio de 2026" (any order nearby).
+# Require inadimplente/negativado specifically — "endividados" is a different (larger)
+# universe and mixing it in corrupts the delinquency series.
 RX_NEG = re.compile(r"([\d]{2,3},?\d?)\s*milh\w+\s+de\s+(?:pessoas\s+)?(?:consumidores\s+)?"
-                    r"(?:brasileiros\s+)?(?:inadimplentes|negativad\w+|endividad\w+)", re.I)
+                    r"(?:brasileiros\s+)?(?:inadimplentes|negativad\w+)", re.I)
 RX_MONTH = re.compile(r"(janeiro|fevereiro|mar[çc]o|abril|maio|junho|julho|agosto|"
                       r"setembro|outubro|novembro|dezembro)\s+de\s+(20\d\d)", re.I)
 

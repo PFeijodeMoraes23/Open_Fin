@@ -51,6 +51,16 @@ PERIOD_END = {
 }
 # metrics harmonized across sources; instituicoes counts are point-in-time, others cumulative
 METRICS = {"chamadas_apis", "consentimentos", "instituicoes", "clientes"}
+# Plausibility floors/ranges — the PDF regexes also catch component figures (e.g. "1,87 bi
+# em Contas/Cartões" inside a total, or "23 instituições" of some category); these bounds
+# drop out-of-range noise before the per-(date,metric) max rule. Institution counts are
+# point-in-time in the low hundreds→~1000; the others are cumulative and large.
+PLAUSIBLE = {
+    "chamadas_apis": (1e8, 1e12),      # ≥100 mi calls
+    "consentimentos": (1e6, 5e8),      # ≥1 mi consents
+    "clientes": (1e6, 3e8),            # ≥1 mi unique clients (the ~40 mi headline)
+    "instituicoes": (500, 1500),       # participant count band
+}
 
 # Seed for processed/of_timeline.csv — written only when the file is absent (it is data,
 # hand-extendable; see module docstring).
@@ -125,6 +135,12 @@ def seed_timeline() -> None:
     log.info("seeded %s (was missing)", p.name)
 
 
+def _plausible(df: pd.DataFrame) -> pd.DataFrame:
+    keep = df.apply(lambda r: PLAUSIBLE.get(r["metric"], (0, 1e18))[0] <= r["value"]
+                    <= PLAUSIBLE.get(r["metric"], (0, 1e18))[1], axis=1)
+    return df[keep]
+
+
 def from_reports() -> pd.DataFrame:
     p = paths.PROCESSED / "of_reports_metrics.csv"
     if not p.exists():
@@ -135,6 +151,9 @@ def from_reports() -> pd.DataFrame:
     rep["value"] = rep["value_text"].map(parse_value_text)
     rep["date"] = rep["period"].map(PERIOD_END)
     rep = rep.dropna(subset=["value", "date"])
+    rep = _plausible(rep)
+    if rep.empty:
+        return pd.DataFrame()
     idx = rep.groupby(["date", "metric"])["value"].idxmax()
     out = rep.loc[idx, ["date", "metric", "value", "value_text"]].copy()
     out["n_candidates"] = rep.groupby(["date", "metric"])["value"].size().values
@@ -151,6 +170,7 @@ def from_wayback() -> pd.DataFrame:
     if wb.empty:
         return pd.DataFrame()
     wb = wb[wb["metric"].isin(METRICS)].dropna(subset=["value"]).copy()
+    wb = _plausible(wb)
     if wb.empty:
         return pd.DataFrame()
     idx = wb.groupby(["capture_date", "metric"])["value"].idxmax()

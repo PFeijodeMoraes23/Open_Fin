@@ -6,7 +6,7 @@ research. This file is the living map of every source, the scrapers that pull it
 detailed endpoint specs discovered along the way.
 
 Companion docs: [README.md](README.md) (how to run) · [DISCOVERY.md](DISCOVERY.md) (the OF
-citizen-dashboard reverse-engineering).
+citizen-dashboard reverse-engineering) · [DATA_GAPS.md](DATA_GAPS.md) (since-2020 coverage audit).
 
 ---
 
@@ -21,11 +21,15 @@ citizen-dashboard reverse-engineering).
 | `scrape_5_monitoring.py` | OF dashboard `/monitoring/it-services` | IT-services uptime (rolling 90-day) | `processed/it_services_*` | ✅ |
 | `scrape_6_bcb_sgs.py` | BCB SGS API | Macro/credit time series (Selic, CDI, IPCA, credit aggregates, spread, inadimplência) | `processed/bcb_sgs_panel` | ✅ |
 | `scrape_7_of_portal.py` | OF "Portal de Dados Abertos" | Dataset catalog (currently no downloadable files; data == dashboard) | `processed/of_portal_catalog` | ✅ |
-| `scrape_8_of_products.py` | OF per-institution open-data APIs | Credit / investments / channels product terms, rates, fees | `processed/of_products_*` | 🔧 building |
-| `scrape_9_bcb_scr.py` | BCB SCR.data | Full credit-registry aggregates (all years) + docs | `shared/SCR/SCRData/` | 🔧 downloading |
+| `scrape_8_of_products.py` | OF per-institution open-data APIs | Credit / investments / channels product terms, rates, fees | `processed/of_products_*` | ✅ |
+| `scrape_9_bcb_scr.py` | BCB SCR.data | Full credit-registry aggregates (all years) + docs | `shared/SCR/SCRData/` | ✅ |
 | `scrape_12_ibge_macro.py` | IBGE SIDRA | Municipal GDP (table 5938) + metro-region IPCA (table 7060) | `processed/gdp_muni_panel`, `processed/ipca_metro_panel` | ✅ |
-| `scrape_13_employment.py` | Base dos Dados (BigQuery) | Municipal RAIS (annual job stock) + CAGED (monthly net flow) | `processed/employment_rais_muni`, `processed/employment_caged_muni` | ✅ |
+| `scrape_13_employment.py` | Base dos Dados (BigQuery) | Municipal RAIS (annual job stock, →2024) + CAGED (monthly net flow) | `processed/employment_rais_muni`, `processed/employment_caged_muni` | ✅ |
+| `scrape_14_of_wayback.py` | Internet Archive (CDX) | Pre-2023 OF metrics from Wayback captures (SPA — yields little; PDFs are primary) | `processed/of_wayback_metrics` | ✅ |
+| `scrape_15_peic_serasa.py` | CNC (via ABINEE) + Serasa | PEIC monthly % famílias endividadas/atraso (2010→); Serasa negativados | `processed/peic_panel`, `processed/serasa_inadimplencia` | ✅ |
+| `scrape_16_bcb_ref.py` | BCB REF annexes | Distributional comprometimento/endividamento **individual** (by income bracket, IQR) | `processed/ref_household_debt`, `processed/ref_annex_catalog` | ✅ |
 | `panel_4_macro_mca.py` | (derived) | Master macro panel at MCA×year: GDP + employment + UF debt + national controls | `processed/macro_mca_panel` (+ `gdp_mca_panel`, `employment_mca_panel`) | ✅ |
+| `panel_5_of_prehistory.py` | (derived) | Splice pre-2023 OF report totals + dashboard anchor into one adoption panel | `processed/of_prehistory_panel` (+ seeds `of_timeline.csv`) | ✅ |
 
 All raw/processed outputs are gitignored. Run order + commands are in the README.
 
