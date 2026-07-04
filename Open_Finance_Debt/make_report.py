@@ -613,7 +613,7 @@ def stat_burden_uf() -> str:
     d = d.sort_values("endividamento_pct", ascending=False).rename(columns={
         "uf": "UF", "endividamento_pct": "Endivid. (%)",
         "comprometimento_total_pct": "Compromet. total (%)", "credit_per_capita": "Crédito/capita (R$)"})
-    return f"**Ano {yr}.** " + md_table(d, floatfmt=",.1f")
+    return f"**Ano {yr}.**\n\n" + md_table(d, floatfmt=",.1f")
 
 
 def stat_national_implied() -> str:
@@ -643,7 +643,7 @@ def stat_modalidade() -> str:
     t = (last.groupby("modalidade")["carteira_ativa"].sum().sort_values(ascending=False).head(10) / 1e9).reset_index()
     t["Share (%)"] = 100 * t["carteira_ativa"] / (tot / 1e9)
     t = t.rename(columns={"modalidade": "Modalidade (PF)", "carteira_ativa": "Carteira (R$ bi)"})
-    return f"**Mês de referência {pf['date'].max().date()}.** " + md_table(t)
+    return f"**Mês de referência {pf['date'].max().date()}.**\n\n" + md_table(t)
 
 
 def stat_products() -> str:
@@ -1244,7 +1244,11 @@ def assemble_md() -> str:
                            "Appendix A — Dashboard endpoint catalog (reverse-engineering)"))
     parts.append(embed_doc(SUB / "DATA_SOURCES.md",
                            "Appendix B — Coverage audit & data-source specs"))
-    return "\n".join(parts)
+    # Join blocks with a blank line so every table/heading/paragraph is a separate
+    # Markdown block. A single "\n" leaves a table's last row glued to a following
+    # heading/bold line, which python-markdown's `tables` extension then swallows as
+    # an extra table row (or misaligns columns). A blank line prevents that.
+    return "\n\n".join(parts)
 
 
 def compile_pdf(md_text: str) -> bool:
