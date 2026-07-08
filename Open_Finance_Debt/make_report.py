@@ -62,7 +62,8 @@ def load_timeline():
     return t
 
 
-def mark_events(ax, categories=("phase",), y_frac=0.98, fontsize=6.5):
+def mark_events(ax, categories=("phase",), y_frac=0.98, fontsize=6.5,
+                ls=":", lw=0.8, color="0.55"):
     """Draw vertical event lines for the given timeline categories on a time-axis figure."""
     t = load_timeline()
     if t is None:
@@ -70,7 +71,7 @@ def mark_events(ax, categories=("phase",), y_frac=0.98, fontsize=6.5):
     sel = t[t["category"].isin(categories)]
     ymin, ymax = ax.get_ylim()
     for _, r in sel.iterrows():
-        ax.axvline(r["date"], color="0.55", ls=":", lw=0.8, zorder=0)
+        ax.axvline(r["date"], color=color, ls=ls, lw=lw, zorder=0)
         short = re.sub(r"\s*[-–].*$", "", str(r["event"]))[:16]
         ax.text(r["date"], ymin + y_frac * (ymax - ymin), " " + short, rotation=90,
                 va="top", ha="left", fontsize=fontsize, color="0.4")
@@ -141,21 +142,30 @@ def fig_validation():
     sgs["year"] = sgs["date"].dt.year
     off_end = sgs[sgs["series_code"] == 29037].groupby("year")["value"].mean()
     off_cmp = sgs[sgs["series_code"] == 29034].groupby("year")["value"].mean()
+    has_total = "carteira_pf_total" in bur.columns
     con = bur.groupby("year").apply(
-        lambda x: pd.Series({"end": 100 * x["carteira_pf"].sum() / x["income_aggregate_annual"].sum(),
-                             "cmp": 100 * x["debt_service_principal_12m"].sum() / x["income_aggregate_annual"].sum()}),
+        lambda x: pd.Series({
+            "end": 100 * x["carteira_pf"].sum() / x["income_aggregate_annual"].sum(),
+            "end_total": 100 * x["carteira_pf_total"].sum() / x["income_aggregate_annual"].sum()
+                         if has_total else float("nan"),
+            "cmp": 100 * x["debt_service_principal_12m"].sum() / x["income_aggregate_annual"].sum()}),
         include_groups=False)
     fig, axes = plt.subplots(1, 2, figsize=(9.5, 3.8))
-    axes[0].plot(off_end.index, off_end.values, "k-o", ms=3, label="BCB official (SGS 29037)")
-    axes[0].plot(con.index, con["end"], "C0--s", ms=3, label="Constructed (SCR/IBGE)")
-    axes[0].set_title("Endividamento — national"); axes[0].set_ylabel("% of income"); axes[0].legend(fontsize=8)
-    axes[1].plot(off_cmp.index, off_cmp.values, "k-o", ms=3, label="BCB official (SGS 29034)")
-    axes[1].plot(con.index, con["cmp"], "C1--s", ms=3, label="Constructed principal (SCR/IBGE)")
+    axes[0].plot(off_end.index, off_end.values, "k-o", ms=3, label="BCB oficial (SGS 29037)")
+    if has_total:
+        axes[0].plot(con.index, con["end_total"], "C3--s", ms=3, label="Construído — PF total (incl. rural)")
+    axes[0].plot(con.index, con["end"], "C0--^", ms=3, label="Construído — consumo (ex-rural)")
+    axes[0].set_title("Endividamento — national"); axes[0].set_ylabel("% of income"); axes[0].legend(fontsize=7.5)
+    axes[1].plot(off_cmp.index, off_cmp.values, "k-o", ms=3, label="BCB oficial (SGS 29034)")
+    axes[1].plot(con.index, con["cmp"], "C1--s", ms=3, label="Construído principal (consumo)")
     axes[1].set_title("Comprometimento — national"); axes[1].legend(fontsize=8)
     add_fig(save(fig, "f2_validation.png"),
-            "Validation of the constructed national aggregates against BCB's official series. "
-            "Endividamento tracks closely; the constructed comprometimento uses SCR principal "
-            "due ≤12m (a stock-flow proxy), so it differs in level from the official service ratio.",
+            "Validation against BCB's official national series. The constructed **PF-total** endividamento "
+            "(red, incl. rural producer credit) tracks BCB 29037 closely — BCB's famílias series likewise "
+            "includes individual rural credit — confirming the construction; the **consumo (ex-rural)** "
+            "headline (blue) sits below it and isolates household consumption debt. The constructed "
+            "comprometimento uses SCR principal due ≤12m (a stock-flow proxy), so it differs in level from "
+            "the official service ratio.",
             "BCB SGS (29037/29034) vs constructed_debt_burden_uf (panel_2) — scrape_6 + panel_1/2.")
 
 
@@ -172,12 +182,14 @@ def fig_endividamento_uf():
     for uf in ["SP", "MT", "DF"]:
         g = bur[bur["uf"] == uf]
         ax.plot(g["year"], g["endividamento_pct"], lw=1.8, label=uf)
-    ax.set_title("Constructed endividamento (debt-to-income) by UF")
+    ax.set_title("Constructed endividamento (consumo, ex-rural) by UF")
     ax.set_ylabel("% of annual income"); ax.legend(fontsize=8, ncol=2)
     add_fig(save(fig, "f3_endividamento_uf.png"),
-            "Household debt-to-income by state (grey = each UF; black = implied national; "
-            "SP/MT/DF highlighted). Agribusiness states run high (rural-producer credit is PF).",
-            "constructed_debt_burden_uf (panel_2): SCR PF carteira ÷ IBGE SIDRA 7437 income × 6579 population.")
+            "Household *consumption* debt-to-income by state (grey = each UF; black = implied national; "
+            "SP/MT/DF highlighted). Rural/agroindustrial credit — booked to individuals as PF but really "
+            "farm business credit — is now excluded; agribusiness states (MT) remain somewhat elevated but "
+            "no longer implausibly so (MT fell from ~109% with rural to ~64% ex-rural).",
+            "constructed_debt_burden_uf (panel_2): SCR PF ex-rural carteira ÷ IBGE SIDRA 7437 income × 6579 population.")
 
 
 def fig_burden_uf_latest():
@@ -188,11 +200,12 @@ def fig_burden_uf_latest():
     d = bur[bur["year"] == yr].sort_values("comprometimento_total_pct")
     fig, ax = plt.subplots(figsize=(7, 6.5))
     ax.barh(d["uf"], d["comprometimento_total_pct"], color="C3")
-    ax.set_title(f"Constructed comprometimento (total, w/ interest) by UF — {yr}")
+    ax.set_title(f"Constructed comprometimento (consumo, w/ interest) by UF — {yr}")
     ax.set_xlabel("% of annual income")
     add_fig(save(fig, "f4_comprometimento_uf_latest.png"),
-            f"Constructed comprometimento de renda (principal due ≤12m + interest) by state, {yr}. "
-            "Interest uses the national average PF credit rate (SGS 20716).",
+            f"Constructed comprometimento de renda on the ex-rural consumption book (principal due ≤12m + "
+            f"interest) by state, {yr}. Interest uses the stock-representative PF credit rate (SGS 20716, "
+            "~36% a.a.); per-modality new-operation rates were rejected as inapplicable to stocks.",
             "constructed_debt_burden_uf (panel_2) + SGS 20716 — panel_2_endividamento_uf.py.")
 
 
@@ -323,6 +336,9 @@ def fig_of_adoption_splice():
                      label="Série semanal (dashboard)")
     axes[1].set_title("Consentimentos ativos")
     axes[1].set_ylabel("milhões"); axes[1].set_ylim(bottom=0); axes[1].legend(fontsize=7.5)
+    # Year ticks only (the default auto-locator crammed unreadable YYYY-MM labels).
+    axes[1].xaxis.set_major_locator(mdates.YearLocator())
+    axes[1].xaxis.set_major_formatter(mdates.DateFormatter("%Y"))
     add_fig(save(fig, "s2_of_adoption_splice.png"),
             "Reconstructing the 2021–2022 'unleashing' the weekly dashboard misses. Left: cumulative "
             "API calls from the official OFB reports (2.7 bi by mid-2022 → 102 bi by end-2024). Right: "
@@ -331,103 +347,134 @@ def fig_of_adoption_splice():
             "processed/of_prehistory_panel (panel_5: OFB report PDFs via scrape_10) + consents_active_panel (scrape_3).")
 
 
-def fig_peic_vs_bcb():
-    """Survey (PEIC) extensive margin vs administrative (BCB SGS) intensive margin."""
+# Common start for the long-horizon distress panels (§6.2). Data availability:
+# PEIC from 2010 and BCB SGS from 2005 both cover it; REF only starts Dec-2018.
+SINCE_LONG = pd.Timestamp("2016-01-01")
+
+
+def fig_peic_extensive():
+    """Extensive margin — share of families (CNC PEIC), 2016→, with OF rollout marked."""
     peic = load("peic_panel.csv", parse_dates=["date"])
-    sgs = load("bcb_sgs_panel.csv", parse_dates=["date"])
-    ser = load("serasa_inadimplencia.csv", parse_dates=["date"])
-    if peic is None or sgs is None:
+    if peic is None:
         return
-    since = pd.Timestamp("2019-06-01")
-    peic = peic[peic["date"] >= since]
-    fig, axes = plt.subplots(1, 2, figsize=(9.8, 4.1))
+    p = peic[peic["date"] >= SINCE_LONG].sort_values("date")
+    fig, ax = plt.subplots(figsize=(11, 4.7))
+    ax.plot(p["date"], p["endividadas_pct"], color=OKABE[0], lw=2.0, label="Famílias endividadas")
+    ax.plot(p["date"], p["atraso_pct"], color=OKABE[3], lw=2.0, label="Com contas em atraso")
+    ax.plot(p["date"], p["sem_condicoes_pct"], color=OKABE[1], lw=2.0, label="Sem condições de pagar")
+    ax.set_ylim(bottom=0)
+    mark_events(ax, categories=("phase",), ls="--")
+    ax.set_title("Extensive margin — % de famílias (PEIC/CNC), 2016→")
+    ax.set_ylabel("% das famílias")
+    ax.legend(fontsize=9, loc="center left", framealpha=0.9)
+    add_fig(save(fig, "s3a_peic_extensive.png"),
+            "Extensive margin of household distress (CNC PEIC survey), monthly since 2016: the *share of "
+            "families* that are indebted (~78%), in arrears, or unable to pay. Dashed vertical lines mark the "
+            "four Open Finance phase launches (2021).",
+            "PEIC/CNC (scrape_15, via ABINEE mirror) + processed/of_timeline.csv.")
 
-    # (a) extensive margin — share of families (CNC PEIC survey)
-    axes[0].plot(peic["date"], peic["endividadas_pct"], color=OKABE[0], lw=2.0,
-                 label="Famílias endividadas")
-    axes[0].plot(peic["date"], peic["atraso_pct"], color=OKABE[3], lw=2.0,
-                 label="Com contas em atraso")
-    axes[0].plot(peic["date"], peic["sem_condicoes_pct"], color=OKABE[1], lw=2.0,
-                 label="Sem condições de pagar")
-    axes[0].set_title("Extensive margin — % de famílias (PEIC/CNC)")
-    axes[0].set_ylabel("% das famílias"); axes[0].set_ylim(bottom=0)
-    axes[0].legend(fontsize=7.5, loc="center left", framealpha=0.9)
 
-    # (b) intensive margin — BCB debt-to-income ratios (+ Serasa negativados on right context)
+def fig_bcb_intensive():
+    """Intensive margin — BCB debt-to-income ratios, 2016→, with OF rollout marked."""
+    sgs = load("bcb_sgs_panel.csv", parse_dates=["date"])
+    if sgs is None:
+        return
+    fig, ax = plt.subplots(figsize=(11, 4.7))
     for code, lab, c in [(29037, "Endividamento (÷ renda 12m)", OKABE[0]),
                          (29034, "Comprometimento (serviço)", OKABE[3])]:
-        s = sgs[(sgs["series_code"] == code) & (sgs["date"] >= since)].sort_values("date")
-        axes[1].plot(s["date"], s["value"], lw=2.0, color=c, label=lab)
-    axes[1].set_title("Intensive margin — razões BCB (% da renda)")
-    axes[1].set_ylabel("% da renda"); axes[1].set_ylim(bottom=0)
-    axes[1].legend(fontsize=7.5, loc="center left", framealpha=0.9)
-    add_fig(save(fig, "s3_peic_vs_bcb.png"),
-            "Two complementary readings of household distress, kept on their own axes. Left (survey, "
-            "CNC PEIC): the *share of families* that are indebted (~78%), in arrears, or unable to pay — "
-            "the extensive margin. Right (administrative, BCB SGS): debt *stock and service as a share of "
-            "income* — the intensive margin. Both rise after 2020, but they answer different questions "
-            "and are not the same quantity.",
-            "PEIC/CNC (scrape_15, via ABINEE mirror) + BCB SGS 29034/29037 (scrape_6).")
+        s = sgs[(sgs["series_code"] == code) & (sgs["date"] >= SINCE_LONG)].sort_values("date")
+        ax.plot(s["date"], s["value"], lw=2.0, color=c, label=lab)
+    ax.set_ylim(bottom=0)
+    mark_events(ax, categories=("phase",), ls="--")
+    ax.set_title("Intensive margin — razões BCB (% da renda), 2016→")
+    ax.set_ylabel("% da renda")
+    ax.legend(fontsize=9, loc="center left", framealpha=0.9)
+    add_fig(save(fig, "s3b_bcb_intensive.png"),
+            "Intensive margin (BCB SGS), monthly since 2016: household debt *stock* (÷ 12-month income) and "
+            "debt *service* as a share of income. Dashed vertical lines mark the four Open Finance phase "
+            "launches (2021).",
+            "BCB SGS 29034/29037 (scrape_6) + processed/of_timeline.csv.")
 
 
-def fig_ref_distribution():
-    """REF distributional comprometimento: by income bracket + interquartile fan."""
-    ref = load("ref_household_debt.csv", parse_dates=["date"])
-    if ref is None or ref.empty:
-        return
+def _ref_prep(ref):
+    """Clean series labels and return a (dedup_latest) helper for a REF frame."""
+    ref = ref.copy()
     ref["series_clean"] = ref["series"].str.replace(r"\s+", " ", regex=True).str.strip()
 
     def dedup_latest(df):
         """Collapse overlapping editions to one value per (series, date): newest edition wins."""
         return (df.sort_values("edition").drop_duplicates(subset=["series_clean", "date"], keep="last")
                   .sort_values("date"))
+    return ref, dedup_latest
 
-    fig, axes = plt.subplots(1, 2, figsize=(9.8, 4.1))
 
-    # (a) comprometimento by income bracket (ordered -> sequential blue ramp)
+def fig_ref_faixa():
+    """REF comprometimento by income bracket — standalone, enlarged, with OF rollout marked."""
+    ref = load("ref_household_debt.csv", parse_dates=["date"])
+    if ref is None or ref.empty:
+        return
+    ref, dedup_latest = _ref_prep(ref)
     faixa = ref[ref["indicator"].str.contains("faixa de renda", case=False, na=False)]
+    if faixa.empty:
+        return
     order = ["Até 2 s.m.", "Entre 2 e 5 s.m.", "Entre 5 e 10 s.m.", "Acima de 10 s.m."]
-    if not faixa.empty:
-        latest_ind = faixa.groupby("indicator")["date"].max().idxmax()
-        fb = dedup_latest(faixa[faixa["indicator"] == latest_ind])
-        for i, br in enumerate(order):
-            g = fb[fb["series_clean"] == br].sort_values("date")
-            if not g.empty:
-                axes[0].plot(g["date"], g["value"], lw=2.0, color=BLUES_SEQ[i], label=br)
-        axes[0].set_title("Comprometimento por faixa de renda (REF)")
-        axes[0].set_ylabel("% da renda"); axes[0].set_ylim(bottom=0)
-        axes[0].legend(fontsize=7, title="Renda (salários mín.)", title_fontsize=7)
+    latest_ind = faixa.groupby("indicator")["date"].max().idxmax()
+    fb = dedup_latest(faixa[faixa["indicator"] == latest_ind])
+    fb = fb[fb["date"] >= SINCE_LONG]
+    fig, ax = plt.subplots(figsize=(11, 4.9))
+    for i, br in enumerate(order):
+        g = fb[fb["series_clean"] == br].sort_values("date")
+        if not g.empty:
+            ax.plot(g["date"], g["value"], lw=2.2, color=BLUES_SEQ[i], label=br)
+    ax.set_ylim(bottom=0)
+    mark_events(ax, categories=("phase",), ls="--")
+    ax.set_title("Comprometimento por faixa de renda (REF)")
+    ax.set_ylabel("% da renda")
+    ax.legend(fontsize=9, title="Renda (salários mín.)", title_fontsize=9)
+    add_fig(save(fig, "s4a_ref_faixa.png"),
+            "Debt-service comprometimento by household income bracket (BCB Financial Stability Report — REF — "
+            "statistical annexes), full available history. Lower-income families (≤2 minimum wages) commit a "
+            "far larger share of income than the top bracket. Dashed vertical lines mark the four Open Finance "
+            "phase launches (2021). REF distributional data begins Dec-2018, so the axis starts there.",
+            "BCB REF statistical annexes (scrape_16) + processed/of_timeline.csv.")
 
-    # (b) comprometimento interquartile fan (individual-level dispersion)
+
+def fig_ref_dispersion():
+    """REF comprometimento individual — interquartile fan vs published aggregate."""
+    ref = load("ref_household_debt.csv", parse_dates=["date"])
+    if ref is None or ref.empty:
+        return
+    ref, dedup_latest = _ref_prep(ref)
     iqr = ref[ref["indicator"].str.contains("Intervalo interquartil", case=False, na=False)
               & ref["indicator"].str.contains("Comprometimento", case=False, na=False)]
-    if not iqr.empty:
-        latest_ind = iqr.groupby("indicator")["date"].max().idxmax()
-        fb = dedup_latest(iqr[iqr["indicator"] == latest_ind])
+    if iqr.empty:
+        return
+    latest_ind = iqr.groupby("indicator")["date"].max().idxmax()
+    fb = dedup_latest(iqr[iqr["indicator"] == latest_ind])
 
-        def ser(name):
-            return fb[fb["series_clean"].str.startswith(name)].sort_values("date")
-        q1, med, q3 = ser("Primeiro quartil"), ser("Mediana"), ser("Terceiro quartil")
-        if not med.empty:
-            if not q1.empty and not q3.empty and len(q1) == len(q3):
-                axes[1].fill_between(q1["date"], q1["value"].values, q3["value"].values,
-                                     color=OKABE[0], alpha=0.18, label="Q1–Q3")
-            axes[1].plot(med["date"], med["value"], color=OKABE[0], lw=2.0, label="Mediana")
-            sgs = load("bcb_sgs_panel.csv", parse_dates=["date"])
-            if sgs is not None:
-                agg = sgs[(sgs["series_code"] == 29034) & (sgs["date"] >= med["date"].min())]
-                axes[1].plot(agg["date"], agg["value"], color=OKABE[3], lw=1.6, ls="--",
-                             label="Agregado (SGS 29034)")
-        axes[1].set_title("Comprometimento individual — dispersão (REF)")
-        axes[1].set_ylabel("% da renda"); axes[1].set_ylim(bottom=0); axes[1].legend(fontsize=7)
-    add_fig(save(fig, "s4_ref_distribution.png"),
-            "The distributional detail the aggregate ratio hides, from BCB's Financial Stability Report "
-            "(REF) statistical annexes. Left: debt-service comprometimento by household income bracket — "
-            "lower-income families (≤2 minimum wages) commit a far larger share of income. Right: the "
-            "individual-level interquartile range around the median, with the published aggregate (SGS "
-            "29034, dashed) for reference — the aggregate sits well below the squeezed upper quartile.",
-            "BCB REF statistical annexes 2022–2026 (scrape_16): comprometimento de renda individual by "
-            "faixa de renda / interquartile.")
+    def ser(name):
+        return fb[fb["series_clean"].str.startswith(name)].sort_values("date")
+    q1, med, q3 = ser("Primeiro quartil"), ser("Mediana"), ser("Terceiro quartil")
+    if med.empty:
+        return
+    fig, ax = plt.subplots(figsize=(9.8, 4.3))
+    if not q1.empty and not q3.empty and len(q1) == len(q3):
+        ax.fill_between(q1["date"], q1["value"].values, q3["value"].values,
+                        color=OKABE[0], alpha=0.18, label="Q1–Q3")
+    ax.plot(med["date"], med["value"], color=OKABE[0], lw=2.0, label="Mediana")
+    sgs = load("bcb_sgs_panel.csv", parse_dates=["date"])
+    if sgs is not None:
+        agg = sgs[(sgs["series_code"] == 29034) & (sgs["date"] >= med["date"].min())]
+        ax.plot(agg["date"], agg["value"], color=OKABE[3], lw=1.6, ls="--",
+                label="Agregado (SGS 29034)")
+    ax.set_title("Comprometimento individual — dispersão (REF)")
+    ax.set_ylabel("% da renda"); ax.set_ylim(bottom=0); ax.legend(fontsize=8)
+    add_fig(save(fig, "s4b_ref_dispersion.png"),
+            "The individual-level interquartile range around the median comprometimento, with the published "
+            "aggregate (SGS 29034, dashed) for reference — the aggregate sits well below the squeezed upper "
+            "quartile.",
+            "BCB REF statistical annexes 2022–2026 (scrape_16): comprometimento de renda individual, "
+            "interquartile.")
 
 
 # --------------------------------------------------------------------------- #
@@ -572,7 +619,8 @@ def build():
     for f in (fig_national_sgs, fig_validation, fig_endividamento_uf, fig_burden_uf_latest,
               fig_modalidade, fig_inadimplencia, fig_rates, fig_of_apicalls,
               # "Since 2020" — the debt/Open-Finance evolution
-              fig_debt_since_2020, fig_of_adoption_splice, fig_peic_vs_bcb, fig_ref_distribution,
+              fig_debt_since_2020, fig_of_adoption_splice,
+              fig_peic_extensive, fig_bcb_intensive, fig_ref_faixa, fig_ref_dispersion,
               fig_hhi, fig_cr_roles, fig_top_transmitters, fig_api_mix,
               # macro additions (GDP / employment / inflation / public debt / geographic panel)
               fig_gdp_national, fig_unemployment, fig_public_debt, fig_gdp_municipal,
@@ -621,8 +669,11 @@ def stat_national_implied() -> str:
     sgs = load("bcb_sgs_panel.csv", parse_dates=["date"])
     if bur is None:
         return "_(unavailable)_"
+    has_total = "carteira_pf_total" in bur.columns
     g = bur.groupby("year").apply(lambda x: pd.Series({
-        "Endivid. construído (%)": 100 * x["carteira_pf"].sum() / x["income_aggregate_annual"].sum(),
+        "Endivid. consumo (%)": 100 * x["carteira_pf"].sum() / x["income_aggregate_annual"].sum(),
+        "Endivid. PF total (%)": (100 * x["carteira_pf_total"].sum() / x["income_aggregate_annual"].sum()
+                                  if has_total else float("nan")),
         "Compromet. principal (%)": 100 * x["debt_service_principal_12m"].sum() / x["income_aggregate_annual"].sum(),
     }), include_groups=False).reset_index()
     if sgs is not None:
@@ -865,21 +916,40 @@ def fig_caged():
             "CAGED via Base dos Dados br_me_caged (microdados_movimentacao + microdados_antigos) — scrape_13.")
 
 
+def _ipca_true_12m(g: pd.DataFrame) -> pd.Series:
+    """True rolling 12-month inflation from the monthly variation: ∏(1+mᵢ/100)−1.
+
+    IBGE table 7060 var 69 (stored as ``ipca_var_12m_pct``) is in fact the
+    *acumulada no ano* (year-to-date) series — it resets to the January monthly
+    reading every January, so plotting it produces a spurious sawtooth. We
+    instead compound the monthly series (var 63, ``ipca_var_mensal_pct``), which
+    is a proper seasonality-free 12-month rate (they agree in December, where
+    year-to-date = 12-month, confirming the diagnosis)."""
+    g = g.sort_values("date")
+    return (1 + g["ipca_var_mensal_pct"] / 100).rolling(12).apply(
+        lambda x: x.prod(), raw=True) * 100 - 100
+
+
 def fig_ipca_metro():
     ip = load("ipca_metro_panel.csv", parse_dates=["date"])
-    if ip is None or "ipca_var_12m_pct" not in ip.columns:
+    if ip is None or "ipca_var_mensal_pct" not in ip.columns:
         return
     fig, ax = plt.subplots(figsize=(8.5, 4))
-    areas = (ip.groupby("area_name")["ipca_var_12m_pct"].count().nlargest(6).index.tolist())
+    areas = (ip.groupby("area_name")["ipca_var_mensal_pct"].count().nlargest(6).index.tolist())
     for a in areas:
-        g = ip[ip["area_name"] == a].sort_values("date")
-        ax.plot(g["date"], g["ipca_var_12m_pct"], lw=1.3, label=str(a)[:22])
+        g = ip[ip["area_name"] == a].sort_values("date").copy()
+        g["true12m"] = _ipca_true_12m(g)
+        g = g.dropna(subset=["true12m"])
+        ax.plot(g["date"], g["true12m"], lw=1.3, label=str(a)[:22])
     ax.set_title("IPCA 12-month inflation by metropolitan area"); ax.set_ylabel("% acum. 12 meses")
     ax.legend(fontsize=7, ncol=2)
     add_fig(save(fig, "m7_ipca_metro.png"),
-            "Sub-national inflation: 12-month IPCA for the metropolitan/capital price-collection areas — the "
-            "finest geographic inflation IBGE publishes (national IPCA/IGP-M are in the SGS panel).",
-            "IBGE SIDRA table 7060 (IPCA por área), var 69 — scrape_12_ibge_macro.py.")
+            "Sub-national inflation: true 12-month IPCA for the metropolitan/capital price-collection areas — "
+            "the finest geographic inflation IBGE publishes (national IPCA/IGP-M are in the SGS panel). "
+            "Computed by compounding the monthly variation (∏(1+mᵢ)−1); IBGE's var 69 in table 7060 is "
+            "*year-to-date* accumulation (it resets each January), so it is not used directly. Series begins "
+            "Dec-2020 (first month with 12 preceding readings).",
+            "IBGE SIDRA table 7060 (IPCA por área), var 63 (variação mensal) — scrape_12_ibge_macro.py.")
 
 
 def fig_macro_scatter():
@@ -968,12 +1038,16 @@ def stat_employment() -> str:
 
 def stat_ipca_metro() -> str:
     ip = load("ipca_metro_panel.csv", parse_dates=["date"])
-    if ip is None or "ipca_var_12m_pct" not in ip.columns:
+    if ip is None or "ipca_var_mensal_pct" not in ip.columns:
         return "_(metro IPCA unavailable)_"
-    last = ip.sort_values("date").groupby("area_name").last().reset_index()
-    d = last[["area_name", "date", "ipca_var_12m_pct"]].sort_values("ipca_var_12m_pct", ascending=False)
+    # True 12-month rate per area (var 69 is year-to-date, see _ipca_true_12m).
+    ip = ip.sort_values("date").copy()
+    ip["ipca_12m"] = ip.groupby("area_name", group_keys=False).apply(
+        _ipca_true_12m, include_groups=False)
+    last = ip.dropna(subset=["ipca_12m"]).groupby("area_name").last().reset_index()
+    d = last[["area_name", "date", "ipca_12m"]].sort_values("ipca_12m", ascending=False)
     d["date"] = d["date"].dt.date
-    d = d.rename(columns={"area_name": "Área", "date": "Mês", "ipca_var_12m_pct": "IPCA 12m (%)"})
+    d = d.rename(columns={"area_name": "Área", "date": "Mês", "ipca_12m": "IPCA 12m (%)"})
     return md_table(d, floatfmt=",.2f")
 
 
@@ -1085,13 +1159,26 @@ def assemble_md() -> str:
 
     parts.append("## 3. Constructed regional debt burden (this project)\n")
     parts.append("BCB does **not** publish these ratios by state. We construct UF-level analogues from "
-                 "the SCR household (PF) portfolio and IBGE income/population:\n\n"
-                 "- **Endividamento** = PF carteira ativa (year-end) ÷ (income/capita × population × 12).\n"
-                 "- **Comprometimento (principal)** = PF principal due ≤12m (SCR `a_vencer` ≤360d) ÷ aggregate income.\n"
-                 "- **Comprometimento (total)** = above + interest (carteira × national avg PF credit rate, SGS 20716).\n\n"
-                 "*Proxy caveat:* SCR provides stocks + remaining-maturity buckets, not realised cash flows; "
-                 "rural-producer credit is classified PF, lifting agribusiness states.\n")
-    parts.append("**National aggregates — constructed vs official:**\n")
+                 "the SCR household (PF) portfolio and IBGE income/population. The **headline basis is "
+                 "household *consumption* credit (PF ex-rural)**:\n\n"
+                 "- **Endividamento** = PF (ex-rural) carteira ativa (year-end) ÷ (income/capita × population × 12).\n"
+                 "- **Comprometimento (principal)** = PF (ex-rural) principal due ≤12m (SCR `a_vencer` ≤360d) ÷ aggregate income.\n"
+                 "- **Comprometimento (total)** = above + interest (ex-rural carteira × stock-representative PF rate, SGS 20716).\n\n"
+                 "**Construction fixes applied (2026-07).** *(1) Rural excluded from the headline.* SCR books "
+                 "rural/agroindustrial credit to individual farmers as PF — up to **42% of the 'PF' book in MT** "
+                 "and 15% nationally — which is farm *business* credit, not household debt. Excluding it drops "
+                 "MT's endividamento from an implausible ~109% to ~64% and de-confounds the state ranking; the "
+                 "all-PF **total** (which still matches BCB, see below) is reported alongside. *(2) Price basis "
+                 "verified.* Both the SCR numerator and the IBGE 7437 income denominator are in current reais "
+                 "(the income series tracks the price level 1:1), so no deflator adjustment is applied. *(3) "
+                 "Interest.* Uses the balance-weighted PF stock rate (SGS 20716, ~36% a.a.); per-modality SGS "
+                 "rates were tested and rejected — they are *new-operation* marginal rates (cartão rotativo ≈ "
+                 "452% a.a.) inapplicable to outstanding stocks. *(4) Population* is IBGE 6579, with the 2022–23 "
+                 "census gap filled log-linearly. *(5)* National validation below.\n\n"
+                 "*Proxy caveats:* SCR provides stocks + remaining-maturity buckets, not realised cash flows; "
+                 "and SCR's reporting threshold widened through ~2012–2016, so pre-2016 credit is undercounted "
+                 "(`coverage_flag` marks these rows — prefer 2016→ for trends).\n")
+    parts.append("**National aggregates — constructed (consumo & PF total) vs official:**\n")
     parts.append(stat_national_implied())
     parts.append(F("f2_"))
     parts.append(F("f3_"))
@@ -1124,13 +1211,15 @@ def assemble_md() -> str:
                  "and **Serasa** counts consumers with negativated debts. These are the standard public "
                  "complements to the BCB series and move together but measure different things.\n")
     parts.append(stat_peic())
-    parts.append(F("s3_"))
+    parts.append(F("s3a_"))
+    parts.append(F("s3b_"))
     parts.append("### 6.3 Who is squeezed — the distribution behind the average\n")
     parts.append("The national comprometimento is an average. BCB's **Financial Stability Report** (REF) "
                  "statistical annexes publish the *distribution*: comprometimento de renda **individual** by "
                  "income bracket and its interquartile range — the piece needed to say whom rising debt "
                  "service actually pressures.\n")
-    parts.append(F("s4_"))
+    parts.append(F("s4a_"))
+    parts.append(F("s4b_"))
     parts.append("### 6.4 The Open Finance rollout, reconstructed back to 2021\n")
     parts.append("The citizen dashboard only starts in 2023. Splicing the official OFB report totals onto "
                  "the weekly series recovers the 2021–2022 'unleashing': API calls compound from 2.7 billion "
@@ -1218,7 +1307,11 @@ def assemble_md() -> str:
 
     parts.append("## 12. Caveats\n")
     parts.append("- Constructed regional measures are **proxies** (stock/maturity-based), not exact "
-                 "replicas of BCB's official service ratio; they track the national level closely.\n"
+                 "replicas of BCB's official service ratio; the PF-total variant tracks BCB's national level "
+                 "closely, and the headline **consumo (ex-rural)** variant isolates household consumption debt.\n"
+                 "- **Rural/agroindustrial PF credit** (individual farmers' business credit) is excluded from the "
+                 "consumption headline; the SCR **reporting threshold widened 2012–2016**, so pre-2016 trends "
+                 "understate credit (`coverage_flag`).\n"
                  "- IBGE population interpolated across the 2022–2023 Census gap; income is annual PNAD.\n"
                  "- SCR figures are revised retroactively by BCB; this report uses the current vintage.\n"
                  "- **Municipal GDP** (IBGE 5938) is published with a ~2-3 year lag, so GDP columns are "
