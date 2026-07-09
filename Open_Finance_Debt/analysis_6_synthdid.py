@@ -126,7 +126,8 @@ def main() -> None:
              f"Outcome = constructed UF debt burden (SCR/IBGE), {YEARS[0]}–{YEARS[-1]}, treatment {TREAT_YEAR}. "
              f"HIGH-exposure (treated, n={len(TREATED)}): {sorted(TREATED)}. LOW (control, n={len(CONTROL)}): "
              f"{sorted(CONTROL)}. SDID (Arkhangelsky et al.), jackknife SE.\n",
-             "**Caveat:** exposure proxy shares lineage with §12.4; this varies the OUTCOME and METHOD. Small N.\n",
+             "**Caveat:** exposure proxy shares lineage with the shift-share (P1b); this varies the OUTCOME "
+             "and METHOD. Small N.\n",
              "| Outcome | SDID τ (p.p.) | jackknife SE | t | plain DiD |", "|---|---|---|---|---|"]
     res_end = None
     for outcome, lab in [("endividamento_pct", "Endividamento (estoque)"),
