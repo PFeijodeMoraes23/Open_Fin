@@ -34,6 +34,7 @@ try:
 except Exception:
     pass
 from utils import paths  # noqa: E402
+from utils.report_section import update_section  # noqa: E402
 
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
@@ -108,7 +109,7 @@ def main() -> None:
     _setup_logging()
     d = load()
     n_m = d["codmun_ibge"].nunique()
-    lines = ["# Analysis 4 — municipal shift-share (Bartik) DiD (Phase 1, P1b)\n",
+    lines = ["#### P1b — Municipal shift-share\n",
              f"{n_m} municípios, quarterly. Treatment = OF exposure (pre-2021 bank-credit-share-weighted "
              "OF intensity), standardized. PIX-exposure×post controlled. Município+quarter FE, SE clustered "
              "by município.\n",
@@ -136,10 +137,10 @@ def main() -> None:
     ax.set_ylabel("Δ log credit per SD OF exposure"); ax.grid(alpha=0.3)
     fig.tight_layout(); fig.savefig(OUT / "a4_shiftshare.png", bbox_inches="tight", dpi=130)
     lines.append("\nEvent study: `a4_shiftshare.png`.")
-    (OUT / "a4_shiftshare_results.md").write_text("\n".join(lines), encoding="utf-8")
+    update_section("a04_shiftshare", "\n".join(lines))
     for ln in lines:
         log.info(ln)
-    log.info("wrote a4_shiftshare_results.md + a4_shiftshare.png")
+    log.info("updated IDENTIFICATION.md (a04_shiftshare)")
     log.info("Done.")
 
 

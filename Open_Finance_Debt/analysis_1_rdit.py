@@ -35,6 +35,7 @@ try:
 except Exception:
     pass
 from utils import paths  # noqa: E402
+from utils.report_section import update_section  # noqa: E402
 
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
@@ -89,7 +90,7 @@ def rdit(df: pd.DataFrame, y: str, cutoff: pd.Timestamp, controls: list[str]) ->
 def main() -> None:
     _setup_logging()
     df = load_merged()
-    lines = ["# Analysis 1 — RDiT / interrupted time series (Phase 0, P0a)\n",
+    lines = ["#### P0a — National RDiT (interrupted time series)\n",
              f"Cutoff = **{CUTOFF.date()}** (Fase 2, data sharing). τ = level break; HAC(8) SE. "
              "Window ±4y. *A break that shrinks toward 0 as Selic/PIX enter is not identified as OF.*\n"]
     specs = [("(1) raw ITS", []),
@@ -107,8 +108,8 @@ def main() -> None:
             r = rdit(df, name, pc, [])
             lines.append(f"| _placebo cutoff {pc.date()}_ | {r['tau']:+.2f} | {r['se']:.2f} | {r['p']:.3f} | {r['n']} |")
 
-    (OUT / "a1_rdit_results.md").write_text("\n".join(lines), encoding="utf-8")
-    log.info("wrote a1_rdit_results.md")
+    update_section("a01_rdit", "\n".join(lines))
+    log.info("updated IDENTIFICATION.md (a01_rdit)")
     for ln in lines:
         log.info(ln)
 

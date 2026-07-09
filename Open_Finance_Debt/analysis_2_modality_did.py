@@ -38,6 +38,7 @@ try:
 except Exception:
     pass
 from utils import paths  # noqa: E402
+from utils.report_section import update_section  # noqa: E402
 
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
@@ -95,7 +96,7 @@ def main() -> None:
     d = load()
     highs = sorted(d[d["high"] == 1]["mod"].unique())
     lows = sorted(d[d["high"] == 0]["mod"].unique())
-    lines = ["# Analysis 2 — cross-modality DiD (Phase 0, P0b)\n",
+    lines = ["#### P0b — Cross-modality DiD\n",
              f"Cutoff **{CUTOFF.date()}** (Fase 2). High-exposure = {highs}; control = {lows}.\n",
              "**Caveat:** high-exposure modalities are also the most Selic-sensitive — β conflates "
              "OF exposure with rate sensitivity. Suggestive, not identified.\n"]
@@ -131,10 +132,10 @@ def main() -> None:
     fig.tight_layout(); fig.savefig(OUT / "a2_modality_did.png", bbox_inches="tight", dpi=130)
     lines.append("\nEvent-study figure: `a2_modality_did.png` (flat pre-trend = parallel trends hold; "
                  "post-cutoff divergence = differential response).")
-    (OUT / "a2_modality_did_results.md").write_text("\n".join(lines), encoding="utf-8")
+    update_section("a02_modality", "\n".join(lines))
     for ln in lines:
         log.info(ln)
-    log.info("wrote a2_modality_did_results.md + a2_modality_did.png")
+    log.info("updated IDENTIFICATION.md (a02_modality)")
     log.info("Done.")
 
 

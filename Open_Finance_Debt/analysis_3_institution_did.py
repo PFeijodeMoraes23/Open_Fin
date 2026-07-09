@@ -39,6 +39,7 @@ try:
 except Exception:
     pass
 from utils import paths  # noqa: E402
+from utils.report_section import update_section  # noqa: E402
 
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
@@ -139,7 +140,7 @@ def main() -> None:
     d = load(args.floor)
     n_treat = d[d["mandatory"] == 1]["codinst"].nunique()
     n_ctrl = d[d["mandatory"] == 0]["codinst"].nunique()
-    lines = ["# Analysis 3 — institution-level DiD (Phase 1, P1a)\n",
+    lines = ["#### P1a — Institution-level DiD\n",
              f"Treatment = mandatory OF (S1/S2). Universe: median PF carteira ≥ R$ {args.floor:,.0f} "
              f"→ {n_treat} treated vs {n_ctrl} control institutions. Inst+quarter FE, SE clustered by inst.\n",
              "**Caveats:** few, large treated units (parallel trends is the assumption to check in leads); "
@@ -177,10 +178,10 @@ def main() -> None:
                  "catch-up growth (SELECTION), not a post-cutoff OF effect — parallel trends fails, "
                  "so the +0.20 static estimate is NOT credible as causal.")
     lines.append("\nEvent study: `a3_institution_did.png` (leads test parallel trends).")
-    (OUT / "a3_institution_did_results.md").write_text("\n".join(lines), encoding="utf-8")
+    update_section("a03_institution", "\n".join(lines))
     for ln in lines:
         log.info(ln)
-    log.info("wrote a3_institution_did_results.md + a3_institution_did.png")
+    log.info("updated IDENTIFICATION.md (a03_institution)")
     log.info("Done.")
 
 
