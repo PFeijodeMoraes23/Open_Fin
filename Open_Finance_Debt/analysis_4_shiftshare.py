@@ -136,7 +136,8 @@ def main() -> None:
     ax.set_xlabel("quarters relative to Fase 2 (data sharing)")
     ax.set_ylabel("Δ log credit per SD OF exposure"); ax.grid(alpha=0.3)
     fig.tight_layout(); fig.savefig(OUT / "a4_shiftshare.png", bbox_inches="tight", dpi=130)
-    lines.append("\nEvent study: `a4_shiftshare.png`.")
+    lines.append("\nEvent study:")
+    lines.append("\n![](analysis/a4_shiftshare.png)")
     update_section("a04_shiftshare", "\n".join(lines))
     for ln in lines:
         log.info(ln)

@@ -130,8 +130,9 @@ def main() -> None:
     ax.set_ylabel("differential log carteira (high − control)")
     ax.grid(alpha=0.3)
     fig.tight_layout(); fig.savefig(OUT / "a2_modality_did.png", bbox_inches="tight", dpi=130)
-    lines.append("\nEvent-study figure: `a2_modality_did.png` (flat pre-trend = parallel trends hold; "
-                 "post-cutoff divergence = differential response).")
+    lines.append("\nEvent-study figure (flat pre-trend = parallel trends hold; "
+                 "post-cutoff divergence = differential response):")
+    lines.append("\n![](analysis/a2_modality_did.png)")
     update_section("a02_modality", "\n".join(lines))
     for ln in lines:
         log.info(ln)

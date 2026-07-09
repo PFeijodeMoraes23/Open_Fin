@@ -159,6 +159,7 @@ def main() -> None:
     fig.suptitle("Pre-trend sensitivity: robust CI for the post-period OF effect")
     fig.tight_layout(); fig.savefig(OUT / "a5_pretrend_sensitivity.png", bbox_inches="tight", dpi=130)
 
+    lines.append("\n![](analysis/a5_pretrend_sensitivity.png)")
     update_section("a05_pretrend", "\n".join(lines))
     for ln in lines:
         log.info(ln)

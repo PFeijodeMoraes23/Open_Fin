@@ -108,23 +108,55 @@ def main() -> None:
             r = rdit(df, name, pc, [])
             lines.append(f"| _placebo cutoff {pc.date()}_ | {r['tau']:+.2f} | {r['se']:.2f} | {r['p']:.3f} | {r['n']} |")
 
+    lines.append("\n![](analysis/a1_rdit.png)")
     update_section("a01_rdit", "\n".join(lines))
     log.info("updated IDENTIFICATION.md (a01_rdit)")
     for ln in lines:
         log.info(ln)
 
-    # figure
-    fig, axes = plt.subplots(1, 2, figsize=(11, 4))
-    for ax, (code, name) in zip(axes, OUTCOMES.items()):
-        d = df.dropna(subset=[name])
-        ax.plot(d["date"], d[name], color="#0072B2", lw=1.8)
-        ax.axvline(CUTOFF, ls="--", color="0.5", lw=1)
-        ax.text(CUTOFF, ax.get_ylim()[1], " Fase 2", va="top", fontsize=8, color="0.4")
-        ax.set_title(name); ax.set_ylabel("% da renda"); ax.grid(alpha=0.3)
-    fig.suptitle("RDiT baseline — national household-debt ratios at the OF data-sharing cutoff")
-    fig.tight_layout(); fig.savefig(OUT / "a1_rdit.png", bbox_inches="tight", dpi=130)
+    _figure(df)
     log.info("wrote a1_rdit.png")
     log.info("Done.")
+
+
+def _side_fit(ax, c, y, color, label):
+    """Local-linear fit of y on the running variable c for one side, with a 95% CI band."""
+    X = sm.add_constant(c)
+    m = sm.OLS(y, X).fit(cov_type="HAC", cov_kwds={"maxlags": 6})
+    xs = np.linspace(c.min(), c.max(), 60)
+    pr = m.get_prediction(sm.add_constant(xs)).summary_frame(alpha=0.05)
+    ax.plot(xs, pr["mean"], color=color, lw=2.2, zorder=4, label=label)
+    ax.fill_between(xs, pr["mean_ci_lower"], pr["mean_ci_upper"], color=color, alpha=0.15, zorder=1)
+    # intercept at the boundary (c=0) for the discontinuity annotation
+    edge = 0.0
+    return float(m.predict(sm.add_constant(np.array([edge])))[0])
+
+
+def _figure(df: pd.DataFrame) -> None:
+    """RDiT discontinuity plot: running variable = months since Fase 2, local-linear fits +
+    95% CI on each side, the level break τ annotated at the cutoff."""
+    fig, axes = plt.subplots(1, 2, figsize=(11.5, 4.4))
+    for ax, (code, name) in zip(axes, OUTCOMES.items()):
+        d = df.dropna(subset=[name]).copy()
+        d = d[(d["date"] >= CUTOFF - pd.DateOffset(months=48)) & (d["date"] <= CUTOFF + pd.DateOffset(months=40))]
+        d["c"] = (d["date"].dt.year - CUTOFF.year) * 12 + (d["date"].dt.month - CUTOFF.month)
+        pre, post = d[d["c"] < 0], d[d["c"] >= 0]
+        ax.scatter(pre["c"], pre[name], s=14, color="#0072B2", alpha=0.45, zorder=2)
+        ax.scatter(post["c"], post[name], s=14, color="#D55E00", alpha=0.45, zorder=2)
+        y0_pre = _side_fit(ax, pre["c"], pre[name], "#0072B2", "pre-OF trend")
+        y0_post = _side_fit(ax, post["c"], post[name], "#D55E00", "post-OF trend")
+        ax.axvline(0, ls="--", color="0.4", lw=1)
+        tau = y0_post - y0_pre
+        ax.annotate(f"τ = {tau:+.1f} p.p.", xy=(0, (y0_pre + y0_post) / 2),
+                    xytext=(6, 0), textcoords="offset points", fontsize=9, fontweight="bold",
+                    va="center", color="0.15")
+        ax.plot([0, 0], [y0_pre, y0_post], color="0.15", lw=1.4, zorder=5)
+        ax.set_title(name); ax.set_xlabel("months since Fase 2 (data sharing)")
+        ax.set_ylabel("% da renda"); ax.grid(alpha=0.3); ax.legend(fontsize=7, loc="upper left")
+    fig.suptitle("RDiT — discontinuity in national household-debt ratios at the OF data-sharing cutoff "
+                 "(raw break; see table for what survives Selic/PIX)")
+    fig.tight_layout(); fig.savefig(OUT / "a1_rdit.png", bbox_inches="tight", dpi=130)
+    plt.close(fig)
 
 
 if __name__ == "__main__":

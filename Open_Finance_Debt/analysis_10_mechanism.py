@@ -126,6 +126,7 @@ def main() -> None:
         lines.append(f"| {n} | {a:.1f} | {b:.1f} | {note} |")
     lines.append("\n**Reading:** the extensive margin (who borrows) rose more than the intensive (debt "
                  "service); OF raised competition (HHI fell) but spreads did not compress (Selic dominated).")
+    lines.append("\n![](analysis/a10_mechanism.png)")
     update_section("a10_mechanism", "\n".join(lines))
     for ln in lines:
         log.info(ln)

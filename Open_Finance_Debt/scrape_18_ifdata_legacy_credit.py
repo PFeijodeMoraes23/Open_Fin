@@ -55,6 +55,8 @@ LISTING = "https://www3.bcb.gov.br/ifdata/rest/relatorios2000a2024"
 H = {"User-Agent": "Mozilla/5.0 (Open_Finance_Debt research)", "Accept": "application/json"}
 RAW = paths.RAW / "ifdata_legacy"
 TABLE_PF = 62
+TABLE_RATING = 67             # credit portfolio by BCB Res.2682 risk rating (AA..H) — delay-depth proxy
+RATING_LABELS = ["AA", "A", "B", "C", "D", "E", "F", "G", "H"]
 CADASTRO_TYPE = 1005          # Financial Conglomerates + Independents (table-62 selector)
 # Canonical IF.Data table-62 modality order (o=11..17), used if the header name is unavailable.
 CANON_MODALIDADES = ["Cartão de Crédito", "Empréstimo com Consignação em Folha",
@@ -173,11 +175,47 @@ def cadastro_map(ym: int, files: list[str]) -> dict[int, dict]:
     return out
 
 
-def parse_quarter(ym: int, files: list[str]) -> pd.DataFrame:
+def rating_column_map(trel: dict, info_by_id: dict) -> dict:
+    """From trel67 (credit by risk rating), return {label: lid} for Total Geral + AA..H."""
+    want = {"Total Geral": "total_credit", **{r: r.lower() for r in RATING_LABELS}}
+    out = {}
+    for c in trel.get("c", []):
+        nm = (info_by_id.get(c.get("ifd"), {}) or {}).get("n", "")
+        lid = (info_by_id.get(c.get("ifd"), {}) or {}).get("lid")
+        if nm in want and lid is not None and want[nm] not in out:
+            out[want[nm]] = lid
+    return out
+
+
+def parse_rating(ym: int, info_by_id: dict, vals: dict, cad: dict) -> pd.DataFrame:
+    """Per-institution TOTAL-credit portfolio split by BCB risk rating AA..H (table 67).
+    NOTE: total credit (PF+PJ), not PF-isolated — the finest institution-level arrears proxy
+    the legacy IF.Data exposes (Res.2682 rating ≈ days overdue: D≈61-90, E≈91-120, ... H>180)."""
+    trel = fetch(f"ifdata/{ym}/trel{ym}_{TABLE_RATING}.json")
+    if not trel:
+        return pd.DataFrame()
+    cm = rating_column_map(trel, info_by_id)
+    if "total_credit" not in cm:
+        return pd.DataFrame()
+    rows = []
+    for codinst, cell in vals.items():
+        if codinst not in cad:
+            continue
+        tot = cell.get(cm["total_credit"])
+        rec = {"anomes": ym, "codinst": codinst, **cad[codinst],
+               "total_credit": tot,
+               **{r.lower(): cell.get(cm.get(r.lower())) for r in RATING_LABELS}}
+        if tot in (None, 0):
+            continue
+        rows.append(rec)
+    return pd.DataFrame(rows)
+
+
+def parse_quarter(ym: int, files: list[str]) -> tuple[pd.DataFrame, pd.DataFrame]:
     trel = fetch(f"ifdata/{ym}/trel{ym}_{TABLE_PF}.json")
     info = fetch(f"ifdata/{ym}/info{ym}.json")
     if not trel or not info:
-        log.warning("%s: missing trel/info — skipping", ym); return pd.DataFrame()
+        log.warning("%s: missing trel/info — skipping", ym); return pd.DataFrame(), pd.DataFrame()
     info_by_id = {c["id"]: c for c in info}
     mods, total_lid = pf_column_map(trel, info_by_id)
     if not mods:
@@ -211,7 +249,8 @@ def parse_quarter(ym: int, files: list[str]) -> pd.DataFrame:
         tot = df["carteira_pf"].sum(min_count=1)
         log.info("%s: %d rows, %d institutions, total PF carteira = R$ %.1f bi",
                  ym, len(df), n_inst, (tot or 0) / 1e9)  # values in R$ -> billions
-    return df
+    rat = parse_rating(ym, info_by_id, vals, cad)
+    return df, rat
 
 
 def main() -> None:
@@ -228,22 +267,23 @@ def main() -> None:
         want = [ym for ym in sorted(by_qt) if ym % 100 in (3, 6, 9, 12) and 201412 <= ym <= 202412]
     log.info("parsing %d quarters (sample=%s)", len(want), bool(args.quarters))
 
-    frames = []
+    frames, rat_frames = [], []
     for ym in want:
         files = by_qt.get(ym)
         if not files:
             log.warning("%s not in legacy listing", ym); continue
-        df = parse_quarter(ym, files)
+        df, rat = parse_quarter(ym, files)
         if not df.empty:
             frames.append(df)
+        if not rat.empty:
+            rat_frames.append(rat)
     if not frames:
         log.error("no data parsed"); raise SystemExit(1)
     out = pd.concat(frames, ignore_index=True)
     out["date"] = pd.to_datetime(out["anomes"].astype(str), format="%Y%m")
 
-    dst = paths.PROCESSED / "institution_credit_panel.csv"
-    if args.quarters:                     # sample run: don't clobber a full panel
-        dst = paths.PROCESSED / "institution_credit_panel_sample.csv"
+    suffix = "_sample" if args.quarters else ""
+    dst = paths.PROCESSED / f"institution_credit_panel{suffix}.csv"
     out.to_csv(dst, index=False, encoding="utf-8")
     try:
         out.to_parquet(dst.with_suffix(".parquet"), index=False)
@@ -251,6 +291,15 @@ def main() -> None:
         pass
     log.info("wrote %s (%d rows, %d quarters, %d institutions)",
              dst.name, len(out), out["anomes"].nunique(), out["codinst"].nunique())
+
+    # risk-rating (delay-depth) panel — one row per (quarter, institution), total credit by AA..H
+    if rat_frames:
+        rout = pd.concat(rat_frames, ignore_index=True)
+        rout["date"] = pd.to_datetime(rout["anomes"].astype(str), format="%Y%m")
+        rdst = paths.PROCESSED / f"institution_risk_rating_panel{suffix}.csv"
+        rout.to_csv(rdst, index=False, encoding="utf-8")
+        log.info("wrote %s (%d rows, %d quarters, %d institutions)",
+                 rdst.name, len(rout), rout["anomes"].nunique(), rout["codinst"].nunique())
     log.info("Done.")
 
 

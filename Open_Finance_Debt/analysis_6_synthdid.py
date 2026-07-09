@@ -152,6 +152,7 @@ def main() -> None:
     ax.set_xlabel("year"); ax.set_ylabel("endividamento (% renda)"); ax.legend(fontsize=8); ax.grid(alpha=0.3)
     fig.tight_layout(); fig.savefig(OUT / "a6_synthdid.png", bbox_inches="tight", dpi=130)
 
+    lines.append("\n![](analysis/a6_synthdid.png)")
     update_section("a06_synthdid", "\n".join(lines))
     for ln in lines:
         log.info(ln)

@@ -177,7 +177,8 @@ def main() -> None:
                  "(negative leads → 0) means the significant static β is driven by pre-existing "
                  "catch-up growth (SELECTION), not a post-cutoff OF effect — parallel trends fails, "
                  "so the +0.20 static estimate is NOT credible as causal.")
-    lines.append("\nEvent study: `a3_institution_did.png` (leads test parallel trends).")
+    lines.append("\nEvent study (leads test parallel trends):")
+    lines.append("\n![](analysis/a3_institution_did.png)")
     update_section("a03_institution", "\n".join(lines))
     for ln in lines:
         log.info(ln)
