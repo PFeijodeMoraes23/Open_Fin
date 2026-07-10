@@ -2,18 +2,30 @@
 
 Author: Pedro Feijo de Moraes
 
-Loads the processed panels, computes descriptive statistics, renders time-evolution figures
-(matplotlib), and assembles **REPORT_OPFIN.md** — one document merging:
-  * Part I  — the descriptive data atlas (built here: figures, tables, captions, data sources); and
-  * Part II — the identification strategy and causal results, folded live from IDENTIFICATION.md
-              (which the `analysis_1..12` scripts keep up to date via utils.report_section);
-plus shared technical appendices (DISCOVERY.md, DATA_SOURCES.md) and a References pointer. The
-duplicated data-inventory appendix from IDENTIFICATION.md is dropped in the fold. It then compiles
-REPORT_OPFIN.pdf via headless Chromium (Playwright), with MathJax for the Part II equations
+**REPORT_OPFIN.md is ONE self-contained file** — the single deliverable. It merges:
+  * Part I  — the descriptive data atlas (figures, tables, captions, data sources); and
+  * Part II — the identification strategy and causal results (`analysis_1..12` write their result
+              blocks straight into it via utils.report_section);
+plus shared technical appendices (DISCOVERY.md, DATA_SOURCES.md) and a References pointer.
+
+make_report owns two GENERATED regions and updates only those IN PLACE on every run:
+  * `<!-- OPFIN:head -->` — front matter + Part I descriptive; and
+  * `<!-- OPFIN:tail -->` — technical appendices + references.
+Everything between them (the hand-written Part II prose and the analysis AUTO result blocks) is the
+report's own content and is preserved untouched — so a rebuild never depends on, and is never broken
+by the absence of, IDENTIFICATION.md / REPORT.md (which are retired).
+
+RECOVERY: Part II is mirrored into a git-tracked file in this Code repo, ``report_part2.md``, which
+every run keeps in sync with the live report. If REPORT_OPFIN.md is deleted, re-running make_report
+rebuilds it in full from ``report_part2.md`` (Part I + appendices are regenerated) — so the report is
+recoverable from the Code repo alone, with no Drafts sources needed.
+
+Renders REPORT_OPFIN.pdf via headless Chromium (Playwright), with MathJax for the Part II equations
 (currency-safe \\(…\\)/\\[…\\] delimiters, so "R$" is never typeset as math).
 
-Run AFTER the scrapers/panels (scrape_2..10, panel_1, panel_2) and the analysis scripts
-(analysis_1..12, which write Part II into IDENTIFICATION.md). Missing inputs are skipped gracefully.
+Run AFTER the scrapers/panels (scrape_2..10, panel_1, panel_2). To refresh Part II results, run the
+analysis scripts (analysis_1..12) — they update their blocks in REPORT_OPFIN.md — then re-run this to
+refresh Part I / appendices and the PDF. Missing inputs are skipped gracefully.
 
 Usage (from Open-Finance/Code/):
     python Open_Finance_Debt/make_report.py
@@ -1135,16 +1147,18 @@ def embed_doc(path: Path, heading: str) -> str:
     return "\n".join(out)
 
 
-def fold_identification(path: Path, banner: str) -> str:
-    """Fold IDENTIFICATION.md in as Part II of the merged report.
+def fold_identification(path: Path, banner: str, keep_auto: bool = False) -> str:
+    """Fold IDENTIFICATION.md in as Part II — used ONCE to bootstrap the self-contained
+    REPORT_OPFIN.md (thereafter Part II lives inside the report and is edited there directly).
 
     - Drop the doc's own H1 title (the `banner` replaces it).
     - Drop the `# Appendix A — Detailed data inventory` section wholesale: it duplicates Part I's
       data sections and the Coverage/data-source technical appendix (this is the main de-duplication).
     - Demote the surviving appendix H1s (`# Appendix B/C …`) to H2 so they nest under the Part II H1.
     - Keep the §1–§12 (H2+) structure and its internal numbering intact.
-    - Strip the `<!-- AUTO:key -->` markers (the analysis scripts' block delimiters) but keep the
-      rendered result content between them.
+    - `keep_auto=True` KEEPS the `<!-- AUTO:key -->` markers and the `<!-- AUTO-RESULTS-SLOT -->`
+      anchor so the `analysis_1..12` scripts can keep updating their result blocks in REPORT_OPFIN.md
+      directly (this is the whole point of the self-contained design). `keep_auto=False` strips them.
     """
     if not path.exists():
         return f"{banner}\n\n_(IDENTIFICATION.md not found — run analysis_1..12 first.)_\n"
@@ -1155,7 +1169,7 @@ def fold_identification(path: Path, banner: str) -> str:
             out.append(line)
             continue
         if not in_fence:
-            if re.match(r"^<!--\s*/?AUTO", line):        # drop AUTO block delimiters + results slot
+            if not keep_auto and re.match(r"^<!--\s*/?AUTO", line):   # drop AUTO delimiters + slot
                 continue
             m = re.match(r"^(#{1,6})\s+(.*)$", line)
             if m:
@@ -1243,18 +1257,93 @@ REFERENCES_BLOCK = (
 )
 
 
-def assemble_report_opfin() -> str:
-    """The merged deliverable: front matter + Part I (descriptive) + Part II (folded identification)
-    + shared technical appendices + references."""
-    part1 = PART1_BANNER + "\n\n" + assemble_md()                      # descriptive body
-    part2 = fold_identification(IDENT_MD, PART2_BANNER)                # causal analysis + results
+# REPORT_OPFIN.md is ONE self-contained file. make_report owns two generated regions — the head
+# (front matter + Part I descriptive) and the tail (technical appendices + references) — and updates
+# only those in place. Everything between them (the hand-written Part II prose and the analysis
+# AUTO result blocks) is the report's own content and is never touched by a rebuild.
+HEAD_BEG, HEAD_END = "<!-- OPFIN:head -->", "<!-- /OPFIN:head -->"
+TAIL_BEG, TAIL_END = "<!-- OPFIN:tail -->", "<!-- /OPFIN:tail -->"
+# Git-tracked recovery copy of Part II (the hand-written identification prose + the analysis AUTO
+# result blocks), stored alongside this script in the Code repo. The bootstrap rebuilds Part II from
+# it, and every in-place run re-syncs it from the live report — so REPORT_OPFIN.md is fully
+# recoverable (delete it and re-run make_report) even with the Drafts sources retired. To edit the
+# Part II prose you can edit either the live report or this file; whichever is newer wins on the next
+# run (the report is authoritative in steady state and syncs back to here).
+PART2_TEMPLATE = SUB / "report_part2.md"
+
+
+def _build_head() -> str:
+    return FRONT_MATTER + "\n\n" + PART1_BANNER + "\n\n" + assemble_md()
+
+
+def _build_tail() -> str:
     tech = "\n\n".join([
         embed_doc(SUB / "DISCOVERY.md",
                   "Technical appendix I — Dashboard endpoint catalog (reverse-engineering)"),
         embed_doc(SUB / "DATA_SOURCES.md",
                   "Technical appendix II — Coverage audit & data-source specs"),
     ])
-    return "\n\n".join([FRONT_MATTER, part1, part2, tech, REFERENCES_BLOCK])
+    return tech + "\n\n" + REFERENCES_BLOCK
+
+
+def _replace_region(text: str, beg: str, end: str, new_body: str) -> str:
+    block = f"{beg}\n{new_body.strip()}\n{end}"
+    return re.sub(re.escape(beg) + r".*?" + re.escape(end), lambda _: block, text,
+                  count=1, flags=re.DOTALL)
+
+
+def _extract_part2(text: str):
+    """Return the Part II region (between the head and tail markers) of a REPORT_OPFIN.md text."""
+    m = re.search(re.escape(HEAD_END) + r"(.*?)" + re.escape(TAIL_BEG), text, flags=re.DOTALL)
+    return m.group(1).strip() if m else None
+
+
+def write_or_update_report() -> str:
+    """Produce the single self-contained REPORT_OPFIN.md and return its text.
+
+    Steady state: the file already carries the OPFIN:head / OPFIN:tail markers, so only the two
+    GENERATED regions (front matter + Part I; technical appendices + references) are replaced in
+    place. The hand-written Part II and the analysis AUTO result blocks between them are preserved —
+    so a rebuild never depends on (or is broken by the absence of) IDENTIFICATION.md / REPORT.md.
+
+    Bootstrap: if REPORT_OPFIN.md is absent or lacks the markers, it is assembled ONCE from
+    IDENTIFICATION.md (the only time that file is read); after that the report is self-contained.
+    """
+    head, tail = _build_head(), _build_tail()
+    if REPORT_MD.exists():
+        text = REPORT_MD.read_text(encoding="utf-8")
+        if HEAD_BEG in text and HEAD_END in text and TAIL_BEG in text and TAIL_END in text:
+            text = _replace_region(text, HEAD_BEG, HEAD_END, head)
+            text = _replace_region(text, TAIL_BEG, TAIL_END, tail)
+            REPORT_MD.write_text(text, encoding="utf-8")
+            _sync_part2_template(text)          # keep the git-tracked recovery copy current
+            log.info("updated REPORT_OPFIN.md head/tail in place (Part II preserved, self-contained)")
+            return text
+    # Bootstrap: rebuild Part II from the git-tracked recovery template (preferred — makes recovery
+    # possible with no Drafts sources), falling back to a legacy IDENTIFICATION.md if it's still around.
+    if PART2_TEMPLATE.exists() and PART2_TEMPLATE.read_text(encoding="utf-8").strip():
+        part2, src = PART2_TEMPLATE.read_text(encoding="utf-8").strip(), PART2_TEMPLATE.name
+    elif IDENT_MD.exists():
+        part2, src = fold_identification(IDENT_MD, PART2_BANNER, keep_auto=True), IDENT_MD.name
+    else:
+        raise FileNotFoundError(
+            f"Cannot bootstrap {REPORT_MD.name}: no OPFIN markers, no recovery template "
+            f"{PART2_TEMPLATE.name}, and no legacy {IDENT_MD.name}. Restore one to seed Part II.")
+    text = "\n\n".join([f"{HEAD_BEG}\n{head}\n{HEAD_END}", part2, f"{TAIL_BEG}\n{tail}\n{TAIL_END}"])
+    REPORT_MD.write_text(text, encoding="utf-8")
+    _sync_part2_template(text)
+    log.warning("bootstrapped self-contained %s from %s — Part II lives inside the report and is "
+                "mirrored in the Code repo (%s) for recovery.", REPORT_MD.name, src, PART2_TEMPLATE.name)
+    return text
+
+
+def _sync_part2_template(report_text: str) -> None:
+    """Mirror the live report's Part II back into the git-tracked recovery template, so a deleted
+    REPORT_OPFIN.md can always be rebuilt from the Code repo alone."""
+    part2 = _extract_part2(report_text)
+    if part2 and part2 != (PART2_TEMPLATE.read_text(encoding="utf-8").strip()
+                           if PART2_TEMPLATE.exists() else None):
+        PART2_TEMPLATE.write_text(part2 + "\n", encoding="utf-8")
 
 
 def assemble_md() -> str:
@@ -1515,8 +1604,7 @@ def _prep_math(text: str):
 
 
 def compile_pdf(md_text: str) -> bool:
-    REPORT_MD.write_text(md_text, encoding="utf-8")
-    log.info("wrote %s", REPORT_MD)
+    """Render the already-written REPORT_OPFIN.md text to PDF (MathJax for Part II)."""
     try:
         import markdown as mdlib
         protected, store = _prep_math(md_text)
@@ -1551,8 +1639,8 @@ def main() -> None:
     _setup_logging()
     log.info("generating figures ...")
     build()
-    log.info("assembling merged report (Part I descriptive + Part II identification) ...")
-    md_text = assemble_report_opfin()
+    log.info("writing single self-contained report (updates generated regions in place) ...")
+    md_text = write_or_update_report()
     ok = compile_pdf(md_text)
     log.info("Done. figures=%d, pdf=%s -> %s", len(FIG), ok, REPORT_PDF.name)
 

@@ -157,9 +157,10 @@ python Open_Finance_Debt/panel_4_macro_mca.py             # GDP + employment + U
 python Open_Finance_Debt/scrape_11_competition.py         # institution×week + api×week volumes
 python Open_Finance_Debt/panel_3_competition.py           # HHI / CR4-CR8 / shares / ranks / growth
 
-# final merged report — writes to  ../Drafts/Open_Finance_Debt/  (OUTSIDE the Code repo)
-# (run analysis_1..12 first so Part II / IDENTIFICATION.md is current; make_report folds it in)
-python Open_Finance_Debt/make_report.py                   # figures + stats -> REPORT_OPFIN.md + REPORT_OPFIN.pdf
+# single self-contained report — writes to  ../Drafts/Open_Finance_Debt/  (OUTSIDE the Code repo)
+# make_report owns Part I + appendices (updated in place); analysis_1..12 write Part II blocks into
+# the same REPORT_OPFIN.md. Bootstrapped once, it is independent of the retired REPORT/IDENTIFICATION.
+python Open_Finance_Debt/make_report.py                   # -> REPORT_OPFIN.md + REPORT_OPFIN.pdf (single deliverable)
 ```
 
 ## Status — all pages covered

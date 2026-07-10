@@ -1,13 +1,18 @@
-"""utils/report_section.py — let an analysis script write its results block straight into
-IDENTIFICATION.md, automatically.
+"""utils/report_section.py — let an analysis script write its results block straight into the
+single merged report REPORT_OPFIN.md, automatically.
 
 Each analysis calls ``update_section(key, body)``; the body (markdown, incl. its own ``#### heading``)
 is inserted or replaced in-place between ``<!-- AUTO:key -->`` / ``<!-- /AUTO:key -->`` markers in
-IDENTIFICATION.md. New blocks are inserted just above the ``<!-- AUTO-RESULTS-SLOT -->`` anchor, so
-running the scripts in order (analysis_1..11) lays the subsections out in order. Re-running a script
-replaces only its own block — the curated §12 summary and overall verdict are never touched.
+REPORT_OPFIN.md (Part II). New blocks are inserted just above the ``<!-- AUTO-RESULTS-SLOT -->``
+anchor, so running the scripts in order (analysis_1..12) lays the subsections out in order.
+Re-running a script replaces only its own block — the hand-written Part II prose, the descriptive
+Part I, and the curated verdict are never touched.
 
-This replaces the old per-script ``aX_results.md`` files (results now live in one document).
+REPORT_OPFIN.md is the single self-contained deliverable; it is bootstrapped by ``make_report.py``
+(which also owns the generated Part I / appendix regions). If it doesn't exist yet, run
+``make_report.py`` first — ``update_section`` is a no-op on a missing target.
+
+This replaces the old per-script ``aX_results.md`` files and the separate IDENTIFICATION.md.
 """
 from __future__ import annotations
 
@@ -16,7 +21,7 @@ from pathlib import Path
 
 from utils import paths
 
-IDENT = paths.OPEN_FINANCE / "Drafts" / "Open_Finance_Debt" / "IDENTIFICATION.md"
+IDENT = paths.OPEN_FINANCE / "Drafts" / "Open_Finance_Debt" / "REPORT_OPFIN.md"
 SLOT = "<!-- AUTO-RESULTS-SLOT -->"
 
 
