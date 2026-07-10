@@ -278,18 +278,41 @@ def fig_rates():
             "BCB SGS 1178/4389/20714/20783 — scrape_6_bcb_sgs.py.")
 
 
+def _mask_isolated_troughs(s: pd.Series, frac: float = 0.25) -> pd.Series:
+    """Blank (NaN) an isolated single-week deep trough — a point below `frac`× BOTH neighbours — so a
+    broken source week (e.g. open-data 2024-09-27 = 13,882 between 748k and 110k) doesn't draw a
+    misleading V. Only isolated crashes are masked; genuine multi-week step-downs are kept."""
+    v = list(s.values)
+    out = v[:]
+    for i in range(1, len(v) - 1):
+        a, cur, b = v[i - 1], v[i], v[i + 1]
+        if pd.notna(a) and pd.notna(cur) and pd.notna(b) and cur < frac * min(a, b):
+            out[i] = float("nan")
+    return pd.Series(out, index=s.index)
+
+
 def fig_of_apicalls():
     evo = load("api_requests_evolution_panel.csv", parse_dates=["date"])
     if evo is None:
         return
     fig, ax = plt.subplots(figsize=(8, 4))
     for ph, g in evo.groupby("phase"):
-        ax.plot(g["date"], g["total"], lw=1.4, label=ph)
+        g = g.sort_values("date").set_index("date")
+        # Reindex to the full weekly (7-day) grid so weeks the source did not report become NaN and
+        # the line BREAKS at the gap instead of drawing a straight segment across it (e.g. the
+        # open-data New-Year 2025→26 reporting gap, confirmed absent at the dashboard source).
+        full = pd.date_range(g.index.min(), g.index.max(), freq="7D")
+        s = g["total"].reindex(full)
+        s = _mask_isolated_troughs(s)     # blank out isolated broken weeks (e.g. open-data 2024-09-27
+        ax.plot(s.index, s.values, lw=1.4, label=ph)   # = 13,882, a 50x single-week crash at source)
     ax.set_title("Open Finance Brasil — weekly API calls by phase"); ax.set_ylabel("calls / week")
     ax.set_yscale("log"); ax.legend(fontsize=8)
     add_fig(save(fig, "f8_of_apicalls.png"),
             "Open Finance Brasil weekly API-call volume by phase (log scale), from the citizen "
-            "dashboard — the dataset that motivated this subproject.",
+            "dashboard. Lines break at weeks the source did not report (open-data is missing 2025-11-21 "
+            "and 2025-12-19 → 2026-01-02) and at isolated broken weeks (open-data 2024-09-27 = 13,882, a "
+            "50× single-week crash that the source's status breakdown confirms but that is a collection "
+            "artifact); the open-data metric steps down and is erratic after Sep-2024.",
             "api_requests_evolution_panel (scrape_2) — dashboard.openfinancebrasil.org.br.")
 
 
@@ -349,19 +372,30 @@ def fig_of_adoption_splice():
     axes[1].plot(cpre["date"], cpre["value"] / 1e6, "o", color=OKABE[3], ms=7,
                  label="Totais de relatórios (pré-dashboard)", zorder=5)
     if con is not None:
-        c = con[con["role"] == "client"].sort_values("date")
-        axes[1].plot(c["date"], c["value"] / 1e6, "-", color=OKABE[0], lw=1.6,
-                     label="Série semanal (dashboard)")
-    axes[1].set_title("Consentimentos ativos")
-    axes[1].set_ylabel("milhões"); axes[1].set_ylim(bottom=0); axes[1].legend(fontsize=7.5)
+        # Plot BOTH roles: client (receptor) and server (transmissor). Each active consent is counted
+        # from both sides, so the two series should coincide — and they do until end-Jan 2026, when
+        # they DIVERGE (client −4.16M on 2026-02-06 while server keeps rising, then ~10M apart). Show
+        # both so the divergence is visible rather than hidden by plotting only the client side.
+        for role, col, lab in [("server", OKABE[2], "Transmissor (server)"),
+                               ("client", OKABE[0], "Receptor (client)")]:
+            cc = con[con["role"] == role].sort_values("date")
+            axes[1].plot(cc["date"], cc["value"] / 1e6, "-", color=col, lw=1.5, label=lab)
+        div = pd.Timestamp("2026-01-30")
+        axes[1].axvline(div, ls=":", color="0.5", lw=1)
+        axes[1].annotate("client/server\ndiverge", (div, 5), fontsize=6.5, color="0.4", ha="right")
+    axes[1].set_title("Consentimentos ativos (receptor vs transmissor)")
+    axes[1].set_ylabel("milhões"); axes[1].set_ylim(bottom=0); axes[1].legend(fontsize=7)
     # Year ticks only (the default auto-locator crammed unreadable YYYY-MM labels).
     axes[1].xaxis.set_major_locator(mdates.YearLocator())
     axes[1].xaxis.set_major_formatter(mdates.DateFormatter("%Y"))
     add_fig(save(fig, "s2_of_adoption_splice.png"),
             "Reconstructing the 2021–2022 'unleashing' the weekly dashboard misses. Left: cumulative "
             "API calls from the official OFB reports (2.7 bi by mid-2022 → 102 bi by end-2024). Right: "
-            "active consents — the report totals (orange) bridge the gap back to the phase-2 launch and "
-            "join the weekly dashboard series (blue) that only begins Jan-2023.",
+            "active consents by role — report totals (orange dots) bridge back to the phase-2 launch and "
+            "join the weekly dashboard series. Receptor (client) and transmissor (server) counts should "
+            "coincide (each consent is counted from both sides) and do until end-Jan 2026, when they "
+            "**diverge** (client −4.16M on 2026-02-06; ~10M apart after) — a source-side counting change, "
+            "not a real drop in consents.",
             "processed/of_prehistory_panel (panel_5: OFB report PDFs via scrape_10) + consents_active_panel (scrape_3).")
 
 
@@ -371,7 +405,7 @@ SINCE_LONG = pd.Timestamp("2016-01-01")
 
 
 def fig_peic_extensive():
-    """Extensive margin — share of families (CNC PEIC), 2016→, with OF rollout marked."""
+    """Extensive margin — share of families (CNC PEIC), 2016→, with OpFin rollout marked."""
     peic = load("peic_panel.csv", parse_dates=["date"])
     if peic is None:
         return
@@ -393,7 +427,7 @@ def fig_peic_extensive():
 
 
 def fig_bcb_intensive():
-    """Intensive margin — BCB debt-to-income ratios, 2016→, with OF rollout marked."""
+    """Intensive margin — BCB debt-to-income ratios, 2016→, with OpFin rollout marked."""
     sgs = load("bcb_sgs_panel.csv", parse_dates=["date"])
     if sgs is None:
         return
@@ -427,7 +461,7 @@ def _ref_prep(ref):
 
 
 def fig_ref_faixa():
-    """REF comprometimento by income bracket — standalone, enlarged, with OF rollout marked."""
+    """REF comprometimento by income bracket — standalone, enlarged, with OpFin rollout marked."""
     ref = load("ref_household_debt.csv", parse_dates=["date"])
     if ref is None or ref.empty:
         return
@@ -771,15 +805,15 @@ def stat_peic() -> str:
 def stat_inventory() -> str:
     rows = []
     specs = [
-        ("api_requests_evolution_panel.csv", "OF dashboard — API calls (weekly)", "dashboard.openfinancebrasil.org.br"),
-        ("consents_active_panel.csv", "OF dashboard — active consents", "dashboard (scrape_3)"),
-        ("funnels_panel.csv", "OF dashboard — conversion funnels", "dashboard (scrape_4)"),
+        ("api_requests_evolution_panel.csv", "OpFin dashboard — API calls (weekly)", "dashboard.openfinancebrasil.org.br"),
+        ("consents_active_panel.csv", "OpFin dashboard — active consents", "dashboard (scrape_3)"),
+        ("funnels_panel.csv", "OpFin dashboard — conversion funnels", "dashboard (scrape_4)"),
         ("bcb_sgs_panel.csv", "BCB SGS macro/credit/debt-burden series", "api.bcb.gov.br/dados (scrape_6)"),
         ("peic_panel.csv", "PEIC/CNC — % famílias endividadas/atraso (survey)", "CNC via ABINEE (scrape_15)"),
         ("serasa_inadimplencia.csv", "Serasa — nº de inadimplentes (registry)", "Serasa releases (scrape_15)"),
         ("ref_household_debt.csv", "BCB REF — comprometimento distribucional", "REF annexes (scrape_16)"),
-        ("of_prehistory_panel.csv", "OF pré-2023 — chamadas/consentimentos", "OFB report PDFs (panel_5)"),
-        ("of_products_index.csv", "OF per-institution products index", "data.directory... (scrape_8)"),
+        ("of_prehistory_panel.csv", "OpFin pré-2023 — chamadas/consentimentos", "OFB report PDFs (panel_5)"),
+        ("of_products_index.csv", "OpFin per-institution products index", "data.directory... (scrape_8)"),
         ("scr_carteira_by_uf.csv", "SCR carteira/inadimplência by UF", "BCB SCR.data (panel_1)"),
         ("scr_carteira_by_modalidade.csv", "SCR carteira by cliente×modalidade", "BCB SCR.data (panel_1)"),
         ("constructed_debt_burden_uf.csv", "Constructed debt burden by UF", "SCR + IBGE SIDRA (panel_2)"),
@@ -917,20 +951,69 @@ def fig_caged():
     caged = load("employment_caged_muni.csv")
     if caged is None:
         return
-    m = caged.groupby(["year", "month"])["saldo"].sum().reset_index()
-    m["date"] = pd.to_datetime(dict(year=m["year"], month=m["month"], day=1))
-    m = m.sort_values("date")
+    has_regime = "regime" in caged.columns and caged["regime"].nunique() > 1
     fig, ax = plt.subplots(1, 2, figsize=(9.7, 3.8))
-    ax[0].plot(m["date"], m["saldo"] / 1e3, "C0-", lw=1.0)
+    # (a) monthly flow. The saldo is validated against official CAGED (by competência de movimentação;
+    # no late-declaration accumulation). But the 2020 old→Novo methodology change is a genuine level
+    # break — Novo CAGED ingests eSocial and runs systematically higher — so the two regimes are drawn
+    # as separate segments with the break marked, not one continuous line.
+    if has_regime:
+        for reg, col, lab in [("antigo", "#cfcfcf", "antigo (mês)"),
+                              ("novo", "#a8cfe6", "Novo (mês)")]:
+            g = caged[caged["regime"] == reg].groupby(["year", "month"])["saldo"].sum().reset_index()
+            if g.empty:
+                continue
+            g["date"] = pd.to_datetime(dict(year=g["year"], month=g["month"], day=1))
+            g = g.sort_values("date")
+            ax[0].plot(g["date"], g["saldo"] / 1e3, "-", color=col, lw=0.8, label=lab)
+        ax[0].axvline(pd.Timestamp("2020-01-01"), ls="--", color="0.55", lw=1)
+    else:
+        m = caged.groupby(["year", "month"])["saldo"].sum().reset_index()
+        m["date"] = pd.to_datetime(dict(year=m["year"], month=m["month"], day=1))
+        m = m.sort_values("date")
+        ax[0].plot(m["date"], m["saldo"] / 1e3, "-", color="#a8cfe6", lw=0.8, label="mês")
     ax[0].axhline(0, color="0.5", lw=0.8)
-    ax[0].set_title("CAGED — monthly net formal hirings"); ax[0].set_ylabel("mil empregos / mês")
+    ax[0].set_title("CAGED — monthly flow + 12-month accumulated trend"); ax[0].set_ylabel("mil empregos / mês")
+    # 12-month TRAILING ROLLING SUM (the accumulated annual pace) on a twin axis — this is the trend
+    # once the December seasonal sawtooth is smoothed out (each point = net jobs over the prior 12
+    # months). Computed on the continuous monthly series; the window spanning 2019→2020 blends the two
+    # CAGED methodologies for ~12 months (dashed there).
+    mall = caged.groupby(["year", "month"])["saldo"].sum().reset_index()
+    mall["date"] = pd.to_datetime(dict(year=mall["year"], month=mall["month"], day=1))
+    mall = mall.sort_values("date")
+    mall["roll"] = mall["saldo"].rolling(12).sum() / 1e6
+    axr = ax[0].twinx()
+    solid = mall[(mall["date"] < "2020-01-01") | (mall["date"] >= "2021-01-01")]
+    trans = mall[(mall["date"] >= "2019-12-01") & (mall["date"] <= "2021-01-01")]
+    axr.plot(mall["date"], mall["roll"], color="#08519c", lw=2.0, label="soma móvel 12m")
+    axr.plot(trans["date"], trans["roll"], color="#08519c", lw=2.0, ls=":")
+    axr.axhline(0, color="#08519c", lw=0.5, alpha=0.3)
+    axr.set_ylabel("acum. 12 meses (milhões)", color="#08519c", fontsize=9)
+    axr.tick_params(axis="y", labelcolor="#08519c")
+    h1, l1 = ax[0].get_legend_handles_labels(); h2, l2 = axr.get_legend_handles_labels()
+    ax[0].legend(h1 + h2, l1 + l2, fontsize=6, loc="lower left")
+    # (b) annual bars — hatch/flag the latest, incomplete year (CAGED is released monthly).
     ann = caged.groupby("year")["saldo"].sum() / 1e6
-    ax[1].bar(ann.index, ann.values, color=["C3" if v < 0 else "C2" for v in ann.values])
+    months_by_year = caged.groupby("year")["month"].nunique()
+    partial = set(months_by_year[months_by_year < 12].index)
+    bars = ax[1].bar(ann.index, ann.values, color=["C3" if v < 0 else "C2" for v in ann.values])
+    for yr, b in zip(ann.index, bars):
+        if yr in partial:
+            b.set_hatch("///"); b.set_alpha(0.5)
+            ax[1].annotate(f"{int(months_by_year[yr])}m\nparcial", (yr, b.get_height()),
+                           textcoords="offset points", xytext=(0, 4 if b.get_height() >= 0 else -14),
+                           ha="center", fontsize=6, color="0.3")
     ax[1].axhline(0, color="0.5", lw=0.8)
     ax[1].set_title("CAGED — annual net balance"); ax[1].set_ylabel("milhões de empregos / ano")
     add_fig(save(fig, "m6_caged.png"),
-            "Net formal job creation (admissions − dismissals) from CAGED: monthly flow and annual balance. "
-            "The 2020 COVID collapse and 2021+ rebound stand out; note the 2020 old→Novo CAGED methodology break.",
+            "Net formal job creation (admissions − dismissals) from CAGED, by competência de movimentação "
+            "(validated against official CAGED, e.g. 2023 = +1.478M, Dec = −430,159; no late-declaration "
+            "accumulation). Left: the faint monthly flow has a large seasonal swing (deep every December, "
+            "when temporary/year-end contracts end) — this is real seasonality, not error; the bold navy "
+            "line is the **12-month accumulated pace** (trailing rolling sum, right axis) that smooths it "
+            "away and shows the trend. The 2020 old→Novo methodology break is marked (Novo uses eSocial "
+            "and runs higher; dotted where the 12-month window blends the two). Right: annual net balance; "
+            "the latest, incomplete year is hatched.",
             "CAGED via Base dos Dados br_me_caged (microdados_movimentacao + microdados_antigos) — scrape_13.")
 
 
@@ -1216,16 +1299,17 @@ FRONT_MATTER = (
     "**not** identified — Open Finance rolled out nationally at common dates, coinciding exactly with "
     "the Selic V-shape (2% → 13.75% → easing) and PIX (same regulator, timing and bank cohort) — and "
     "builds the cross-sectional designs needed to separate it.\n\n"
-    "**The answer.** Across a national RDiT / interrupted-time-series, a cross-modality DiD, an "
-    "institution-level dose-response, a municipal shift-share, a synthetic DiD across states, and a "
-    "full falsification / pre-trend / power battery, **no clean, credibly identified causal effect of "
-    "Open Finance data sharing on household debt survives** once Selic and PIX are accounted for. The "
-    "raw 2021 break is dominated by the macro cycle; every promising cross-sectional association is "
-    "driven by pre-existing trends (selection) or confounding, fires at placebo cutoffs, or lands in "
-    "the Open-Finance-irrelevant credit book. This is consistent with the report's "
-    "*accelerate-then-plateau* theory: a one-time frictions reduction whose effect is small relative "
-    "to the macro cycle and empirically hard to separate from PIX. "
-    "*A finding that vanishes under proper checks is itself the finding.*\n"
+    "**The answer.** Across the designs that identify off **time** (a national RDiT) or build an "
+    "explicit **counterfactual** (a synthetic DiD across states), plus a properly-constructed "
+    "**OpFin-exposure event-study** (regions ranked by bank presence × OpFin usage, not by debt "
+    "burden) and the descriptive mechanism, **no clean, credibly identified causal effect of Open "
+    "Finance data sharing on household debt survives** once Selic and PIX are accounted for. The raw "
+    "2021 RDiT break collapses toward 0 as the macro/PIX controls enter; higher-exposure regions show "
+    "no robust differential rise (with non-flat, pre-existing leads); and the synthetic control shows "
+    "no upward divergence. The plain cross-sectional DiDs that lacked a clean control group are "
+    "commented out (§12). This is consistent with the report's *accelerate-then-plateau* theory: a "
+    "one-time frictions reduction whose effect is small relative to the macro cycle and empirically "
+    "hard to separate from PIX. *A finding that vanishes under proper checks is itself the finding.*\n"
 )
 
 PART1_BANNER = (
@@ -1271,12 +1355,21 @@ TAIL_BEG, TAIL_END = "<!-- OPFIN:tail -->", "<!-- /OPFIN:tail -->"
 # run (the report is authoritative in steady state and syncs back to here).
 PART2_TEMPLATE = SUB / "report_part2.md"
 
+# Include the two folded technical appendices (DISCOVERY.md / DATA_SOURCES.md) in the report?
+# Default False keeps the report lean; the bibliography is kept either way. See _build_tail().
+INCLUDE_TECH_APPENDICES = False
+
 
 def _build_head() -> str:
     return FRONT_MATTER + "\n\n" + PART1_BANNER + "\n\n" + assemble_md()
 
 
 def _build_tail() -> str:
+    # Toggle: when False the two folded technical appendices (DISCOVERY.md / DATA_SOURCES.md) are
+    # omitted from the report to keep it lean; the References/bibliography is ALWAYS kept. Flip to
+    # True to bring the appendices back (they stay on disk regardless). Only the tail region changes.
+    if not INCLUDE_TECH_APPENDICES:
+        return REFERENCES_BLOCK
     tech = "\n\n".join([
         embed_doc(SUB / "DISCOVERY.md",
                   "Technical appendix I — Dashboard endpoint catalog (reverse-engineering)"),

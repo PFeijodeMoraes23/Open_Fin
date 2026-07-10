@@ -8,12 +8,12 @@ the UF level (our panel_2 construction). This does two things it enables:
   PART A — National juros/amortização decomposition. BCB publishes the identity
       29034 (serviço) = 29033 (juros) + 29036 (amortização), seasonally adjusted, housing-inclusive.
   The **juros** leg is mechanically Selic-driven (a confounder); the **amortização** leg is the real
-  principal cash-flow burden. RDiT (as in analysis_1) on each leg at the OF data-sharing cutoff shows
+  principal cash-flow burden. RDiT (as in analysis_1) on each leg at the OpFin data-sharing cutoff shows
   whether the comprometimento move is a rate artifact or a real household squeeze.
 
   PART B — State-level (UF) comprometimento. Using panel_2's constructed UF measure, run the exposure
   SDID (as in analysis_6) and a continuous-exposure DiD on comprometimento_total, its principal
-  (amortização) leg, and the derived juros leg — does OF exposure move state comprometimento, and in
+  (amortização) leg, and the derived juros leg — does OpFin exposure move state comprometimento, and in
   which component?
 
 Logs only (curated into IDENTIFICATION.md §12).
@@ -38,12 +38,16 @@ from utils.report_section import update_section  # noqa: E402
 
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
+import matplotlib  # noqa: E402
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
 
 import analysis_1_rdit as a1  # noqa: E402
 import analysis_6_synthdid as a6  # noqa: E402
 import analysis_7_falsification as a7  # noqa: E402
 
 PROC = paths.PROCESSED
+OUT = paths.OPEN_FINANCE / "Drafts" / "Open_Finance_Debt" / "analysis"
 log = logging.getLogger("comprometimento")
 SGS = {29034: "servico", 29033: "juros", 29036: "amortizacao", 29037: "endividamento"}
 
@@ -99,16 +103,41 @@ def state_analysis():
     return sdid_rows, did_rows
 
 
+def _figure_decomp(rows) -> None:
+    """Grouped bars of the RDiT break τ for each comprometimento leg (serviço = juros + amortização),
+    raw vs +macro controls — both the interest and the real-amortização legs collapse toward 0."""
+    legs = [r[0] for r in rows]
+    raw = [r[1] for r in rows]; mac = [r[3] for r in rows]
+    x = np.arange(len(legs)); w = 0.38
+    fig, ax = plt.subplots(figsize=(6.6, 4.0))
+    ax.axhline(0, color="0.55", lw=1)
+    ax.bar(x - w / 2, raw, w, color="#D55E00", label="raw τ")
+    ax.bar(x + w / 2, mac, w, color="#0072B2", label="+ macro (Selic/IPCA/desemp.) τ")
+    for xi, v in zip(x - w / 2, raw):
+        ax.annotate(f"{v:+.1f}", (xi, v), textcoords="offset points", xytext=(0, 3), ha="center", fontsize=8)
+    for xi, v in zip(x + w / 2, mac):
+        ax.annotate(f"{v:+.1f}", (xi, v), textcoords="offset points", xytext=(0, 3), ha="center", fontsize=8)
+    ax.set_xticks(x); ax.set_xticklabels(legs, fontsize=9)
+    ax.set_ylabel("τ (level break, p.p.)"); ax.grid(alpha=0.3, axis="y"); ax.legend(fontsize=8)
+    ax.set_title("Comprometimento RDiT break by leg — both legs vanish under macro controls")
+    fig.tight_layout(); OUT.mkdir(parents=True, exist_ok=True)
+    fig.savefig(OUT / "a11_decomp.png", bbox_inches="tight", dpi=130)
+    plt.close(fig)
+
+
 def main() -> None:
     _setup_logging()
     lines = ["#### Comprometimento — decomposition & state-level",
              "**Part A — National decomposition** (identity 29034 serviço = 29033 juros + 29036 amortização), "
              "RDiT at the cutoff, raw → +macro controls:\n",
              "| Leg | raw τ | raw p | +macro τ | +macro p |", "|---|---|---|---|---|"]
-    for leg, rt, rp, mt, mp in national_decomposition():
+    decomp = national_decomposition()
+    for leg, rt, rp, mt, mp in decomp:
         lines.append(f"| {leg} | {rt:+.2f} | {rp:.3f} | {mt:+.2f} | {mp:.3f} |")
+    _figure_decomp(decomp)
+    lines.append("\n![](analysis/a11_decomp.png)")
     sdid_rows, did_rows = state_analysis()
-    lines += ["\n**Part B — State (UF) comprometimento**, SDID (high vs low OF exposure):\n",
+    lines += ["\n**Part B — State (UF) comprometimento**, SDID (high vs low OpFin exposure):\n",
               "| Component | SDID τ (p.p.) | SE | t |", "|---|---|---|---|"]
     for lab, tau, se, t in sdid_rows:
         lines.append(f"| {lab} | {tau:+.2f} | {se:.2f} | {t:+.2f} |")
@@ -117,7 +146,7 @@ def main() -> None:
     for lab, b, se, p, n in did_rows:
         lines.append(f"| {lab} | {b:+.3f} | {se:.3f} | {p:.3f} | {n} |")
     lines.append("\n**Reading:** the national comprometimento break vanishes under macro controls in *both* "
-                 "the juros (Selic) and the real amortização legs; state comprometimento shows no OF-exposure "
+                 "the juros (Selic) and the real amortização legs; state comprometimento shows no OpFin-exposure "
                  "effect in any component. A municipal comprometimento is not constructible (ESTBAN has no "
                  "amortization flow); the fine-geo alternative is `panel_10`'s municipal endividamento-to-income.")
     update_section("a11_comprometimento", "\n".join(lines))

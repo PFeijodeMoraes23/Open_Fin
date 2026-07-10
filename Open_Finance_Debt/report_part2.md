@@ -48,7 +48,7 @@ orthogonal to Selic/PIX/fiscal shocks.
 
 | Dimension | Finest unit available | Implication |
 |---|---|---|
-| **OF adoption (treatment)** | national × phase × week; **institution × week** (`competition_org_shares` 103 orgs; `of_products_index` 58 orgs *with CNPJ*) | **No UF/município OF usage exists.** Cross-sectional treatment must come through **institutions**. |
+| **OpFin adoption (treatment)** | national × phase × week; **institution × week** (`competition_org_shares` 103 orgs; `of_products_index` 58 orgs *with CNPJ*) | **No UF/município OpFin usage exists.** Cross-sectional treatment must come through **institutions**. |
 | **Household debt (outcome)** | **UF × year** (`constructed_debt_burden_uf`); UF × month × modality (`scr_carteira_by_uf_modalidade`); income bracket × month (`ref_household_debt`, national); % families (`peic_panel`, national) | No municipal household-debt outcome; SCR has **no bank id** → households can't be tied to institutions. |
 | **Institution credit** | **institution × quarter** (IF.Data, `IFData_legacy`; CNPJ-root, segment, HQ UF/município, 2016→); **institution × município × month** (ESTBAN, 2013→) | The only genuine cross-sectional treatment link. Outcome is *bank credit supply*, one step from household burden. |
 | **Controls** | national monthly (`bcb_sgs_panel`: Selic, IPCA, unemployment, GDP, public debt); MCA × year (`macro_mca_panel`) | PIX adoption, Auxílio, program dummies are **not yet series** — must be added (`scrape_17`). |
@@ -57,7 +57,7 @@ orthogonal to Selic/PIX/fiscal shocks.
 
 1. A pure geographic (UF/município) DiD has *common* treatment timing → no contrast without an
    **exposure weight**.
-2. **Institutions** are the bridge: OF participation (by CNPJ) ↔ IF.Data / ESTBAN credit outcomes.
+2. **Institutions** are the bridge: OpFin participation (by CNPJ) ↔ IF.Data / ESTBAN credit outcomes.
 3. The **S1/S2 mandatory-participation** rule (Res. Conjunta 1/2020; cutoff at *porte* = 1% of GDP,
    the S2/S3 boundary) is a candidate RDD running variable but is **thin and fuzzy** (fintechs
    volunteered early; *porte* is not cleanly published). The sharp **5M-client** mandatory cutoff
@@ -75,14 +75,14 @@ forwarding); **Fase 4** 2021-12-15 (investments/insurance — peripheral).
 
 - **National event date** $t^* = $ Fase-2 (2021-08-13), with a secondary cutoff at the Q4-2021
   credit-data waves. Used by the (weak) RDiT baseline.
-- **Institution OF data-sharing intensity** $D_{i,t}$: institution $i$'s transactional-data
+- **Institution OpFin data-sharing intensity** $D_{i,t}$: institution $i$'s transactional-data
   participation — e.g. share of transactional-data API traffic (`competition_org_shares`,
   `role∈{server,client}`), or first-live quarter (onboarding wave), or the binary mandatory
   (S1/S2) indicator $M_i$.
 - **Bartik municipal/UF exposure** (converts institution treatment into geography):
   $$\mathrm{Exposure}_{m,t} \;=\; \sum_{i} s_{i,m}^{\,\text{pre}} \; D_{i,t},$$
   where $s_{i,m}^{\text{pre}}$ is bank $i$'s **pre-2021** share of municipal credit (ESTBAN,
-  averaged over 2018–2020) and $D_{i,t}$ its OF intensity. A **parallel PIX-exposure** is built
+  averaged over 2018–2020) and $D_{i,t}$ its OpFin intensity. A **parallel PIX-exposure** is built
   identically to net PIX out.
 - **Modality exposure** $E_k$: data-sharing relevance of credit modality $k$ — **high** for
   screening-sensitive, fintech-contested products (cartão, crédito pessoal não-consignado,
@@ -99,14 +99,14 @@ forwarding); **Fase 4** 2021-12-15 (investments/insurance — peripheral).
 | 2020-04-09 | **Auxílio Emergencial** (R$600; 2021 rounds R$150–375) | Raises income → lowers comprometimento denominator, cuts credit demand. |
 | 2020-05/06 | **Pronampe / PEAC-FGI** | Subsidized/guaranteed SME credit — PJ-side (watch mixed PF/PJ outcomes). |
 | 2020-08-05 | **Selic → 2.00%** (historic low) | Cheap credit → more borrowing, cheaper service; dominant early confounder. |
-| **2020-11-16** | **PIX** full launch | Same regulator/timing/cohort as OF; itself expands credit access — **the key simultaneity threat**. |
+| **2020-11-16** | **PIX** full launch | Same regulator/timing/cohort as OpFin; itself expands credit access — **the key simultaneity threat**. |
 | 2021-03-17 | Selic **hiking cycle** begins | Reverses the rate confounder mid-treatment; service starts rising. |
 | 2021-04 / 2022-03 | **Consignado margin** 35→40%→45% | Raises household debt *capacity* → upward pressure. |
 | 2022-08 | **Selic 13.75%** (held to Aug-2023) | Peak debt-service; comprometimento numerator elevated 2022–23. |
 | 2023-07-17 | **Desenrola Brasil** | Mechanically cuts negativados/delinquency; restructures 2023–24 debt stock. |
 
-**PIX is the one confounder that co-moves with the same banks as OF** → a time dummy is not
-enough; we need a **parallel PIX-exposure** built like the OF Bartik and included as a control.
+**PIX is the one confounder that co-moves with the same banks as OpFin** → a time dummy is not
+enough; we need a **parallel PIX-exposure** built like the OpFin Bartik and included as a control.
 
 ---
 
@@ -144,7 +144,7 @@ placebo/permutation inference; `synthdid` (Arkhangelsky et al.).
 **P1a. Institution-level continuous/staggered-dose DiD (primary).** Unit $i\times$ quarter
 (IF.Data):
 $$y_{i,t} = \alpha_i + \lambda_t + \sum_{h\ne -1}\beta_h\big(D_{i}\cdot\mathbf{1}[t=e_i+h]\big) + \theta' Z_{i,t} + \varepsilon_{i,t},$$
-$e_i$ = institution onboarding quarter, $D_i$ = OF intensity or mandatory flag $M_i$,
+$e_i$ = institution onboarding quarter, $D_i$ = OpFin intensity or mandatory flag $M_i$,
 $Z$ = size/segment. Estimators: Callaway–Sant'Anna & Sun–Abraham (staggered event study),
 Callaway–Goodman-Bacon–Sant'Anna & de Chaisemartin–D'Haultfœuille (continuous dose),
 pre-trend sensitivity (Rambachan–Roth relative magnitudes), Goodman-Bacon decomposition to diagnose
@@ -155,7 +155,7 @@ $$y_{m,t} = \alpha_m + \lambda_t + \sum_{h\ne-1}\beta_h\big(\mathrm{Exposure}_{m
 outcome = ESTBAN municipal bank-credit growth, or aggregated to UF vs `constructed_debt_burden_uf`.
 Identification = **pre-period share exogeneity** (Goldsmith-Pinkham-Sorkin-Swift) or many quasi-
 random shocks (Borusyak-Hull-Jaravel). Time FE absorb national Selic; the **PIX-exposure** term
-separates OF from PIX. Rotemberg-weight diagnostics report which pre-2021 bank shares drive the estimate.
+separates OpFin from PIX. Rotemberg-weight diagnostics report which pre-2021 bank shares drive the estimate.
 
 **P1c. Regulatory RDD / mandatory-vs-voluntary (robustness only).** Fuzzy RDD around the S2/S3
 *porte* = 1%-of-GDP cutoff reconstructed from IF.Data size fields; McCrary density test; donut.
@@ -167,10 +167,10 @@ Reported as supporting, not primary, because support at the cutoff is thin and p
 
 - **Pre-trends / anticipation:** event-study leads must be flat; use Sun–Abraham (naïve TWFE leads
   are contaminated by heterogeneity — apparent "acceleration" can be an artifact).
-- **Placebo cutoffs:** assign a fake OF date in 2019/2020; estimate should be null.
-- **Placebo outcomes:** OF-insensitive modalities (habitacional, consignado) and **PJ credit**
-  (if the OF story is household-consumption) should show no effect.
-- **Conditioning robustness:** the OF estimate must **survive adding Selic + PIX-exposure**; report
+- **Placebo cutoffs:** assign a fake OpFin date in 2019/2020; estimate should be null.
+- **Placebo outcomes:** OpFin-insensitive modalities (habitacional, consignado) and **PJ credit**
+  (if the OpFin story is household-consumption) should show no effect.
+- **Conditioning robustness:** the OpFin estimate must **survive adding Selic + PIX-exposure**; report
   the coefficient path as controls are added. *A result that vanishes under PIX-exposure is itself
   the finding.*
 - **Desenrola** enters as a discrete 2023 break in delinquency outcomes.
@@ -196,7 +196,7 @@ access steady state — it does **not** raise the growth rate permanently. Hence
   adjustment — consistent with our observed **falling transmitter-HHI**.
 - **Monetary offset** (Selic hike; IMF 2025): rising rates flatten debt-*service* growth even as the
   debt-*stock* plateaus — so `comprometimento` and `endividamento` can diverge in the tail.
-- **Extensive vs intensive margin** (He–Huang–Zhou 2023; Babina et al. 2024; Nam 2022): OF expands
+- **Extensive vs intensive margin** (He–Huang–Zhou 2023; Babina et al. 2024; Nam 2022): OpFin expands
   **who borrows** (extensive; PEIC % of families) more than **how much each borrows** (intensive; BCB
   ratios). A bounded margin ⇒ a plateau. *Testable:* the PEIC extensive-margin jump should lead/exceed
   the BCB intensive-margin move, and be largest for low-income/constrained brackets (Kaplan–Violante).
@@ -265,8 +265,8 @@ New scripts under `Code/Open_Finance_Debt/` (following the `scrape_`/`panel_` id
 | `scrape_17_confounders.py` | `confounders_panel.csv` | PIX adoption (BCB), Auxílio disbursement, program dummies (Desenrola, consignado-margin, forbearance). |
 | `scrape_18_ifdata_legacy_credit.py` | `institution_credit_panel.csv` | Parses the **legacy IF.Data** endpoint (`relatorios2000a2024`) for pre-2025 per-institution quarterly PF carteira by modality (the current API only serves it from 2025). |
 | `panel_7_estban_muni.py` | `estban_muni_panel.csv` | ESTBAN institution × município credit, monthly 2013→. |
-| `panel_8_of_participation.py` | `of_participation_institution.csv` | OF data-sharing intensity + onboarding + S1/S2 flag + **CNPJ crosswalk** (`of_products_index` ↔ `competition_org_shares` ↔ IF.Data). |
-| `panel_9_exposure_bartik.py` | `of_exposure_muni.csv` | Municipal/UF OF-exposure + parallel PIX-exposure from ESTBAN pre-2021 shares × intensity. |
+| `panel_8_of_participation.py` | `of_participation_institution.csv` | OpFin data-sharing intensity + onboarding + S1/S2 flag + **CNPJ crosswalk** (`of_products_index` ↔ `competition_org_shares` ↔ IF.Data). |
+| `panel_9_exposure_bartik.py` | `of_exposure_muni.csv` | Municipal/UF OpFin-exposure + parallel PIX-exposure from ESTBAN pre-2021 shares × intensity. |
 | `panel_10_endividamento_muni.py` | `endividamento_muni_panel.csv` | Municipal debt-to-income (ESTBAN ex-rural credit ÷ RAIS wage bill); the honest fine-geo burden ratio. |
 | `analysis_1_rdit.py` … `analysis_11_comprometimento_state.py` | figures + §12 blocks | One script per design/check (P0a–P1c, plus falsification, refinements, power, mechanism, comprometimento); each auto-writes into §12. |
 
@@ -298,7 +298,7 @@ endpoint, not the current API. ESTBAN/PIX panels (7/9) are plain process-and-joi
 - **Data assembly:** IF.Data national PF carteira reconciles with SCR/SGS aggregates (within a few %);
   the CNPJ crosswalk covers the 58 `of_products_index` institutions and the top-~20 `competition_org_shares`
   orgs; ESTBAN município credit sums to the national total.
-- **Design validity:** flat pre-trends & null placebo cutoffs/outcomes; OF estimate survives Selic +
+- **Design validity:** flat pre-trends & null placebo cutoffs/outcomes; OpFin estimate survives Selic +
   PIX-exposure; pre-trend sensitivity bounds reported. Null-after-PIX results are reported as such.
 - **Narrative:** the acceleration (event-study level break) and plateau (dose-response flattening +
   PEIC extensive-margin saturation) are shown consistent with the diffusion / Selic-offset frame — or
@@ -314,25 +314,34 @@ comprometimento decomposition) are **built and run** — see **§12 Results** (a
 
 ## 12. Results — the identification battery (run 2026-07)
 
-All designs were estimated on the assembled panels (`scrape_17`, `scrape_18` full 2014Q4–2024Q4,
-`panel_7..10`) with Python (`statsmodels`, `linearmodels`). **The per-design blocks below are
+Estimated on the assembled panels with Python (`statsmodels`). **The per-design blocks below are
 auto-generated**: each `analysis_*` script writes its own results here via
-`utils/report_section.update_section` (re-run a script to refresh its block); event-study figures
-(`.png`) are in `Drafts/Open_Finance_Debt/analysis/`.
+`utils/report_section.update_section` (re-run a script to refresh its block); figures (`.png`) are in
+`Drafts/Open_Finance_Debt/analysis/`.
+
+This report keeps the designs that either identify off **time** (the RDiT) or build an explicit
+**counterfactual** (the synthetic control), plus a properly-constructed **OpFin-exposure**
+event-study and the descriptive mechanism. The plain cross-sectional DiDs that lacked a clean control
+group — the cross-modality DiD, the institution-level DiD, the municipal shift-share, and the
+institution-usage DiD, together with their shared robustness/placebo/power scripts — have been
+**commented out** (their scripts remain; re-running `analysis_{2,3,4,5,7,8,9,12}.py` restores each
+block at the results slot). See the note below for what their control groups were and why they were cut.
 
 | Design | Raw signal | After proper checks | Verdict |
 |---|---|---|---|
-| **P0a** National RDiT | comprometimento **+3.7 p.p.**, endividamento **+6.1 p.p.** at cutoff | comprometimento → **+0.2 (p=0.83)** w/ Selic/IPCA/desemp.; endividamento → +1.1 (p=0.10) | **Break = Selic cycle**, not OF; placebos clean |
-| **P0b** Cross-modality DiD | high-exposure carteira **+16%** vs rigid controls | **p=0.19** (5 modalities); no delinquency effect | Not robust; confounded by rate sensitivity |
-| **P1a** Institution DiD | OF participants **+20%** PF credit (p=0.014) | event-study **leads rise** (mean lead −0.15 → lag −0.03) | **Selection**, not causal; parallel trends fails |
-| **P1b** Municipal shift-share | OF exposure **−3.4%/SD** (p=0.002), net of PIX | **downward pre-trend** (mean lead +0.023) | Parallel trends violated; not credibly causal |
+| **P0a** National RDiT (time) | comprometimento **+3.7 p.p.**, endividamento **+6.1 p.p.** at cutoff | comprometimento → **+0.2 (p=0.83)** w/ Selic/IPCA/desemp.; endividamento → +1.1 (p=0.10) | **Break = Selic cycle**, not OpFin; placebos clean |
+| **P0c** Synthetic DiD across UFs | high-OpFin-exposure UFs vs synthetic control from low-exposure donors | τ ≈ **−0.6 p.p.** (within ~2 SE of 0) | No upward divergence — consistent null |
+| **P0d** UF/MCA exposure event-study | debt / credit ~ OpFin-exposure × post (bank presence × usage) | UF debt **β +0.2–0.5/SD, p>0.17**; non-flat leads; MCA credit ≈0 | No robust effect; pre-existing trend; ESTBAN excludes neobanks (64% of usage) |
+| *mechanism* | extensive vs intensive margin, brackets, competition | descriptive (not identification) | context for the plateau story |
+
+*The cross-sectional DiDs that were removed had these **control groups**: cross-modality DiD — treated = cartão + crédito pessoal não-consignado + veículos, control = habitacional + consignado ("rigid" modalities, which differ in Selic-sensitivity, not just OpFin); institution DiD — treated = mandatory S1/S2 institutions, control = S3–S5 institutions above a size floor (leads rose ⇒ selection); municipal shift-share — continuous exposure with low-exposure municipalities as the implicit comparison (downward pre-trend); institution-usage DiD — continuous receiver-usage with low/zero-usage institutions, measured only 2023→ (post-treatment). Each lacked a credibly exogenous, parallel-trending control, which is why they are cut here in favour of the time-based RDiT and the counterfactual-building synthetic control.*
 
 *Per-design results below are **auto-generated** — each `analysis_*` script writes its own block into this document via `utils/report_section.update_section`. Re-run a script to refresh its block; do not hand-edit between the `AUTO` markers.*
 
 <!-- AUTO:a01_rdit -->
 #### P0a — National RDiT (interrupted time series)
 
-Cutoff = **2021-08-01** (Fase 2, data sharing). τ = level break; HAC(8) SE. Window ±4y. *A break that shrinks toward 0 as Selic/PIX enter is not identified as OF.*
+Cutoff = **2021-08-01** (Fase 2, data sharing). τ = level break; HAC(8) SE. Window ±4y. *A break that shrinks toward 0 as Selic/PIX enter is not identified as OpFin.*
 
 
 ## Comprometimento (serviço)
@@ -360,83 +369,11 @@ Cutoff = **2021-08-01** (Fase 2, data sharing). τ = level break; HAC(8) SE. Win
 *Figure.* Dots = monthly national debt ratios (blue = pre-cutoff, orange = post); solid lines = the local-linear fit each side with a 95% CI band; the dashed vertical line is the 2021-08 data-sharing cutoff and the black segment is the fitted discontinuity τ. **This is the raw break only** — as the table above shows, it collapses to ≈0 for comprometimento (+3.7→+0.2 p.p., p=0.83) and shrinks for endividamento once Selic/IPCA/unemployment enter, and the placebo cutoffs are null. So the jump you see is the Selic V-shape and the pandemic/PIX window, **not an identified Open Finance effect** — which is exactly why the cross-sectional designs (P0b–P1c) are needed.
 
 ![](analysis/a1_rdit.png)
+
+*Figure — the break collapses under controls.* Each panel plots the RDiT level break **τ (±95% CI)** as controls are added: raw ITS → + macro (Selic/IPCA/unemployment) → + PIX adoption. For comprometimento the break falls from **+3.7 p.p. to ≈0** (indistinguishable from zero once the Selic cycle enters); for endividamento it shrinks sharply. A genuine Open Finance effect would be roughly stable across specs — this collapse toward the zero line is the signature of confounding (the 2021 break was the macro cycle, not OpFin).
+
+![](analysis/a1_rdit_coefpath.png)
 <!-- /AUTO:a01_rdit -->
-
-<!-- AUTO:a02_modality -->
-#### P0b — Cross-modality DiD
-
-Cutoff **2021-08-01** (Fase 2). High-exposure = ['PF - Cartão de crédito', 'PF - Empréstimo sem consignação em folha', 'PF - Veículos']; control = ['PF - Empréstimo com consignação em folha', 'PF - Habitacional'].
-
-**Caveat:** high-exposure modalities are also the most Selic-sensitive — β conflates OF exposure with rate sensitivity. Suggestive, not identified.
-
-- **log(carteira ativa)** — DiD (high×post): β = +0.156 (SE 0.118, p 0.186, n 420, 5 modalities clustered)
-- **inadimplência (%)** — DiD (high×post): β = +0.615 (SE 0.882, p 0.486, n 420, 5 modalities clustered)
-
-Event-study figure (flat pre-trend = parallel trends hold; post-cutoff divergence = differential response):
-
-![](analysis/a2_modality_did.png)
-<!-- /AUTO:a02_modality -->
-
-<!-- AUTO:a03_institution -->
-#### P1a — Institution-level DiD
-
-Treatment = mandatory OF (S1/S2). Universe: median PF carteira ≥ R$ 100,000,000 → 15 treated vs 338 control institutions. Inst+quarter FE, SE clustered by inst.
-
-**Caveats:** few, large treated units (parallel trends is the assumption to check in leads); PIX-mandatory overlaps; outcome = credit supply.
-
-## Static DiD (treatment × post)
-
-| Outcome | Treatment | β | SE | p | n |
-|---|---|---|---|---|---|
-| log(carteira) | mandatory | -0.073 | 0.339 | 0.830 | 12477 |
-| log(carteira) | of_participant | +0.204 | 0.083 | 0.014 | 12477 |
-| inadimplência % | mandatory | -0.327 | 0.317 | 0.302 | 12477 |
-| inadimplência % | of_participant | -0.348 | 0.411 | 0.397 | 12477 |
-
-**Pre-trend diagnostic (of_participant):** mean lead (h<0) coef = -0.152, mean lag (h≥0) = -0.035. A rising pre-trend (negative leads → 0) means the significant static β is driven by pre-existing catch-up growth (SELECTION), not a post-cutoff OF effect — parallel trends fails, so the +0.20 static estimate is NOT credible as causal.
-
-*Figure.* Event-study coefficients (differential log PF carteira, treated − control) by quarter relative to Fase 2, normalized to h=−1; whiskers = 95% CI clustered by institution; blue = OF-participant treatment, orange = mandatory S1/S2. **The leads are the test:** flat pre-cutoff coefficients would support parallel trends. Instead the OF-participant leads **rise toward the cutoff** (pre-existing catch-up growth), so the significant static +0.20 is selection, not a post-cutoff OF effect — why this design is not credibly causal.
-
-![](analysis/a3_institution_did.png)
-<!-- /AUTO:a03_institution -->
-
-<!-- AUTO:a04_shiftshare -->
-#### P1b — Municipal shift-share
-
-3380 municípios, quarterly. Treatment = OF exposure (pre-2021 bank-credit-share-weighted OF intensity), standardized. PIX-exposure×post controlled. Município+quarter FE, SE clustered by município.
-
-**Caveat:** ESTBAN credit is total (PF+PJ), a supply outcome.
-
-**OF vs PIX exposure:** corr(OF-mandatory, PIX-mandatory) = 0.10 — separable, so PIX-exposure×post is included as a control and the OF term is net of PIX.
-
-## Static DiD (OF exposure × post, per SD)
-
-| OF exposure measure | β (per SD) | SE | p | n |
-|---|---|---|---|---|
-| of_exposure_mandatory | -0.0335 | 0.0109 | 0.002 | 130825 |
-| of_exposure_intensity | -0.0302 | 0.0105 | 0.004 | 130825 |
-
-**Pre-trend diagnostic:** mean lead = +0.0227, mean lag = +0.0109. Flat leads ⇒ parallel trends OK; then lags ≠ 0 ⇒ OF-exposure effect.
-
-*Figure.* Event-study coefficients — municipal Δlog bank credit per SD of OF exposure, by quarter relative to Fase 2 (normalized to h=−1; 95% CI clustered by município), net of the PIX-exposure control. Flat, near-zero pre-cutoff leads would support the parallel-trends identifying assumption; a post-cutoff step would be the OF-exposure effect. Read together with the pre-trend diagnostic above — the estimate does not survive the sensitivity checks (§ robustness), so it is reported as suggestive, not identified.
-
-![](analysis/a4_shiftshare.png)
-<!-- /AUTO:a04_shiftshare -->
-
-<!-- AUTO:a05_pretrend -->
-#### Robustness — pre-trend sensitivity
-
-θ̂ = average post-period event-study coefficient; SE from clustered coefficient covariance. Δpre = max |lead coefficient|. **Breakdown M̄\*** = the relative-magnitude bound at which the robust 95% CI first includes 0; M̄\* < 1 means a post-period trend *smaller* than the observed pre-trend already nullifies the effect (fragile). *Linear extrapolation* nets out a pre-trend that simply continues. (Relative-magnitude idea after Rambachan & Roth 2023; Python re-implementation, not their `HonestDiD` package.)
-
-| Design | θ̂ (avg post) | SE | Δpre | breakdown M̄\* | pre-trend slope | θ̂ net of linear pre-trend |
-|---|---|---|---|---|---|---|
-| P1a — institution DiD (OF participant) | -0.035 | 0.093 | 0.278 | 0.00 | +0.0231 | -0.184 |
-| P1b — shift-share (OF exposure/SD) | +0.011 | 0.005 | 0.038 | 0.02 | -0.0019 | +0.013 |
-
-**Reading:** in both designs the average *post-period* event-study effect is already near zero (the significant static estimates were pre-trend/level artifacts), so the breakdown M̄\* is small — the estimates do not survive even modest departures from parallel trends. Netting out a linearly-continuing pre-trend does not rescue a positive OF effect.
-
-![](analysis/a5_pretrend_sensitivity.png)
-<!-- /AUTO:a05_pretrend -->
 
 <!-- AUTO:a06_synthdid -->
 #### P0c — Synthetic DiD across states
@@ -450,97 +387,10 @@ Outcome = constructed UF debt burden (SCR/IBGE), 2013–2024, treatment 2021. HI
 | Endividamento (estoque) | -0.60 | 0.51 | -1.18 | -0.45 |
 | Comprometimento (total) | -0.45 | 0.37 | -1.22 | -0.57 |
 
-**Reading:** if OF raised household debt, high-exposure states should diverge UPWARD post-2021 vs the synthetic control. A τ within ~2 SE of 0 ⇒ no divergence — consistent with the null from the other designs.
+**Reading:** if OpFin raised household debt, high-exposure states should diverge UPWARD post-2021 vs the synthetic control. A τ within ~2 SE of 0 ⇒ no divergence — consistent with the null from the other designs.
 
 ![](analysis/a6_synthdid.png)
 <!-- /AUTO:a06_synthdid -->
-
-<!-- AUTO:a07_falsification -->
-#### Falsification / placebo battery
-
-Outcome = credit stock (log carteira/credit) = endividamento side. Two-way FE DiD, clustered by entity. **Placebos and donut should be ≈0; a real OF effect should appear in the SENSITIVE modality and in PF (not PJ).**
-
-
-## In-time placebo & donut — institution (P1a)
-
-| Spec | β | SE | p | n |
-|---|---|---|---|---|
-| P1a baseline (real 2021Q3) | +0.204 | 0.083 | 0.014 | 12477 |
-| P1a placebo cutoff 2018Q3 (pre-only) | +0.119 | 0.065 | 0.069 | 8099 |
-| P1a donut (drop +/-1q) | +0.217 | 0.089 | 0.014 | 11547 |
-
-## In-time placebo & donut — shift-share (P1b)
-
-| Spec | β | SE | p | n |
-|---|---|---|---|---|
-| P1b baseline (real 2021Q3) | -0.033 | 0.011 | 0.003 | 130825 |
-| P1b placebo cutoff 2018Q3 (pre-only) | -0.056 | 0.011 | 0.000 | 72799 |
-| P1b donut (drop +/-1q) | -0.034 | 0.012 | 0.003 | 121406 |
-
-## OF-insensitive-modality placebo (P1a)
-
-| Spec | β | SE | p | n |
-|---|---|---|---|---|
-| P1a modality=sensitive | +0.043 | 0.073 | 0.556 | 39580 |
-| P1a modality=rigid | +0.907 | 0.100 | 0.000 | 31192 |
-
-## PJ-credit placebo (UF level)
-
-| Spec | β | SE | p | n |
-|---|---|---|---|---|
-| UF exposure DiD, cliente=PF | +0.058 | 0.022 | 0.007 | 1566 |
-| UF exposure DiD, cliente=PJ | +0.046 | 0.032 | 0.150 | 1566 |
-
-**Reading:** placebo-cutoff and donut estimates near 0 ⇒ the design is not manufacturing effects; if the (already near-zero) baseline is matched by an equal PJ 'effect' or shows up in the rigid book, any apparent signal is a generic credit shock, not OF-specific.
-<!-- /AUTO:a07_falsification -->
-
-<!-- AUTO:a08_refinements -->
-#### Institution-DiD refinements
-
-Outcome = log(PF carteira). Two-way FE, clustered by institution. See header for the refinements that do NOT apply to this data (staggered/Goodman-Bacon; CNPJ match).
-
-## (a) Continuous OF-intensity dose-response
-
-| Treatment | β (per SD intensity) | SE | p | n |
-|---|---|---|---|---|
-| of_intensity_z × post | +0.088 | 0.068 | 0.198 | 12477 |
-
-## (b) Size-floor sensitivity (of_participant × post)
-
-| Floor (median PF carteira ≥) | β | SE | p | n inst |
-|---|---|---|---|---|
-| R$ 10,000,000 | +0.110 | 0.054 | 0.040 | 887 |
-| R$ 100,000,000 | +0.204 | 0.083 | 0.014 | 339 |
-| R$ 1,000,000,000 | +0.350 | 0.209 | 0.095 | 82 |
-| R$ 10,000,000,000 | -0.580 | 0.721 | 0.421 | 17 |
-
-**Reading:** given the falsification failures (analysis_7), these refinements are confirmatory — a dose-response or floor-robust estimate is still the same confounded cross-sectional variation, now shown (analysis_7) to fire at placebo dates and in the OF-irrelevant credit book.
-<!-- /AUTO:a08_refinements -->
-
-<!-- AUTO:a09_power -->
-#### Statistical power — MDE + injection recovery
-Minimum detectable effect (MDE = 2.80·SE, 80% power, 5%) and an injection-recovery positive control (inject a known τ/SD into the shift-share, re-estimate).
-
-| Design | est. | SE | MDE | unit |
-|---|---|---|---|---|
-| P0a RDiT — Comprometimento (serviço) | +0.211 | 0.967 | 2.707 | p.p. |
-| P0a RDiT — Endividamento (estoque) | +1.114 | 0.670 | 1.875 | p.p. |
-| P1a institution (of_participant) | +0.204 | 0.083 | 0.232 | log pts |
-| P1b shift-share (per SD exposure) | -0.033 | 0.011 | 0.030 | log pts/SD |
-| P0c SDID — endividamento (UF) | -0.604 | 0.512 | 1.432 | p.p. |
-
-**Injection recovery — shift-share** (recovered β ≈ baseline + τ):
-
-| injected τ/SD | recovered β | SE | p |
-|---|---|---|---|
-| +0.00 | -0.0326 | 0.0109 | 0.003 |
-| +0.02 | -0.0126 | 0.0109 | 0.247 |
-| +0.05 | +0.0174 | 0.0109 | 0.109 |
-| +0.10 | +0.0674 | 0.0109 | 0.000 |
-| +0.20 | +0.1674 | 0.0109 | 0.000 |
-
-**Reading:** the shift-share recovers injected effects of ~0.10/SD (p<0.001), so its null is a genuine absence, not low power; the RDiT/institution/SDID designs are looser (could miss effects below their MDE).
-<!-- /AUTO:a09_power -->
 
 <!-- AUTO:a10_mechanism -->
 #### Mechanism — extensive/intensive, brackets, competition
@@ -569,7 +419,7 @@ Descriptive context (not identification). **(a) Extensive vs intensive margin** 
 | Transmitter HHI (transactional) | 1472.9 | 1181.2 | 2023-01-06→2026-05-29 |
 | Credit spread (SGS 20783, p.p.) | 17.4 | 19.5 | 2019-20 → 2023-24 |
 
-**Reading:** the extensive margin (who borrows) rose more than the intensive (debt service); OF raised competition (HHI fell) but spreads did not compress (Selic dominated).
+**Reading:** the extensive margin (who borrows) rose more than the intensive (debt service); OpFin raised competition (HHI fell) but spreads did not compress (Selic dominated).
 
 ![](analysis/a10_mechanism.png)
 <!-- /AUTO:a10_mechanism -->
@@ -584,7 +434,9 @@ Descriptive context (not identification). **(a) Extensive vs intensive margin** 
 | juros | +1.23 | 0.001 | +0.08 | 0.784 |
 | amortizacao | +2.45 | 0.000 | +0.13 | 0.849 |
 
-**Part B — State (UF) comprometimento**, SDID (high vs low OF exposure):
+![](analysis/a11_decomp.png)
+
+**Part B — State (UF) comprometimento**, SDID (high vs low OpFin exposure):
 
 | Component | SDID τ (p.p.) | SE | t |
 |---|---|---|---|
@@ -600,85 +452,63 @@ continuous UF exposure×post DiD (per SD):
 |   · amortização (principal) | +0.085 | 0.248 | 0.733 | 324 |
 |   · juros (rate×stock) | +0.036 | 0.145 | 0.805 | 324 |
 
-**Reading:** the national comprometimento break vanishes under macro controls in *both* the juros (Selic) and the real amortização legs; state comprometimento shows no OF-exposure effect in any component. A municipal comprometimento is not constructible (ESTBAN has no amortization flow); the fine-geo alternative is `panel_10`'s municipal endividamento-to-income.
+**Reading:** the national comprometimento break vanishes under macro controls in *both* the juros (Selic) and the real amortização legs; state comprometimento shows no OpFin-exposure effect in any component. A municipal comprometimento is not constructible (ESTBAN has no amortization flow); the fine-geo alternative is `panel_10`'s municipal endividamento-to-income.
 <!-- /AUTO:a11_comprometimento -->
 
-<!-- AUTO:a12_usage -->
-#### Institution-level OF *usage* (pooled + B/D split)
-Refined consent-gated **receiver-side** usage (panel_11), mapped to 30 credit-panel institutions (19 distinct conglomerates); B/D from the Deposit-Competition panel (B=71, D=227, unmatched=1224). Two outcomes; inst+quarter FE; **SEs clustered at the conglomerate (CNPJ root) level** — several `codinst` share one CNPJ and one usage value. **Caveat:** usage is 2023→ (post-treatment) — a dose-response, not 2021 identification.
+<!-- AUTO:a13_exposure -->
+#### P0d — UF/MCA OpFin-exposure event study & DiD
+Treatment = **OpFin exposure** (panel_13): each region's pre-2021 (2018–20) ESTBAN bank-credit-share-weighted OpFin intensity — `usage` (panel_11 receiver-usage share) and `mandatory` (share of credit at S1/S2 banks). UF + year FE, cluster by UF; PIX-exposure controlled. Ref year 2020, treatment 2021. Window 2014–2024.
 
-**Outcome: log PF carteira (credit growth)** — β in log pts per SD of usage.
+**Caveat:** ESTBAN is branch-based, so branchless neobanks — **64% of OpFin receiver-usage** (Nubank, Mercado Pago) — carry ~0 weight and neobank-heavy regions are understated; the usage-exposure is compressed while the mandatory-exposure (0.52–1.00) carries the cross-UF variation. This is still a continuous-exposure DiD with low-exposure regions as the implicit comparison — *not a clean control* (the RDiT and synthetic control remain the backbone).
 
-| Spec | β (usage_z × post) | SE | p | n |
+
+**Static DiD — UF household debt (exposure × post, per SD):**
+
+| Outcome | Treatment | β/SD | SE | p | n |
+|---|---|---|---|---|---|
+| Endividamento (estoque) | OpFin usage-exposure | +0.484 | 0.374 | 0.195 | 297 |
+| Endividamento (estoque) | OpFin mandatory-exposure | +0.234 | 0.531 | 0.660 | 297 |
+| Comprometimento (total) | OpFin usage-exposure | +0.426 | 0.311 | 0.171 | 297 |
+| Comprometimento (total) | OpFin mandatory-exposure | +0.181 | 0.444 | 0.684 | 297 |
+
+**Static DiD — MCA bank credit (log, exposure × post, per SD):**
+
+| Treatment | β/SD | SE | p | n |
 |---|---|---|---|---|
-| pooled, cutoff 2021Q3 | +0.630 | 0.328 | 0.055 | 46179 |
-| pooled, cutoff 2023Q1 | +0.485 | 0.218 | 0.026 | 46179 |
-| _placebo cutoff 2018Q3 (pre-only)_ | -0.072 | 0.046 | 0.114 | 31439 |
+| OpFin usage-exposure | -0.021 | 0.051 | 0.684 | 4106 |
+| OpFin mandatory-exposure | -0.092 | 0.057 | 0.108 | 4106 |
 
-_B/D heterogeneity (cutoff 2021Q3):_
+**Pre-trend diagnostic (endividamento, mandatory-exposure):** mean lead = -0.401, mean lag = -0.167 p.p./SD. Non-flat leads ⇒ the association is pre-existing, not a 2021 OpFin effect.
 
-| Term | β | SE | p |
-|---|---|---|---|
-| usage_z×post (B baseline) | +0.611 | 0.708 | 0.388 |
-| + usage_z×post×D (extra for digital) | +0.020 | 0.789 | 0.979 |
+**Reading:** measuring exposure by *bank presence × OpFin usage* (not debt burden), higher-exposure UFs show no robust differential rise in household debt around 2021 once PIX-exposure and FE are included; the MCA credit response is likewise weak. With 64% of OpFin usage (the neobanks) unplaceable in ESTBAN, this exposure is a lower bound and the null should be read alongside that limitation.
 
-**Outcome: inadimplência (default rate)** — β in p.p. per SD of usage.
+![](analysis/a13_exposure_rank.png)
 
-| Spec | β (usage_z × post) | SE | p | n |
-|---|---|---|---|---|
-| pooled, cutoff 2021Q3 | +0.975 | 1.415 | 0.491 | 46179 |
-| pooled, cutoff 2023Q1 | +0.400 | 0.540 | 0.460 | 46179 |
-| _placebo cutoff 2018Q3 (pre-only)_ | -0.219 | 0.279 | 0.433 | 31439 |
-
-_B/D heterogeneity (cutoff 2021Q3):_
-
-| Term | β | SE | p |
-|---|---|---|---|
-| usage_z×post (B baseline) | +3.576 | 2.624 | 0.173 |
-| + usage_z×post×D (extra for digital) | -2.759 | 2.965 | 0.352 |
-
-**Within-2023 time-varying** (contemporaneous usage_{i,t} on 2023-24 credit):
-
-- log PF carteira (credit growth): β = +0.258 log pts (SE 0.315, p 0.415, n 142).
-- inadimplência (default rate): β = -3.674 p.p. (SE 2.678, p 0.173, n 142).
-
-**Delinquency-depth decomposition** — β (p.p. per SD usage), p in ( ):
-
-| Delay tier | pooled 2021Q3 | pooled 2023Q1 | placebo 2018Q3 | within-2023 |
-|---|---|---|---|---|
-| PF arrears >15d (table 62) | +0.975 (0.49) | +0.400 (0.46) | -0.219 (0.43) | -3.674 (0.17) |
-| tail E–H ≈90+ days (total credit) | +0.836 (0.14) | +0.315 (0.37) | -0.532 (0.47) | -4.837 (0.16) |
-| deep H ≈>180 days (total credit) | +0.541 (0.11) | +0.808 (0.11) | -0.178 (0.72) | -3.787 (0.20) |
-
-**Reading:** heavier real OF users show faster PF-credit growth post-cutoff (clean 2018 placebo), with no significant B-vs-D difference; loan performance — PF arrears (>15d) and the risk-rating deep-arrears tail (E–H ≈ 90+ days, H ≈ >180 days, total credit) — tests whether the extra credit deteriorated. All subject to the post-2023 measurement caveat, and the delay-depth tiers are a **risk-rating proxy on total (not PF) credit** — the finest arrears split IF.Data exposes.
-
-![](analysis/a12_usage_validation.png)
-
-![](analysis/a12_usage_bd.png)
-
-![](analysis/a12_delay_depth.png)
-<!-- /AUTO:a12_usage -->
+![](analysis/a13_exposure_eventstudy.png)
+<!-- /AUTO:a13_exposure -->
 
 <!-- AUTO-RESULTS-SLOT -->
 
 ### 12.12 Overall verdict — the full battery
 
-Across a national interrupted-time-series, a cross-modality DiD, an institution-level dose-response, and a
-municipal shift-share — each with pre-trend and confounder checks — **no clean, credibly identified causal
-effect of Open Finance data sharing on household debt/credit survives.** The 2021 acceleration is dominated
-by the **Selic V and the pandemic/PIX confounders**, and every cross-sectional association that looked
-promising is driven by **pre-existing trends (selection)** or **confounding**. The **falsification battery**
-is decisive: the cross-sectional designs fire at *placebo cutoffs*, land in the *OF-irrelevant* credit book
-(rigid, not screening-sensitive), and move *business* credit as much as household credit. The **pre-trend
-sensitivity** shows the estimates would not survive even minimal parallel-trends violations; the **power**
-check (injection recovery) confirms the shift-share *could* have detected a ~5–10%/SD effect and didn't;
-and an **independent state-level synthetic DiD** on a *different* outcome reproduces the null — as does the
-**state comprometimento** analysis in every component (juros and amortização). Two honest limitations bound
-the reach of even these nulls: the institution/shift-share **outcomes are credit *supply*** (a step from
-household comprometimento), and the OF-participant treatment is **name-matched** (fuzzy). The result is
-consistent with the plateau theory (§7): a one-time frictions cut whose effect is small relative to the
-macro cycle and empirically hard to separate from PIX. *A finding that vanishes under proper checks is
-itself the finding.*
+Across the designs that either identify off **time** or build an explicit **counterfactual** — the
+national RDiT, an **OpFin-exposure event-study** (regions ranked by *bank presence × OpFin usage*, not
+by debt burden), an independent **state-level synthetic DiD**, and the **comprometimento decomposition**
+— **no clean, credibly identified causal effect of Open Finance data sharing on household debt/credit
+survives.** The **RDiT** break collapses toward 0 as the Selic/IPCA/unemployment and PIX controls enter
+(comprometimento +3.7 → +0.2 p.p.; see the coefficient-path figure), and the placebo cutoffs are null —
+the 2021 acceleration is the **Selic V and the pandemic/PIX window**, not OpFin. The **exposure
+event-study** finds no robust differential rise in higher-OpFin-exposure UFs once PIX-exposure and fixed
+effects are included, and its leads are **not flat** (a pre-existing trend, not a 2021 effect); this is
+moreover a *lower bound*, since ESTBAN is branch-based and misses the neobanks that make up **~64% of
+OpFin receiver-usage** (Nubank, Mercado Pago). The **synthetic control** shows high-exposure states do
+not diverge upward from their synthetic counterfactual (τ within ~2 SE of 0), and the **comprometimento
+decomposition** shows the national break vanishing under macro controls in *both* the juros (Selic) and
+the real amortização legs. The honest limitation that motivates cutting the plain cross-sectional DiDs
+(§12 note) is that Brazil has **no never-treated control** and no exogenous, parallel-trending exposure
+contrast — the exposure outcome is also partly credit *supply*. The result is consistent with the plateau
+theory (§7): a one-time frictions cut whose effect is small relative to the macro cycle and empirically
+hard to separate from PIX. *A finding that vanishes under proper checks is itself the finding.*
 
 ---
 
@@ -711,7 +541,7 @@ itself the finding.*
 | Fase 4 — dados ampliados | 2021-12-15 | Investments/insurance/pension/FX (peripheral to household credit). |
 
 **Credit portability via Open Finance did NOT exist in-window** — launched to the public **Feb-2026**
-(crédito pessoal first). So 2020–2023 the OF credit channel = data sharing + proposal forwarding, not
+(crédito pessoal first). So 2020–2023 the OpFin credit channel = data sharing + proposal forwarding, not
 portability. [Agência Brasil (Nov-2025)](https://agenciabrasil.ebc.com.br/economia/noticia/2025-11/banco-central-lanca-portabilidade-de-credito-no-open-finance)
 Rebranding Open Banking→Open Finance: Res. Conjunta nº 4/2022 (2022-03-24).
 
@@ -728,13 +558,13 @@ Rebranding Open Banking→Open Finance: Res. Conjunta nº 4/2022 (2022-03-24).
 | **2020-11-16** | **PIX full launch** | Same regulator/cohort; ↑credit access — key simultaneity | [BCB Pix 2023](https://www.bcb.gov.br/content/estabilidadefinanceira/pix/relatorio_de_gestao_pix/relatorio_gestao_pix_2023.pdf) |
 | 2021-03-17 | Selic hiking begins | Reverses rate confounder mid-treatment | BCB |
 | 2021-04 | Consignado margin 35→40% (Lei 14.131) | ↑debt capacity | [gov.br](https://www.gov.br/pt-br/noticias/financas-impostos-e-gestao-publica/2021/04/lei-amplia-limite-da-margem-para-contratacao-de-credito-consignado) |
-| 2021-12 | Nubank IPO; neobank scaling | ↑cards/personal loans (correlates w/ voluntary OF) | — |
+| 2021-12 | Nubank IPO; neobank scaling | ↑cards/personal loans (correlates w/ voluntary OpFin) | — |
 | 2022-03 | INSS consignável margin → 45% (Lei 14.431) | ↑debt capacity | [Câmara](https://www.camara.leg.br/noticias/741508-entra-em-vigor-lei-que-amplia-margem-do-consignado-ate-o-final-do-ano) |
 | 2022-08 | **Selic 13.75%** (to Aug-2023) | Peak debt-service | BCB |
 | 2023-07-17 | **Desenrola Brasil** | Mechanically cuts negativados/delinquency | [Agência Gov](https://agenciagov.ebc.com.br/noticias/202312/desenrola-brasil-fecha-2023-com-r-32-5-bilhoes-renegociados) |
 | 2023-08 | Selic easing begins | Debt-service falls | BCB |
 
-## B.4 Known causal studies (PIX / OF) — the gap this fills
+## B.4 Known causal studies (PIX / OpFin) — the gap this fills
 
 No well-identified published study of **Open Finance Brasil → household debt** exists (mid-2026).
 Closest analogs:

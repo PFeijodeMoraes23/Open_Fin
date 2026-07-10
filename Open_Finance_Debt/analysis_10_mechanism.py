@@ -5,12 +5,12 @@ Author: Pedro Feijo de Moraes
 Three descriptive reads that test the *mechanism* implied by the plateau theory (IDENTIFICATION.md §7),
 using data not yet used analytically. These are context, not identification.
 
-  (a) Extensive vs intensive margin — plateau theory says OF expands WHO borrows (extensive, PEIC
+  (a) Extensive vs intensive margin — plateau theory says OpFin expands WHO borrows (extensive, PEIC
       % of families) more than HOW MUCH each borrows (intensive, BCB ratios). Compare relative changes
       2019→2024 and which accelerated.
   (b) Income-bracket heterogeneity — Stiglitz–Weiss / Kaplan–Violante predict the borrowing-constrained
       low-income bracket reacts most; compare pre→post comprometimento change across REF brackets.
-  (c) Competition / spread channel — did OF do ANYTHING? Transmitter HHI (competition panel) and the
+  (c) Competition / spread channel — did OpFin do ANYTHING? Transmitter HHI (competition panel) and the
       credit spread (SGS) around/after the rollout.
 
 Logs only; curated into IDENTIFICATION.md §12. One figure (a10_mechanism.png).
@@ -125,7 +125,7 @@ def main() -> None:
     for n, a, b, note in competition_spread():
         lines.append(f"| {n} | {a:.1f} | {b:.1f} | {note} |")
     lines.append("\n**Reading:** the extensive margin (who borrows) rose more than the intensive (debt "
-                 "service); OF raised competition (HHI fell) but spreads did not compress (Selic dominated).")
+                 "service); OpFin raised competition (HHI fell) but spreads did not compress (Selic dominated).")
     lines.append("\n![](analysis/a10_mechanism.png)")
     update_section("a10_mechanism", "\n".join(lines))
     for ln in lines:

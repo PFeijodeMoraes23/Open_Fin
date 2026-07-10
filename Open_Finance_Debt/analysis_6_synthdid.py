@@ -2,12 +2,12 @@
 
 Author: Pedro Feijo de Moraes
 
-An independent geographic cross-check of the OF→household-debt question using a DIFFERENT outcome
+An independent geographic cross-check of the OpFin→household-debt question using a DIFFERENT outcome
 (the constructed UF endividamento — SCR PF credit ÷ IBGE income, not ESTBAN bank credit) and a
 DIFFERENT estimator (synthetic difference-in-differences, Arkhangelsky et al. 2021, implemented in
-Python). Since OF timing is national, treatment is defined by exposure heterogeneity: states are
-split into HIGH vs LOW OF exposure (credit-weighted share of the state's bank credit at S1/S2
-mandatory-OF banks, from panel_9); the middle tercile is dropped. SDID asks whether high-exposure
+Python). Since OpFin timing is national, treatment is defined by exposure heterogeneity: states are
+split into HIGH vs LOW OpFin exposure (credit-weighted share of the state's bank credit at S1/S2
+mandatory-OpFin banks, from panel_9); the middle tercile is dropped. SDID asks whether high-exposure
 states' household debt burden diverged from a synthetic control of low-exposure states after 2021.
 
 SDID: unit weights ω make the synthetic control's pre-period path track the treated average
@@ -46,7 +46,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 
 PROC = paths.PROCESSED
 OUT = paths.OPEN_FINANCE / "Drafts" / "Open_Finance_Debt" / "analysis"
-TREAT_YEAR = 2021          # OF phases launch across 2021
+TREAT_YEAR = 2021          # OpFin phases launch across 2021
 YEARS = list(range(2013, 2025))   # drop 2012 (SCR coverage), cap at 2024 (income coverage)
 log = logging.getLogger("synthdid")
 
@@ -137,7 +137,7 @@ def main() -> None:
         lines.append(f"| {lab} | {r['tau']:+.2f} | {r['se']:.2f} | {t:+.2f} | {r['did']:+.2f} |")
         if outcome == "endividamento_pct":
             res_end = r
-    lines.append("\n**Reading:** if OF raised household debt, high-exposure states should diverge UPWARD "
+    lines.append("\n**Reading:** if OpFin raised household debt, high-exposure states should diverge UPWARD "
                  "post-2021 vs the synthetic control. A τ within ~2 SE of 0 ⇒ no divergence — consistent with "
                  "the null from the other designs.")
 

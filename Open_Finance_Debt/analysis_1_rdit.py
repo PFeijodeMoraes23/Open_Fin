@@ -92,7 +92,7 @@ def main() -> None:
     df = load_merged()
     lines = ["#### P0a — National RDiT (interrupted time series)\n",
              f"Cutoff = **{CUTOFF.date()}** (Fase 2, data sharing). τ = level break; HAC(8) SE. "
-             "Window ±4y. *A break that shrinks toward 0 as Selic/PIX enter is not identified as OF.*\n"]
+             "Window ±4y. *A break that shrinks toward 0 as Selic/PIX enter is not identified as OpFin.*\n"]
     specs = [("(1) raw ITS", []),
              ("(2) + macro (Selic/IPCA/desemp.)", CONTROLS["macro"]),
              ("(3) + PIX adoption", CONTROLS["macro"] + CONTROLS["pix"])]
@@ -123,13 +123,22 @@ def main() -> None:
         "pandemic/PIX window, **not an identified Open Finance effect** — which is exactly why the "
         "cross-sectional designs (P0b–P1c) are needed.")
     lines.append("\n![](analysis/a1_rdit.png)")
+    lines.append(
+        "\n*Figure — the break collapses under controls.* Each panel plots the RDiT level break **τ "
+        "(±95% CI)** as controls are added: raw ITS → + macro (Selic/IPCA/unemployment) → + PIX "
+        "adoption. For comprometimento the break falls from **+3.7 p.p. to ≈0** (indistinguishable "
+        "from zero once the Selic cycle enters); for endividamento it shrinks sharply. A genuine Open "
+        "Finance effect would be roughly stable across specs — this collapse toward the zero line is "
+        "the signature of confounding (the 2021 break was the macro cycle, not OpFin).")
+    lines.append("\n![](analysis/a1_rdit_coefpath.png)")
     update_section("a01_rdit", "\n".join(lines))
-    log.info("updated IDENTIFICATION.md (a01_rdit)")
+    log.info("updated REPORT_OPFIN.md (a01_rdit)")
     for ln in lines:
         log.info(ln)
 
     _figure(df)
-    log.info("wrote a1_rdit.png")
+    _figure_coefpath(df, specs)
+    log.info("wrote a1_rdit.png, a1_rdit_coefpath.png")
     log.info("Done.")
 
 
@@ -157,8 +166,8 @@ def _figure(df: pd.DataFrame) -> None:
         pre, post = d[d["c"] < 0], d[d["c"] >= 0]
         ax.scatter(pre["c"], pre[name], s=14, color="#0072B2", alpha=0.45, zorder=2)
         ax.scatter(post["c"], post[name], s=14, color="#D55E00", alpha=0.45, zorder=2)
-        y0_pre = _side_fit(ax, pre["c"], pre[name], "#0072B2", "pre-OF trend")
-        y0_post = _side_fit(ax, post["c"], post[name], "#D55E00", "post-OF trend")
+        y0_pre = _side_fit(ax, pre["c"], pre[name], "#0072B2", "pre-OpFin trend")
+        y0_post = _side_fit(ax, post["c"], post[name], "#D55E00", "post-OpFin trend")
         ax.axvline(0, ls="--", color="0.4", lw=1)
         tau = y0_post - y0_pre
         ax.annotate(f"τ = {tau:+.1f} p.p.", xy=(0, (y0_pre + y0_post) / 2),
@@ -167,9 +176,37 @@ def _figure(df: pd.DataFrame) -> None:
         ax.plot([0, 0], [y0_pre, y0_post], color="0.15", lw=1.4, zorder=5)
         ax.set_title(name); ax.set_xlabel("months since Fase 2 (data sharing)")
         ax.set_ylabel("% da renda"); ax.grid(alpha=0.3); ax.legend(fontsize=7, loc="upper left")
-    fig.suptitle("RDiT — discontinuity in national household-debt ratios at the OF data-sharing cutoff\n"
+    fig.suptitle("RDiT — discontinuity in national household-debt ratios at the OpFin data-sharing cutoff\n"
                  "(raw break; see table for what survives Selic/PIX)", fontsize=11)
     fig.tight_layout(); fig.savefig(OUT / "a1_rdit.png", bbox_inches="tight", dpi=130)
+    plt.close(fig)
+
+
+def _figure_coefpath(df: pd.DataFrame, specs) -> None:
+    """Coefficient-path plot: the RDiT level break τ (±95% CI) as controls are added
+    (raw ITS → +macro → +PIX), one panel per outcome — visualising the collapse toward 0 that
+    marks the 2021 break as macro-cycle confounding, not an identified OpFin effect."""
+    labels = [s[0].split(" ", 1)[-1] if s[0][0] == "(" else s[0] for s in specs]  # trim "(1) " etc.
+    short = ["raw ITS", "+ macro", "+ PIX"][:len(specs)]
+    fig, axes = plt.subplots(1, len(OUTCOMES), figsize=(9.5, 4.0))
+    for ax, (code, name) in zip(np.atleast_1d(axes), OUTCOMES.items()):
+        taus, ses = [], []
+        for _, ctrls in specs:
+            r = rdit(df, name, CUTOFF, ctrls)
+            taus.append(r["tau"]); ses.append(r["se"])
+        xs = np.arange(len(specs))
+        ax.axhline(0, color="0.55", lw=1, ls="-")
+        ax.errorbar(xs, taus, yerr=1.96 * np.array(ses), fmt="o-", color="#0072B2",
+                    ms=6, lw=2, capsize=4, zorder=3)
+        for x, t in zip(xs, taus):
+            ax.annotate(f"{t:+.1f}", (x, t), textcoords="offset points", xytext=(0, 8),
+                        ha="center", fontsize=8, fontweight="bold", color="0.15")
+        ax.set_xticks(xs); ax.set_xticklabels(short, fontsize=8)
+        ax.set_title(name); ax.set_ylabel("τ (level break, p.p.)"); ax.grid(alpha=0.3)
+        ax.set_xlim(-0.4, len(specs) - 0.6)
+    fig.suptitle("RDiT break τ collapses toward 0 as Selic/PIX controls are added "
+                 "(a genuine OpFin effect would be stable)", fontsize=10.5)
+    fig.tight_layout(); fig.savefig(OUT / "a1_rdit_coefpath.png", bbox_inches="tight", dpi=130)
     plt.close(fig)
 
 
