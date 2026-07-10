@@ -1,13 +1,19 @@
-"""make_report.py — build the Open_Finance_Debt results report (figures + stats) and a PDF.
+"""make_report.py — build the single merged Open_Finance_Debt report (REPORT_OPFIN) and its PDF.
 
 Author: Pedro Feijo de Moraes
 
-Loads the processed panels, computes descriptive statistics, renders time-evolution
-figures (matplotlib), assembles REPORT.md (with embedded figures, tables, captions and
-data sources), and compiles it to REPORT.pdf via headless Chromium (Playwright).
+Loads the processed panels, computes descriptive statistics, renders time-evolution figures
+(matplotlib), and assembles **REPORT_OPFIN.md** — one document merging:
+  * Part I  — the descriptive data atlas (built here: figures, tables, captions, data sources); and
+  * Part II — the identification strategy and causal results, folded live from IDENTIFICATION.md
+              (which the `analysis_1..12` scripts keep up to date via utils.report_section);
+plus shared technical appendices (DISCOVERY.md, DATA_SOURCES.md) and a References pointer. The
+duplicated data-inventory appendix from IDENTIFICATION.md is dropped in the fold. It then compiles
+REPORT_OPFIN.pdf via headless Chromium (Playwright), with MathJax for the Part II equations
+(currency-safe \\(…\\)/\\[…\\] delimiters, so "R$" is never typeset as math).
 
-Run AFTER the scrapers/panels (scrape_2..10, panel_1, panel_2). Missing inputs are
-skipped gracefully.
+Run AFTER the scrapers/panels (scrape_2..10, panel_1, panel_2) and the analysis scripts
+(analysis_1..12, which write Part II into IDENTIFICATION.md). Missing inputs are skipped gracefully.
 
 Usage (from Open-Finance/Code/):
     python Open_Finance_Debt/make_report.py
@@ -1080,8 +1086,9 @@ def stat_macro_panel_coverage() -> str:
 # --------------------------------------------------------------------------- #
 # Report assembly + PDF
 # --------------------------------------------------------------------------- #
-REPORT_MD = DRAFTS / "REPORT.md"
-REPORT_PDF = DRAFTS / "REPORT.pdf"
+REPORT_MD = DRAFTS / "REPORT_OPFIN.md"
+REPORT_PDF = DRAFTS / "REPORT_OPFIN.pdf"
+IDENT_MD = DRAFTS / "IDENTIFICATION.md"   # folded in as Part II (kept live by analysis_1..12)
 CSS = """
 body{font-family:'Segoe UI',Arial,sans-serif;font-size:11px;color:#1a1a1a;max-width:900px;margin:0 auto;line-height:1.5;}
 h1{font-size:22px;border-bottom:3px solid #005F78;padding-bottom:6px;color:#003845;}
@@ -1093,7 +1100,7 @@ blockquote{border-left:3px solid #cfe0e6;margin:8px 0;padding:2px 10px;color:#44
 table{border-collapse:collapse;width:100%;margin:10px 0;font-size:10px;}
 th,td{border:1px solid #bbb;padding:4px 7px;text-align:left;}
 th{background:#eef4f6;}
-img{max-width:100%;display:block;margin:10px auto;border:1px solid #eee;}
+img{max-width:100%;height:auto;box-sizing:border-box;display:block;margin:10px auto;border:1px solid #eee;}
 em{color:#555;}
 code{background:#f2f2f2;padding:1px 3px;border-radius:3px;}
 """
@@ -1128,6 +1135,128 @@ def embed_doc(path: Path, heading: str) -> str:
     return "\n".join(out)
 
 
+def fold_identification(path: Path, banner: str) -> str:
+    """Fold IDENTIFICATION.md in as Part II of the merged report.
+
+    - Drop the doc's own H1 title (the `banner` replaces it).
+    - Drop the `# Appendix A — Detailed data inventory` section wholesale: it duplicates Part I's
+      data sections and the Coverage/data-source technical appendix (this is the main de-duplication).
+    - Demote the surviving appendix H1s (`# Appendix B/C …`) to H2 so they nest under the Part II H1.
+    - Keep the §1–§12 (H2+) structure and its internal numbering intact.
+    - Strip the `<!-- AUTO:key -->` markers (the analysis scripts' block delimiters) but keep the
+      rendered result content between them.
+    """
+    if not path.exists():
+        return f"{banner}\n\n_(IDENTIFICATION.md not found — run analysis_1..12 first.)_\n"
+    out, in_fence, drop = [], False, False
+    for line in path.read_text(encoding="utf-8").split("\n"):
+        if re.match(r"^\s*(```|~~~)", line):
+            in_fence = not in_fence
+            out.append(line)
+            continue
+        if not in_fence:
+            if re.match(r"^<!--\s*/?AUTO", line):        # drop AUTO block delimiters + results slot
+                continue
+            m = re.match(r"^(#{1,6})\s+(.*)$", line)
+            if m:
+                lvl, title = len(m.group(1)), m.group(2)
+                if lvl == 1:
+                    if title.lower().startswith("appendix a"):
+                        drop = True                       # dup data inventory → drop to next H1
+                        continue
+                    drop = False
+                    if title.lower().startswith("identification strategy"):
+                        continue                          # banner replaces the doc title
+                    out.append("## " + title)             # demote surviving appendix H1 → H2
+                    continue
+                if drop:
+                    continue
+                out.append(line)
+                continue
+        if drop:
+            continue
+        out.append(line)
+    return banner + "\n\n" + "\n".join(out).strip() + "\n"
+
+
+FRONT_MATTER = (
+    "# Open Finance & Brazilian Household Debt — Evidence and Identification\n\n"
+    "*Open_Finance_Debt subproject. This single report merges the descriptive data atlas "
+    "(**Part I**) with the identification strategy and causal results (**Part II**); technical "
+    "data-pipeline appendices follow. Figures and result tables are generated by `make_report.py` "
+    "and the `analysis_1..12` scripts from the processed panels; all underlying data is "
+    "public/no-auth and the raw/processed directories are gitignored.*\n\n"
+    "## Executive summary\n\n"
+    "**The fact.** Brazilian household debt rose sharply around the 2021 Open Finance rollout: the "
+    "debt *stock* (endividamento) climbed from ~45% to ~52% of income and the share of indebted "
+    "families (PEIC) from ~64% to ~78%, then both **plateaued**. Part I documents this and its "
+    "anatomy — extensive vs intensive margins, who is squeezed (lower-income brackets), credit "
+    "composition, the constructed state-level burden, and the macro/Selic backdrop — and shows the "
+    "Open Finance ecosystem built out over the same window (API calls 2.7bn → 100bn+, active "
+    "consents to ~60mn) while transactional data-sharing became *more* competitive (falling "
+    "transmitter HHI).\n\n"
+    "**The question.** Did Open Finance's consent-based **data sharing** *cause* the rise in "
+    "household indebtedness and debt service? The mechanism of interest is reduced lender "
+    "information asymmetry → better screening → expanded credit access (Stiglitz–Weiss; "
+    "Jappelli–Pagano; He–Huang–Zhou; Babina et al.). Part II sets out why the naïve before/after is "
+    "**not** identified — Open Finance rolled out nationally at common dates, coinciding exactly with "
+    "the Selic V-shape (2% → 13.75% → easing) and PIX (same regulator, timing and bank cohort) — and "
+    "builds the cross-sectional designs needed to separate it.\n\n"
+    "**The answer.** Across a national RDiT / interrupted-time-series, a cross-modality DiD, an "
+    "institution-level dose-response, a municipal shift-share, a synthetic DiD across states, and a "
+    "full falsification / pre-trend / power battery, **no clean, credibly identified causal effect of "
+    "Open Finance data sharing on household debt survives** once Selic and PIX are accounted for. The "
+    "raw 2021 break is dominated by the macro cycle; every promising cross-sectional association is "
+    "driven by pre-existing trends (selection) or confounding, fires at placebo cutoffs, or lands in "
+    "the Open-Finance-irrelevant credit book. This is consistent with the report's "
+    "*accelerate-then-plateau* theory: a one-time frictions reduction whose effect is small relative "
+    "to the macro cycle and empirically hard to separate from PIX. "
+    "*A finding that vanishes under proper checks is itself the finding.*\n"
+)
+
+PART1_BANNER = (
+    '<div style="page-break-before:always;"></div>\n\n'
+    "# Part I — The descriptive picture: household debt and the Open Finance rollout\n\n"
+    "*Part I is the descriptive data atlas — what the public BCB / IBGE / Open Finance data show "
+    "about household debt and the Open Finance build-out. It establishes the stylized facts that "
+    "Part II then subjects to causal identification. Sections keep their own numbering (§1–§12).*\n"
+)
+
+PART2_BANNER = (
+    '<div style="page-break-before:always;"></div>\n\n'
+    "# Part II — Identification strategy and causal results\n\n"
+    "*Part I established the stylized fact — household debt accelerated then plateaued around the "
+    "2021 Open Finance rollout. Part II asks whether Open Finance **caused** it: the causal question, "
+    "why the national before/after is unidentified, the staged identification designs, the full "
+    "results battery (auto-generated by `analysis_1..12`), the accelerate-then-plateau theory, and "
+    "the literature. It keeps its own internal section numbering (§1–§12).*"
+)
+
+REFERENCES_BLOCK = (
+    '<div style="page-break-before:always;"></div>\n\n'
+    "# References\n\n"
+    "All works cited in this report are maintained in BibTeX at `../References.bib` "
+    "(`Drafts/References.bib`). A role-grouped, annotated bibliography with links — "
+    "identification / econometrics, open banking & information sharing, the plateau / diffusion "
+    "mechanism, and Brazil PIX / open-finance analogs — is in **Part II, §8** and its "
+    "**Appendix C**.\n"
+)
+
+
+def assemble_report_opfin() -> str:
+    """The merged deliverable: front matter + Part I (descriptive) + Part II (folded identification)
+    + shared technical appendices + references."""
+    part1 = PART1_BANNER + "\n\n" + assemble_md()                      # descriptive body
+    part2 = fold_identification(IDENT_MD, PART2_BANNER)                # causal analysis + results
+    tech = "\n\n".join([
+        embed_doc(SUB / "DISCOVERY.md",
+                  "Technical appendix I — Dashboard endpoint catalog (reverse-engineering)"),
+        embed_doc(SUB / "DATA_SOURCES.md",
+                  "Technical appendix II — Coverage audit & data-source specs"),
+    ])
+    return "\n\n".join([FRONT_MATTER, part1, part2, tech, REFERENCES_BLOCK])
+
+
 def assemble_md() -> str:
     figs = {Path(r).name: (r, c, s) for (r, c, s) in FIG}
 
@@ -1137,14 +1266,9 @@ def assemble_md() -> str:
                 return img(*v)
         return ""
 
+    # NB: the merged-report front matter and the "# Part I" banner are added by
+    # assemble_report_opfin(); this function emits only Part I's descriptive body (§1–§12).
     parts = []
-    parts.append("# Open Finance & Brazilian Household Debt — Results Report\n")
-    parts.append("*Open_Finance_Debt subproject — scraped Open Finance Brasil + BCB data, constructed "
-                 "regional household-debt-burden measures, and a cross-MCA macroeconomic panel "
-                 "(GDP, employment, inflation, public debt).*\n")
-    parts.append("> All underlying data is public/no-auth. Figures and tables are generated by "
-                 "`make_report.py` from the processed panels; raw/processed data dirs are gitignored.\n")
-
     parts.append("## 1. Data sources & coverage\n")
     parts.append(stat_inventory())
     parts.append("\nAdditional sources: BCB **SCR.data** monthly credit registry (~50 GB, 2012→2026, "
@@ -1332,11 +1456,8 @@ def assemble_md() -> str:
                  "- **REF distributional** series are digitized from the statistical-annex chart sheets; "
                  "later editions revise history, so the newest edition's vintage is kept per indicator.\n")
 
-    # Technical appendices — folded in from the companion docs so the PDF is self-contained.
-    parts.append(embed_doc(SUB / "DISCOVERY.md",
-                           "Appendix A — Dashboard endpoint catalog (reverse-engineering)"))
-    parts.append(embed_doc(SUB / "DATA_SOURCES.md",
-                           "Appendix B — Coverage audit & data-source specs"))
+    # (The DISCOVERY.md / DATA_SOURCES.md technical appendices are folded in once by
+    # assemble_report_opfin(), after Part II, so they are not duplicated here.)
     # Join blocks with a blank line so every table/heading/paragraph is a separate
     # Markdown block. A single "\n" leaves a table's last row glued to a following
     # heading/bold line, which python-markdown's `tables` extension then swallows as
@@ -1344,13 +1465,66 @@ def assemble_md() -> str:
     return "\n\n".join(parts)
 
 
+# MathJax v3 (CDN). Part II (folded IDENTIFICATION) carries LaTeX; the descriptive Part I and the
+# technical appendices are full of "R$" currency and `$`-tokens in code, so we DELIBERATELY use
+# \(…\)/\[…\] delimiters (not bare `$`) and skip pre/code — bare `$` is then never typeset as math.
+MATHJAX = """
+<script>
+window.MathJax = {
+  tex: {inlineMath: [['\\\\(','\\\\)']], displayMath: [['\\\\[','\\\\]']], processEscapes: true},
+  svg: {fontCache: 'global'},
+  options: {skipHtmlTags: ['script','noscript','style','textarea','pre','code']},
+  startup: { pageReady: () => MathJax.startup.defaultPageReady().then(() => { window.__mjxDone = true; }) }
+};
+</script>
+<script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"></script>
+"""
+
+
+def _prep_math(text: str):
+    """Convert the folded IDENTIFICATION math ($…$ / $$…$$) to \\(…\\) / \\[…\\] and stash the spans
+    as inert tokens so python-markdown won't mangle them (e.g. turn `a_b` into `a<em>b</em>`).
+    Currency-safe: fenced code is skipped, and any inline $…$ whose content starts with a digit
+    (e.g. "R$600; 2021 rounds R$150") is left as a literal, not treated as math. Display math is
+    one-per-line in this document, so a line-based pass suffices."""
+    store: list[str] = []
+
+    def stash(s: str) -> str:
+        store.append(s)
+        return f"MJXSPAN{len(store) - 1}MJXEND"
+
+    def inline(m):
+        content = m.group(1)
+        if re.match(r"^\s*\d", content):           # "$600 …" → currency, leave literal
+            return m.group(0)
+        return stash(r"\(" + content + r"\)")
+
+    out, in_fence = [], False
+    for line in text.split("\n"):
+        if re.match(r"^\s*(```|~~~)", line):
+            in_fence = not in_fence
+            out.append(line)
+            continue
+        if in_fence:
+            out.append(line)
+            continue
+        line = re.sub(r"\$\$(.+?)\$\$", lambda m: stash(r"\[" + m.group(1) + r"\]"), line)
+        line = re.sub(r"(?<!\$)\$(?!\$)([^\$\n]+?)\$(?!\$)", inline, line)
+        out.append(line)
+    return "\n".join(out), store
+
+
 def compile_pdf(md_text: str) -> bool:
     REPORT_MD.write_text(md_text, encoding="utf-8")
     log.info("wrote %s", REPORT_MD)
     try:
         import markdown as mdlib
-        body = mdlib.markdown(md_text, extensions=["tables", "fenced_code", "sane_lists"])
-        html = f"<html><head><meta charset='utf-8'><style>{CSS}</style></head><body>{body}</body></html>"
+        protected, store = _prep_math(md_text)
+        body = mdlib.markdown(protected, extensions=["tables", "fenced_code", "sane_lists"])
+        for i, raw in enumerate(store):
+            body = body.replace(f"MJXSPAN{i}MJXEND", raw)
+        html = (f"<html><head><meta charset='utf-8'>{MATHJAX}<style>{CSS}</style></head>"
+                f"<body>{body}</body></html>")
         html_path = DRAFTS / "_report.html"
         html_path.write_text(html, encoding="utf-8")
         from playwright.sync_api import sync_playwright
@@ -1358,6 +1532,10 @@ def compile_pdf(md_text: str) -> bool:
             b = pw.chromium.launch(headless=True)
             page = b.new_context().new_page()
             page.goto(html_path.as_uri(), wait_until="networkidle")
+            try:                                        # wait for MathJax typeset (Part II)
+                page.wait_for_function("window.__mjxDone === true", timeout=30000)
+            except Exception:
+                log.warning("MathJax completion not signalled; printing anyway")
             page.pdf(path=str(REPORT_PDF), format="A4", print_background=True,
                      margin={"top": "16mm", "bottom": "16mm", "left": "14mm", "right": "14mm"})
             b.close()
@@ -1373,10 +1551,10 @@ def main() -> None:
     _setup_logging()
     log.info("generating figures ...")
     build()
-    log.info("assembling report ...")
-    md_text = assemble_md()
+    log.info("assembling merged report (Part I descriptive + Part II identification) ...")
+    md_text = assemble_report_opfin()
     ok = compile_pdf(md_text)
-    log.info("Done. figures=%d, pdf=%s", len(FIG), ok)
+    log.info("Done. figures=%d, pdf=%s -> %s", len(FIG), ok, REPORT_PDF.name)
 
 
 if __name__ == "__main__":

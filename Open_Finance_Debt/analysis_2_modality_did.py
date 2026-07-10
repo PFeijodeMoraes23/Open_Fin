@@ -118,16 +118,33 @@ def main() -> None:
     dd["evtf"] = pd.Categorical(dd["evtb"], categories=sorted(dd["evtb"].unique()))
     res = smf.ols("logcart ~ C(evtf, Treatment(reference=-1)):high + C(mod) + C(ym)", data=dd).fit(
         cov_type="cluster", cov_kwds={"groups": dd["mod"]})
-    coefs = {int(re.search(r"\[T\.(-?\d+)\]", k).group(1)): (res.params[k], res.bse[k])
-             for k in res.params.index if "evtf" in k and ":high" in k and re.search(r"\[T\.(-?\d+)\]", k)}
-    hs = sorted(coefs); b = [coefs[h][0] for h in hs]; se = [coefs[h][1] for h in hs]
+    # Statsmodels codes the numeric×categorical interaction full-rank, so the term names are
+    # "...[<h>]:high" (no "T." prefix) and every event time INCLUDING the reference -1 gets a
+    # coefficient (an absolute high−control level gap). Match both name forms, then normalize to
+    # h=-1 with a proper contrast β_h − β_{-1} (SE from the coefficient covariance) so the plot is
+    # the textbook event study with -1 pinned at 0.
+    rx = r"\[(?:T\.)?(-?\d+)\]"
+    term = {int(re.search(rx, k).group(1)): k
+            for k in res.params.index if "evtf" in k and ":high" in k and re.search(rx, k)}
+    cov = res.cov_params()
+    ref = term.get(-1)
+    hs = sorted(term)
+    b, se = [], []
+    for h in hs:
+        k = term[h]
+        if ref is not None:
+            est = res.params[k] - res.params[ref]
+            var = cov.loc[k, k] + cov.loc[ref, ref] - 2 * cov.loc[k, ref]
+        else:                                    # no reference recovered — fall back to raw level gap
+            est, var = res.params[k], cov.loc[k, k]
+        b.append(est); se.append(np.sqrt(max(var, 0.0)))
 
     fig, ax = plt.subplots(figsize=(9, 4.5))
     ax.axhline(0, color="0.6", lw=0.8); ax.axvline(-0.5, ls="--", color="0.5", lw=1)
     ax.errorbar(hs, b, yerr=1.96 * np.array(se), fmt="o-", color="#0072B2", ms=4, capsize=2)
     ax.set_title("Cross-modality event study: high-exposure vs control, log(carteira PF)")
     ax.set_xlabel("months relative to Fase 2 (data sharing)")
-    ax.set_ylabel("differential log carteira (high − control)")
+    ax.set_ylabel("differential log carteira (high − control), rel. h=−1")
     ax.grid(alpha=0.3)
     fig.tight_layout(); fig.savefig(OUT / "a2_modality_did.png", bbox_inches="tight", dpi=130)
     lines.append("\nEvent-study figure (flat pre-trend = parallel trends hold; "

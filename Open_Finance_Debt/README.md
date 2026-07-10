@@ -102,7 +102,7 @@ Open_Finance_Debt/
 ├── panel_2_endividamento_uf.py      # constructed household debt burden by UF (SCR + IBGE)
 ├── panel_3_competition.py           # HHI / CR4-CR8 / market share / rank / growth
 ├── panel_4_macro_mca.py             # master macro panel at MCA×year (GDP+employment+debt+controls)
-├── make_report.py                   # figures + stats -> REPORT.md + REPORT.pdf (in Drafts/)
+├── make_report.py                   # figures + stats -> merged REPORT_OPFIN.md/.pdf (Part I descriptive + Part II identification, in Drafts/)
 ├── requirements.txt
 ├── README.md · DISCOVERY.md · DATA_SOURCES.md
 ```
@@ -157,8 +157,9 @@ python Open_Finance_Debt/panel_4_macro_mca.py             # GDP + employment + U
 python Open_Finance_Debt/scrape_11_competition.py         # institution×week + api×week volumes
 python Open_Finance_Debt/panel_3_competition.py           # HHI / CR4-CR8 / shares / ranks / growth
 
-# final report — writes to  ../Drafts/Open_Finance_Debt/  (OUTSIDE the Code repo)
-python Open_Finance_Debt/make_report.py                   # figures + stats -> REPORT.md + REPORT.pdf
+# final merged report — writes to  ../Drafts/Open_Finance_Debt/  (OUTSIDE the Code repo)
+# (run analysis_1..12 first so Part II / IDENTIFICATION.md is current; make_report folds it in)
+python Open_Finance_Debt/make_report.py                   # figures + stats -> REPORT_OPFIN.md + REPORT_OPFIN.pdf
 ```
 
 ## Status — all pages covered

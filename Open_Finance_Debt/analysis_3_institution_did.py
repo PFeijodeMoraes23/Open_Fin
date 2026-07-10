@@ -177,7 +177,13 @@ def main() -> None:
                  "(negative leads → 0) means the significant static β is driven by pre-existing "
                  "catch-up growth (SELECTION), not a post-cutoff OF effect — parallel trends fails, "
                  "so the +0.20 static estimate is NOT credible as causal.")
-    lines.append("\nEvent study (leads test parallel trends):")
+    lines.append(
+        "\n*Figure.* Event-study coefficients (differential log PF carteira, treated − control) by "
+        "quarter relative to Fase 2, normalized to h=−1; whiskers = 95% CI clustered by institution; "
+        "blue = OF-participant treatment, orange = mandatory S1/S2. **The leads are the test:** flat "
+        "pre-cutoff coefficients would support parallel trends. Instead the OF-participant leads "
+        "**rise toward the cutoff** (pre-existing catch-up growth), so the significant static +0.20 "
+        "is selection, not a post-cutoff OF effect — why this design is not credibly causal.")
     lines.append("\n![](analysis/a3_institution_did.png)")
     update_section("a03_institution", "\n".join(lines))
     for ln in lines:

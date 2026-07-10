@@ -108,6 +108,20 @@ def main() -> None:
             r = rdit(df, name, pc, [])
             lines.append(f"| _placebo cutoff {pc.date()}_ | {r['tau']:+.2f} | {r['se']:.2f} | {r['p']:.3f} | {r['n']} |")
 
+    lines.append(
+        "\n**What RDiT is (and is not).** *Regression Discontinuity in **Time*** (RDiT), a.k.a. "
+        "interrupted time series — the running variable is **calendar time**, not a cross-sectional "
+        "score, so this is **not** the mandatory-vs-voluntary *porte* RDD of §5 P1c. We fit a "
+        "local-linear trend on each side of the Fase-2 cutoff and read τ as the **level jump** at "
+        "the boundary.\n"
+        "\n*Figure.* Dots = monthly national debt ratios (blue = pre-cutoff, orange = post); solid "
+        "lines = the local-linear fit each side with a 95% CI band; the dashed vertical line is the "
+        "2021-08 data-sharing cutoff and the black segment is the fitted discontinuity τ. **This is "
+        "the raw break only** — as the table above shows, it collapses to ≈0 for comprometimento "
+        "(+3.7→+0.2 p.p., p=0.83) and shrinks for endividamento once Selic/IPCA/unemployment enter, "
+        "and the placebo cutoffs are null. So the jump you see is the Selic V-shape and the "
+        "pandemic/PIX window, **not an identified Open Finance effect** — which is exactly why the "
+        "cross-sectional designs (P0b–P1c) are needed.")
     lines.append("\n![](analysis/a1_rdit.png)")
     update_section("a01_rdit", "\n".join(lines))
     log.info("updated IDENTIFICATION.md (a01_rdit)")
@@ -153,8 +167,8 @@ def _figure(df: pd.DataFrame) -> None:
         ax.plot([0, 0], [y0_pre, y0_post], color="0.15", lw=1.4, zorder=5)
         ax.set_title(name); ax.set_xlabel("months since Fase 2 (data sharing)")
         ax.set_ylabel("% da renda"); ax.grid(alpha=0.3); ax.legend(fontsize=7, loc="upper left")
-    fig.suptitle("RDiT — discontinuity in national household-debt ratios at the OF data-sharing cutoff "
-                 "(raw break; see table for what survives Selic/PIX)")
+    fig.suptitle("RDiT — discontinuity in national household-debt ratios at the OF data-sharing cutoff\n"
+                 "(raw break; see table for what survives Selic/PIX)", fontsize=11)
     fig.tight_layout(); fig.savefig(OUT / "a1_rdit.png", bbox_inches="tight", dpi=130)
     plt.close(fig)
 

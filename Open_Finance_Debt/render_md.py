@@ -38,6 +38,7 @@ th{background:#eef4f6;}
 code{background:#f2f2f2;padding:1px 3px;border-radius:3px;font-size:10px;}
 a{color:#005F78;}
 hr{border:none;border-top:2px solid #cfe0e6;margin:22px 0;}
+img{max-width:100%;height:auto;display:block;margin:10px auto;}
 mjx-container{overflow-x:auto;overflow-y:hidden;max-width:100%;}
 mjx-container[display="true"]{margin:8px 0;}
 """

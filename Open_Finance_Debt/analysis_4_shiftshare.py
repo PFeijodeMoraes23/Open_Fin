@@ -136,7 +136,13 @@ def main() -> None:
     ax.set_xlabel("quarters relative to Fase 2 (data sharing)")
     ax.set_ylabel("Δ log credit per SD OF exposure"); ax.grid(alpha=0.3)
     fig.tight_layout(); fig.savefig(OUT / "a4_shiftshare.png", bbox_inches="tight", dpi=130)
-    lines.append("\nEvent study:")
+    lines.append(
+        "\n*Figure.* Event-study coefficients — municipal Δlog bank credit per SD of OF exposure, by "
+        "quarter relative to Fase 2 (normalized to h=−1; 95% CI clustered by município), net of the "
+        "PIX-exposure control. Flat, near-zero pre-cutoff leads would support the parallel-trends "
+        "identifying assumption; a post-cutoff step would be the OF-exposure effect. Read together "
+        "with the pre-trend diagnostic above — the estimate does not survive the sensitivity checks "
+        "(§ robustness), so it is reported as suggestive, not identified.")
     lines.append("\n![](analysis/a4_shiftshare.png)")
     update_section("a04_shiftshare", "\n".join(lines))
     for ln in lines:
