@@ -47,7 +47,7 @@ import pandas as pd  # noqa: E402
 
 PROC = paths.PROCESSED
 PIX_DIR = paths.OPEN_FINANCE / "shared" / "PIX"
-CW_PATH = Path(__file__).resolve().parent.parent / "IBGE" / "muni_mca_regions_2010_2024_panel.csv"
+CW_PATH = paths.OPEN_FINANCE / "IBGE" / "muni_mca_regions_2010_2024_panel.csv"
 log = logging.getLogger("exposure_uf_mca")
 
 

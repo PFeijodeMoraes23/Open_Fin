@@ -46,7 +46,7 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 PROC = paths.PROCESSED
-CROSSWALK = paths.OPEN_FINANCE / "Code" / "IBGE" / "muni_mca_regions_2010_2024_panel.csv"
+CROSSWALK = paths.OPEN_FINANCE / "IBGE" / "muni_mca_regions_2010_2024_panel.csv"
 log = logging.getLogger("macro_mca")
 
 
