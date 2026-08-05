@@ -14,9 +14,12 @@ key. One row per participating organisation:
     **mandatory_s1s2** flag (S1/S2 = compulsory OF participants under Res. Conjunta 1/2020).
   - Cross-checked against shared/PIX/pix_mandatory_institutions.csv (CNPJ + PIX mandatory date).
 
-CAVEAT: the weekly competition ranking only starts 2023-01, so `of_first_week` is a right-censored
+CAVEAT: the weekly series only starts 2023-01, so `of_first_week` is a right-censored
 onboarding proxy (true Fase-2 onboarding was 2021). The cleaner cross-sectional treatment is the
 segment / mandatory flag. Name matching is fuzzy; `matched_via` and coverage are logged for audit.
+Since Phase C (2026-08) the upstream panel is the FULL institution roster, so `of_first_week` is a
+genuine first-activity week and `of_weeks_seen` a genuine presence count — previously both were
+contaminated by top-20 entry/exit (an org "appeared" only when it broke into the ranking).
 
 Inputs:  processed/competition_org_shares.csv, processed/of_products_index.csv,
          shared/IF_DATA/List/IF_DATA_List_*.csv, shared/PIX/pix_mandatory_institutions.csv

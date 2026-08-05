@@ -16,6 +16,9 @@ citizen-dashboard reverse-engineering) · [DATA_GAPS.md](DATA_GAPS.md) (since-20
 | --- | --- | --- | --- | --- |
 | `scrape_1_discover_endpoints.py` | OF citizen dashboard | Playwright endpoint discovery (recon) | `raw/_manifest/` | ✅ |
 | `scrape_2_pull_dashboard.py` | OF dashboard `/api/api-requests` | API-call evolution + success/failure + rankings (apis/orgs), all phases | `processed/api_requests_*` | ✅ |
+| `scrape_20_of_institution_panel.py` | OF dashboard (Phase C filters) | **Full-roster** per-institution weekly volumes, 200/500 splits, API mix; national api-/endpoint-filtered series; endpoint catalog | `processed/of_org_week` (replaces), `of_org_status_week`, `of_org_api_mix`, `of_api_week`, `of_endpoint_week`, `reference/of_endpoint_catalog.csv` | ✅ |
+| `scrape_21_of_network.py` | OF dashboard (`transmitters`+`receivers`) | **Bilateral network**: directed pair volumes, weekly (4,094 + 9,000 pairs) | `processed/of_pair_week`, `of_pair_totals` | ✅ |
+| `scrape_22_of_endpoint_tensor.py` | OF dashboard (org × `endpoints`) | Institution × endpoint × week tensor + per-org endpoint rankings | `processed/of_org_endpoint_week`, `of_org_endpoint_alltime` | ✅ |
 | `scrape_3_consents.py` | OF dashboard `/api/consents`, `/api/unique-consents` | Active + unique consents by role | `processed/consents_*` | ✅ |
 | `scrape_4_funnels.py` | OF dashboard Server Actions | Payment + consents conversion funnels | `processed/funnels_panel` | ✅ |
 | `scrape_5_monitoring.py` | OF dashboard `/monitoring/it-services` | IT-services uptime (rolling 90-day) | `processed/it_services_*` | ✅ |
@@ -31,7 +34,13 @@ citizen-dashboard reverse-engineering) · [DATA_GAPS.md](DATA_GAPS.md) (since-20
 | `panel_4_macro_mca.py` | (derived) | Master macro panel at MCA×year: GDP + employment + UF debt + national controls | `processed/macro_mca_panel` (+ `gdp_mca_panel`, `employment_mca_panel`) | ✅ |
 | `panel_5_of_prehistory.py` | (derived) | Splice pre-2023 OF report totals + dashboard anchor into one adoption panel | `processed/of_prehistory_panel` (+ seeds `of_timeline.csv`) | ✅ |
 
-All raw/processed outputs are gitignored. Run order + commands are in the README.
+Deprecated by the Phase-C scrapers above (kept for provenance, out of the run order, both warn
+loudly at startup): `scrape_11_competition.py` (the `axis=organisation` ranking is capped at 20
+rows/week server-side) and `scrape_19_of_usage_detail.py` (national + transactional-data only).
+
+All raw/processed outputs are gitignored *except* `reference/of_endpoint_catalog.csv`, which is
+small, stable and committed. Run order + commands are in the README; the whole dashboard chain is
+orchestrated by `Open_Finance_Competition/run_of_dashboard_scrapes.py`.
 
 ---
 

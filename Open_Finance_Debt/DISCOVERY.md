@@ -155,3 +155,92 @@ Confirmed data-start per phase (weekly Fridays): open-data 2023-11-17, transacti
 > explicit week list (not `[start,end]`); the `collection` field only scopes the filter
 > dropdowns (`api_requests_weekly` / `consents_weekly` / `unique_consents_weekly`) and is
 > not needed to pull the series.
+
+---
+
+# Phase C — the FULL `/api/api-requests` schema (2026-08-05, verified live)
+
+Phases A/B used only `{axis, dates, phase, role}`. The complete body was recovered from
+the minified `@chart` client chunk, which builds the request literally as:
+
+```js
+JSON.stringify({apis, axis, dates, endpoints, phase, receivers, transmitters, role, status})
+```
+
+and confirmed against the server's Zod validator, which reports the accepted enums when a
+body is rejected. **Zod rejections come back as HTTP `500` with an `{"errors":[…]}` JSON
+body** (not 400) — scrapers must treat that shape as a fatal payload bug, never retry it.
+
+## The schema
+
+| Field | Type | Values / notes |
+| --- | --- | --- |
+| `axis` **(required)** | enum | `api` · `date` · `endpoint` · `status` · `organisation` |
+| `phase` **(required)** | enum | `open-data` · `transactional-data` · `payment-initiation` |
+| `dates` | array | ISO Friday timestamps; ≤250 per request (chunk + merge beyond that) |
+| `role` | enum | `client` (Receptor) · `server` (Transmissor) |
+| `apis` | array | api ids from `POST /api/apis {phase}` |
+| `endpoints` | array | **numeric** ids from `POST /api/endpoints {phase, apis}` |
+| `transmitters` | array | organisation UUIDs (data providers) |
+| `receivers` | array | organisation UUIDs (data consumers) |
+| `status` | **scalar** | literal `200` or `500` — an array is rejected |
+
+**Aggregation semantics.** `axis=date` returns one row per date in `dates`. `axis=api`,
+`endpoint` and `organisation` **aggregate over all passed dates** — so a weekly series per
+entity comes from `axis=date` *filtered* to that entity, not from looping the aggregate axes.
+
+## Verified compositions (week 2026-05-29, transactional-data; national total 7,069,680,326)
+
+| Request | Result |
+| --- | --- |
+| `transmitters:[99PAY]` | 10,571,512 |
+| `receivers:[BANCO BMG]` | 135,500 |
+| `transmitters:[99PAY]` + `receivers:[BANCO BMG]` | **180** — bilateral pair volume |
+| `apis:["loans"]` | 879,392,259 |
+| `endpoints:[43]` | 47,676,981 |
+| `status:500` | 265,891,319 (3.76% failure rate) |
+| `axis=status` + `transmitters:[99PAY]` | `{200: 10,015,056, 500: 556,456}` |
+| `axis=endpoint` + `transmitters:[99PAY]` | per-endpoint breakdown for that institution |
+| `axis=date` + `transmitters` + `endpoints:[37]` | 103,663 — matches the `axis=endpoint` cell exactly (3-way composition works) |
+
+`role` is **optional and irrelevant on bilateral calls**: pair volume is identical with
+`role` absent, `client`, or `server` (the two org filters already pin the direction).
+
+## The real "top-20 truncation"
+
+`axis=organisation` is **hard-capped at 20 rows server-side** — filtered or not, with or
+without a transmitter filter. That cap, not a missing capability, is what limited
+`scrape_11`. It is bypassed entirely by enumerating the roster from `/api/organisations`
+and pulling each institution with a `transmitters`/`receivers` filter. Phase C keeps one
+use for it: `scrape_21 --smoke` cross-checks the capped counterparty ranking against
+individually filtered pair calls.
+
+## Rosters and catalogs (`collection: "api_requests_weekly"`)
+
+| Phase | transmitters | receivers | APIs | endpoints |
+| --- | --- | --- | --- | --- |
+| open-data | 88 | **0** | 14 | 42 |
+| transactional-data | 89 | 46 | 15 | 74 |
+| payment-initiation | 150 | 60 | 3 | 21 |
+
+open-data has no receiver roster — unconsented data carries no receiver identity, so no
+bilateral pairs exist for that phase (an open-data transmitter call with no `receivers`
+filter returns its total; `scrape_21` skips the phase). `/api/endpoints` rows carry a
+`group` field naming the API family (e.g. `Empréstimos`), which drives the semantic
+classifier in `utils/endpoint_semantics.py`.
+
+## Corrections to earlier phases
+
+- `scrape_19`'s 2026-07 probe concluded that per-institution `status`/`endpoint` splits are
+  "NOT exposed" because an `organisation` parameter was ignored. **Wrong field name** — the
+  filters are `transmitters`/`receivers`, and both splits exist. `DATA_GAPS.md` §3 carried
+  the same claim and is corrected.
+- `README.md`'s "the metrics are **not** served by a separate JSON endpoint / are only in the
+  RSC flight" is obsolete (already contradicted by Phase B's working `scrape_2`).
+
+## Route inventory additions
+
+Live (HTTP 200) but absent from the Phase-A list: `/transactional-data/active-consents/transmitters`
+and `/payment-initiation/ranking/endpoints`. Confirmed 404: `/open-data/ranking/endpoints`,
+`/open-data/ranking/receivers`, `/payment-initiation/ranking/{apis,transmitters,receivers}`.
+The per-phase section set remains non-uniform, as Phase A warned.

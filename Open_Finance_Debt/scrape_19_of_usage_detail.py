@@ -2,18 +2,21 @@
 
 Author: Pedro Feijo de Moraes
 
-Goal was per-institution signal-to-noise (success/failure split and credit-endpoint isolation) to
-sharpen the noisy raw API-call measure. PROBE RESULT (2026-07): the dashboard `/api/api-requests`
-endpoint **ignores an `organisation` parameter for `axis="status"` and `axis="api"/"endpoint"`** — it
-returns those breakdowns NATIONALLY only. So a per-institution status/endpoint split is NOT exposed;
-the only per-institution axis is `organisation` (total calls by phase×role×week, already scraped).
+DEPRECATED (2026-08) — superseded by scrape_20 (stage `national`) and scrape_22.
 
-What IS available and pulled here: the **national per-endpoint** weekly series (`axis="endpoint"`) by
-phase×role — the finest new usage signal — used to compute the national share of (receiver,
-transactional-data) traffic that hits **credit-relevant endpoints** (credit operations, credit cards,
-invoice financings, loans, financings) vs generic (accounts, transactions). This is a national
-"usage-quality" series, applied uniformly in `panel_11_of_usage.py`; it adds no cross-sectional
-variation but characterizes how much OF traffic is actually credit-related.
+CORRECTION to this script's 2026-07 probe: it concluded that the dashboard "ignores an
+`organisation` parameter for axis=status/api/endpoint" and that per-institution splits are
+NOT exposed. That conclusion was wrong — the probe used a field name the API does not have.
+Phase C (DISCOVERY.md, verified live 2026-08-05) recovered the real schema from the client
+bundle: the institution filters are **`transmitters`** and **`receivers`** (arrays of org
+UUIDs), and they compose with every axis, including `status` and `endpoint`. Per-institution
+success/failure splits and per-institution endpoint breakdowns therefore DO exist and are
+pulled by scrape_20 (status, API mix) and scrape_22 (the institution × endpoint × week tensor).
+
+What this script pulled: the **national per-endpoint** weekly series (`axis="endpoint"`) by
+phase×role, transactional-data only, one request per week. scrape_20's `national` stage now
+produces the same panel for all three phases over full history in ~230 requests (one per
+(phase, role, endpoint) with the whole date grid), so of_endpoint_week.csv comes from there.
 
 Output: processed/of_endpoint_week.csv   (date, phase, role, endpoint_id, endpoint, total)
 
@@ -74,6 +77,9 @@ def main() -> None:
     ap.add_argument("--phase", default="transactional-data")
     args = ap.parse_args()
     _setup_logging()
+    log.warning("DEPRECATED: superseded by scrape_20 (stage 'national', all phases + full history) "
+                "and scrape_22 (per-institution endpoint tensor). Re-running this would overwrite "
+                "of_endpoint_week.csv with the narrower transactional-only panel.")
 
     # weeks come from the already-scraped per-org panel (same dashboard week grid)
     ow = pd.read_csv(PROC / "of_org_week.csv")
@@ -103,8 +109,6 @@ def main() -> None:
     df.to_csv(out, index=False, encoding="utf-8")
     log.info("wrote of_endpoint_week (%d rows, %d endpoints, %s..%s)",
              len(df), df["endpoint"].nunique(), df["date"].min(), df["date"].max())
-    log.info("NOTE: per-institution status/endpoint is NOT exposed by the dashboard (organisation param "
-             "ignored for axis=status/api/endpoint); per-institution usage must use axis=organisation.")
     log.info("Done.")
 
 

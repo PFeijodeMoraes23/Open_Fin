@@ -45,8 +45,23 @@ The gaps flagged here have been filled in this round (see the ✅ items and DATA
 
 ## 3. Accepted limits (not fixable with public data — documented, not chased)
 
-- **No sub-national OF usage** exists publicly; any OF↔debt link below the national level must go
-  through **institutions** (dashboard rankings × IF.Data portfolios — already on hand).
+> **Revised 2026-08 (Phase C).** Three limits listed here previously were *not* real. Live
+> probing of `/api/api-requests` (see DISCOVERY.md §Phase C) recovered the full request schema:
+> the institution filters are `transmitters` / `receivers` (arrays of org UUIDs), and they
+> compose with every axis. Consequently — **(a)** per-institution success/failure splits ARE
+> available (`axis=status` + org filter); **(b)** per-institution ENDPOINT breakdowns ARE
+> available (`axis=endpoint` + org filter, and the 3-way `axis=date` + org + `endpoints`
+> composition); **(c)** the **bilateral network** (which transmitter shares with which
+> receiver, weekly) IS available by passing both filters together. The old "top ~20 per week"
+> constraint was a 20-row server cap on `axis=organisation` alone, bypassed by enumerating the
+> roster from `/api/organisations` (88/89/150 transmitters, 0/46/60 receivers by phase) and
+> pulling each institution individually. Collected by `scrape_20`/`21`/`22`.
+
+- **No sub-national OF usage** exists publicly — this limit stands. Nothing in the dashboard is
+  geographic; any OF↔debt link below the national level must still go through **institutions**
+  (per-institution volumes × IF.Data portfolios / ESTBAN municipal footprints).
+- **No borrower-side or consent-level microdata**: consents are published only as weekly counts
+  by role, never by institution pair, product, or borrower.
 - **SCR.data is anonymized aggregates**: no borrower counts, no borrower-level joins.
 - **Pre-2022 OF hard numbers don't exist**: the earliest audited point is the 2022-H1 report; the
   2021 phase launches are marked as events, not metrics (Wayback held only SPA shells).
@@ -60,3 +75,22 @@ The gaps flagged here have been filled in this round (see the ✅ items and DATA
 `scrape_14_of_wayback.py`, `scrape_15_peic_serasa.py`, `scrape_16_bcb_ref.py`,
 `panel_5_of_prehistory.py`; `processed/of_timeline.csv` (data, hand-extendable). Report gains
 §6 "Since 2020 — household debt distress and the Open Finance rollout" (figures s1–s4).
+
+## 5. Phase C additions (2026-08) — closing the limits struck from §3
+
+| Script | What it collects | Output |
+| --- | --- | --- |
+| `scrape_20_of_institution_panel.py` | Full-roster per-institution weekly volumes, 200/500 splits, all-time API mix; national api-/endpoint-filtered series; endpoint catalog | `of_org_week` (replaces truncated), `of_org_status_week`, `of_org_api_mix`, `of_api_week`, `of_endpoint_week`, `reference/of_endpoint_catalog.csv` |
+| `scrape_21_of_network.py` | Bilateral transmitter × receiver weekly volumes (4,094 + 9,000 pairs) | `of_pair_week`, `of_pair_totals` |
+| `scrape_22_of_endpoint_tensor.py` | Institution × endpoint × week tensor (hybrid discovery → series) | `of_org_endpoint_week`, `of_org_endpoint_alltime` |
+
+Deprecated by the above: `scrape_11_competition.py` (20-row cap), `scrape_19_of_usage_detail.py`
+(national + transactional only). Both keep a loud startup warning: re-running them would
+overwrite the fuller panels. Orchestrated by `Open_Finance_Competition/run_of_dashboard_scrapes.py`
+(timed start + RAM watchdog), validated by `check_of_consistency.py`.
+
+**What the endpoint catalog buys analytically:** the 137 endpoints classify into
+`credit-browsing` (contract lists / identification) vs `credit-detail` (parcelas, pagamentos,
+garantias) vs consent/identity/accounts/cards/investments/payments. The browsing-vs-detail
+split is an intensity-of-use measure — whether an institution is merely enumerating a
+borrower's contracts or pulling their full repayment schedule — now measurable per institution.

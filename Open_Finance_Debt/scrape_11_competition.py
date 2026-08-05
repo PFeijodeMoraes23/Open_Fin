@@ -2,6 +2,14 @@
 
 Author: Pedro Feijo de Moraes
 
+DEPRECATED (2026-08) — superseded by scrape_20_of_institution_panel.py.
+This script reads the axis=organisation ranking, which the server caps at 20 rows
+per request; Phase C (DISCOVERY.md) showed the `transmitters`/`receivers` filters
+return each institution's series individually, so the full roster is now pulled
+directly and writes the same of_org_week.csv / of_api_week.csv. Kept for
+provenance only; it is no longer in the run order and re-running it would
+OVERWRITE the untruncated panels with truncated data.
+
 The dashboard's ranking endpoint returns per-institution (and per-API) call volumes for a
 single week when given one date. Looping over every weekly Friday builds the time-series
 needed for concentration / market-share / competition metrics (panel_3_competition.py).
@@ -106,6 +114,9 @@ async def run(weeks: list[str]):
 
 def main() -> None:
     _setup_logging()
+    log.warning("DEPRECATED: scrape_11 writes TOP-20-TRUNCATED of_org_week/of_api_week and would "
+                "overwrite the full-roster panels from scrape_20_of_institution_panel.py. "
+                "Use scrape_20 instead; continuing only because it was invoked explicitly.")
     weeks = dh.weekly_fridays()
     log.info("competition pull: %d weekly dates (%s..%s)", len(weeks), weeks[0][:10], weeks[-1][:10])
     org_rows, api_rows = asyncio.run(run(weeks))

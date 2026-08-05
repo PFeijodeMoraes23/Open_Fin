@@ -543,12 +543,13 @@ def fig_hhi():
             ax.plot(s["date"], s["hhi"], lw=1.5, label=ph)
     ax.axhline(1500, ls="--", color="0.6", lw=0.8)
     ax.set_title("Transmitter concentration (HHI) over time — falling = more competitive")
-    ax.set_ylabel("HHI (among ranked majors)"); ax.legend(fontsize=8)
+    ax.set_ylabel("HHI (all institutions)"); ax.legend(fontsize=8)
     add_fig(save(fig, "c1_hhi.png"),
-            "Herfindahl–Hirschman index of transmitter (data-provider) weekly call volume among "
-            "the ranked majors, by phase. The dashed line marks the 1500 moderate-concentration "
-            "threshold; a falling HHI indicates declining concentration / rising competition.",
-            "competition_concentration (panel_3) from the dashboard ranking endpoint (scrape_11).")
+            "Herfindahl–Hirschman index of transmitter (data-provider) weekly call volume across "
+            "all participating institutions, by phase. The dashed line marks the 1500 "
+            "moderate-concentration threshold; a falling HHI indicates declining concentration / "
+            "rising competition.",
+            "competition_concentration (panel_3) from the per-institution pull (scrape_20).")
 
 
 def fig_cr_roles():
@@ -585,7 +586,7 @@ def fig_top_transmitters():
     ax.set_ylabel("% of ranked weekly calls"); ax.legend(fontsize=8, ncol=2)
     add_fig(save(fig, "c3_top_transmitters.png"),
             "Weekly market share of the six largest transmitters (data providers) in the "
-            "transactional-data phase, as a share of the ranked-majors total.",
+            "transactional-data phase, as a share of the phase's total weekly calls.",
             "competition_org_shares (panel_3).")
 
 
@@ -1547,10 +1548,11 @@ def assemble_md() -> str:
     parts.append(stat_reports())
 
     parts.append("## 9. Competition & market structure (Open Finance)\n")
-    parts.append("Using per-institution weekly call volumes (the dashboard ranks the top ~20 "
-                 "institutions each week), we measure how concentrated Open Finance data-sharing is "
-                 "and how it evolves. **Headline: transactional transmitter concentration has fallen "
-                 "(HHI and CR4 both declining) — Open Finance is becoming *more* competitive.**\n")
+    parts.append("Using per-institution weekly call volumes for the **full participant roster** "
+                 "(every institution, pulled individually — not a top-20 ranking), we measure how "
+                 "concentrated Open Finance data-sharing is and how it evolves. **Headline: "
+                 "transactional transmitter concentration has fallen (HHI and CR4 both declining) "
+                 "— Open Finance is becoming *more* competitive.**\n")
     parts.append("**Concentration trend (first vs last observed week):**\n")
     parts.append(stat_conc_trend())
     parts.append(F("c1_"))
@@ -1564,9 +1566,11 @@ def assemble_md() -> str:
     parts.append(stat_growth())
     parts.append("**Which products drive volume:**\n")
     parts.append(F("c4_"))
-    parts.append("\n*Coverage note: the ranking exposes the top ~20 institutions per week, so HHI/CR "
-                 "are computed among these ranked majors; `coverage_pct` in competition_concentration "
-                 "reports their share of the week's total calls.*\n")
+    parts.append("\n*Coverage note: since the Phase-C rewrite (scrape_20) these are population "
+                 "concentration measures over every participating institution, so `coverage_pct` in "
+                 "competition_concentration sits at ~100 and serves only as a scrape-integrity check "
+                 "against the national evolution panel. Earlier vintages of this section computed "
+                 "HHI/CR among the top ~20 ranked institutions and are not level-comparable.*\n")
 
     parts.append("## 10. Macroeconomic context — GDP, employment, inflation, public debt\n")
     parts.append("To place the credit/debt findings in their macro backdrop, we added the standard "

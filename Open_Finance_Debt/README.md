@@ -25,12 +25,19 @@ Confirmed working (HTTP `200`, `POST`, JSON):
 | `/api/organisations` | `{"role":"client","phase":"open-data","collection":"opendata"}` | participants (role = `client` or `server`) |
 | `/api/updated-at` | `{"pathname":"/open-data/api-requests/evolution"}` | last-updated timestamp |
 
-These are **filter / metadata** routes. The actual **time-series metrics** behind
-each chart are **not** served by a separate JSON endpoint — Phase A discovery
-confirmed they are **server-rendered into the page's Next.js RSC flight payload**
-(`self.__next_f.push([1,"…"])`). See **[DISCOVERY.md](DISCOVERY.md)** for the
-confirmed data location, schema, route inventory, and the exact filter payloads.
-Scraping is split into two phases accordingly.
+Those are the **filter / metadata** routes. The **time-series metrics** come from
+`POST /api/api-requests`, which is public and no-auth like the rest. It fires only
+on interaction (the first paint is server-rendered into the Next.js RSC flight),
+which is why Phase-A's initial-load capture missed it — but everything is pullable
+browser-free by replaying it.
+
+Its full request body (recovered from the client bundle and the server's Zod
+validator) is `{axis, phase, dates, role, apis, endpoints, transmitters,
+receivers, status}`. The `transmitters` / `receivers` filters are the important
+ones: they return any single institution's series, which is how the per-institution
+panels, the bilateral network and the endpoint tensor are built. See
+**[DISCOVERY.md](DISCOVERY.md)** — Phase A/B for the route inventory, **Phase C**
+for the complete schema, verified compositions, and roster/catalog sizes.
 
 ---
 
@@ -54,23 +61,35 @@ inventory** — see [DISCOVERY.md](DISCOVERY.md). The chart data is in the page'
 flight payload, not a separate endpoint; one open item remains (the date-range URL
 param keys), to be resolved with a single browser interaction before the bulk pull.
 
-### Phase B — Bulk pull → [`scrape_2_pull_dashboard.py`](scrape_2_pull_dashboard.py) *(stub; built next round)*
+### Phase B — Bulk pull → [`scrape_2_pull_dashboard.py`](scrape_2_pull_dashboard.py) … [`scrape_5`](scrape_5_monitoring.py)
 
-Pull each `(phase, section)` page over the full date range with `requests`/`aiohttp`
-(no browser), extract the embedded RSC `{"data":[…]}` array, and normalize it:
+Replay the metrics endpoints browser-free over the full weekly grid (every Friday
+since the data start, passed as an explicit `dates` list), archive each raw
+response under `raw/<phase>/`, and normalize into tidy panels in `processed/` as
+CSV + Parquet. Covers api-requests (evolution / status / rankings), consents,
+funnels (one Playwright step for the Server-Action hash) and the monitoring
+snapshot. All dashboard pages are covered.
 
-1. **Enumerate filters** from the metadata routes:
-   `/api/apis` (per phase) → `/api/endpoints` (per phase+api) →
-   `/api/organisations` (per phase+role).
-2. **Walk the full surface** — the Cartesian product of:
-   - **phases:** `open-data`, `transactional-data`, `payment-initiation`
-   - **sections:** `api-requests/evolution`, `ranking/apis`,
-     `ranking/transmitters`, `ranking/receivers`, `consents`,
-     `availability/performance` *(actual set per phase comes from discovery)*
-   - **APIs / endpoints / organisations / roles**, and the **full date range**
-     (windowed / paginated).
-3. **Archive** each raw response to `raw/<phase>/<section>/<filter-hash>.json`.
-4. **Normalize** into tidy panels in `processed/` as CSV (repo default) + Parquet.
+### Phase C — Full-filter pull → [`scrape_20`](scrape_20_of_institution_panel.py) · [`scrape_21`](scrape_21_of_network.py) · [`scrape_22`](scrape_22_of_endpoint_tensor.py)
+
+Phase B used `{axis, dates, phase, role}` and read institution volumes off the
+`axis=organisation` ranking — which the server caps at **20 rows per week**. Phase C
+(2026-08) recovered the rest of the schema and removes that ceiling:
+
+1. **Enumerate the roster** from `/api/organisations` (88/89/150 transmitters,
+   0/46/60 receivers by phase) and the catalogs from `/api/apis` + `/api/endpoints`
+   (32 APIs, 137 endpoints).
+2. **Pull each institution individually** with a `transmitters`/`receivers` filter —
+   full weekly history in one request per institution (`scrape_20`).
+3. **Cross the two org filters** for the directed bilateral network — who shares
+   data with whom, weekly (`scrape_21`).
+4. **Cross org × `endpoints`** for the institution × endpoint × week tensor,
+   classified into credit-browsing vs credit-detail vs consent/identity/... by
+   [`utils/endpoint_semantics.py`](utils/endpoint_semantics.py) (`scrape_22`).
+
+All three checkpoint into shards (resumable), archive raw JSONL, retry and report
+misses rather than dropping them, and run at low process priority with a RAM-aware
+pause gate ([`utils/resource_guard.py`](utils/resource_guard.py)).
 
 ---
 
