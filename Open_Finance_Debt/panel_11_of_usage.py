@@ -24,9 +24,15 @@ Cross-sectional (mean 2023-26) + quarterly. Mapped to `cnpj_root` (of_participat
 
 CAVEAT: measured 2023→ only (dashboard history) — post the 2021 rollout; a post-treatment institution trait.
 
+NOTE (2026-08, Phase C): of_org_week is now the FULL institution roster (scrape_20), so the shares
+above are genuinely national — previously the denominator was the ~20 ranked institutions, which
+also made `consent_gated_ratio` degenerate (an org ranked in one phase but not the other scored a
+hard 0 or 1). Orgs are keyed on the dashboard `org_id` UUID, carried into both outputs, because
+legal names are not unique across the full roster.
+
 Outputs: processed/of_usage_institution.csv (1 row/org), processed/of_usage_institution_q.csv (org×quarter)
 
-Usage (from Open-Finance/Code/, after scrape_11 + panel_8):
+Usage (from Open-Finance/Code/, after scrape_20 + panel_8):
     python Open_Finance_Debt/panel_11_of_usage.py
 """
 from __future__ import annotations
@@ -79,9 +85,12 @@ def main() -> None:
     ow["share"] = ow["total"] / ow["natl"]
 
     td = ow[ow["phase"] == "transactional-data"]
+    # key everything on the dashboard's org_id UUID (stable) and attach the display
+    # name once; with the full roster (scrape_20) legal names are not unique.
+    names = ow.drop_duplicates("org_id").set_index("org_id")["organisation"]
 
     def org_agg(df, role, pref):
-        g = df[df["role"] == role].groupby("organisation").agg(
+        g = df[df["role"] == role].groupby("org_id").agg(
             **{f"{pref}_share": ("share", "mean"),
                f"{pref}_vol": ("total", "mean")}).reset_index()
         g[f"{pref}_logvol"] = np.log(g[f"{pref}_vol"].where(g[f"{pref}_vol"] > 0))
@@ -91,14 +100,15 @@ def main() -> None:
     tran = org_agg(td, "server", "usage_transmitter")
 
     # consent-gated ratio: transactional-data vs (open-data + transactional-data), both roles pooled
-    vol = ow.groupby(["organisation", "phase"])["total"].sum().unstack(fill_value=0)
+    vol = ow.groupby(["org_id", "phase"])["total"].sum().unstack(fill_value=0)
     cg = pd.DataFrame(index=vol.index)
     tdv = vol.get("transactional-data", 0.0)
     odv = vol.get("open-data", 0.0)
     cg["consent_gated_ratio"] = tdv / (tdv + odv).replace(0, np.nan)
     cg = cg.reset_index()
 
-    cs = recv.merge(tran, on="organisation", how="outer").merge(cg, on="organisation", how="left")
+    cs = recv.merge(tran, on="org_id", how="outer").merge(cg, on="org_id", how="left")
+    cs["organisation"] = cs["org_id"].map(names)
 
     # credit-product breadth (of_products_index, group == credit)
     try:
@@ -112,11 +122,13 @@ def main() -> None:
     except Exception as exc:
         log.warning("credit-product merge skipped: %s", exc)
 
-    # CNPJ from the directory-based crosswalk (panel_12) — clean org→CNPJ, not fuzzy names
+    # CNPJ from the directory-based crosswalk (panel_12), joined on the dashboard's
+    # org_id UUID rather than the display name: since scrape_20 the panel covers the
+    # FULL participant roster (~400 orgs), where near-duplicate legal names collide.
     xw = pd.read_csv(PROC / "of_org_cnpj.csv", dtype={"cnpj_root": str})
-    org2cnpj = (xw.dropna(subset=["cnpj_root"]).drop_duplicates("organisation")
-                .set_index("organisation")["cnpj_root"].str.replace(r"\D", "", regex=True).str.zfill(8))
-    cs["cnpj_root"] = cs["organisation"].map(org2cnpj)
+    id2cnpj = (xw.dropna(subset=["cnpj_root"]).drop_duplicates("org_id")
+               .set_index("org_id")["cnpj_root"].str.replace(r"\D", "", regex=True).str.zfill(8))
+    cs["cnpj_root"] = cs["org_id"].map(id2cnpj)
     # attributes (segment/mandatory/hq) still from panel_8 by name
     part = pd.read_csv(PROC / "of_participation_institution.csv")
     part["norm"] = part["organisation"].map(_norm)
@@ -129,11 +141,12 @@ def main() -> None:
 
     # quarterly org × quarter (transactional-data client share/vol)
     tdc = td[td["role"] == "client"]
-    q = tdc.groupby(["organisation", "yq"]).agg(
+    q = tdc.groupby(["org_id", "yq"]).agg(
         usage_receiver_share=("share", "mean"), vol=("total", "mean")).reset_index()
     q["usage_receiver_logvol"] = np.log(q["vol"].where(q["vol"] > 0))
     q = q.drop(columns="vol")
-    q["cnpj_root"] = q["organisation"].map(org2cnpj)
+    q["organisation"] = q["org_id"].map(names)
+    q["cnpj_root"] = q["org_id"].map(id2cnpj)
     q.to_csv(PROC / "of_usage_institution_q.csv", index=False, encoding="utf-8")
 
     log.info("wrote of_usage_institution (%d orgs) + of_usage_institution_q (%d org-quarters)",

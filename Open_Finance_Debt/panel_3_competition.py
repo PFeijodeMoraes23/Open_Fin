@@ -10,9 +10,12 @@ From of_org_week / of_api_week (scrape_11) builds the competition layer:
   * transmitter (server) vs receiver (client) volume over time
   * per-institution growth (first vs last observed week)
 
-CAVEAT: the dashboard ranks the TOP ~20 institutions per week, so HHI/CR are computed
-*among the ranked majors*; `coverage_pct` reports the ranked share of the week's total
-(from the evolution panel), i.e. how much of the market the majors represent.
+NOTE (2026-08, Phase C): `of_org_week` is now the FULL institution universe, pulled
+per-institution by scrape_20 via the transmitters/receivers filters — not the old
+top-20 ranking. HHI/CR4/CR8 are therefore population values, not "among the ranked
+majors", and they are mechanically lower than the pre-Phase-C series (bigger
+denominator, ~400 tail institutions added). `coverage_pct` should now sit at ~100
+and is kept only as a scraper-integrity check against the evolution panel.
 
 Outputs (processed/):
     competition_concentration.csv      date, phase, role, n_orgs, hhi, cr4, cr8, top_org,
@@ -93,6 +96,14 @@ def main() -> None:
         e = pd.read_csv(evo, parse_dates=["date"])[["phase", "date", "total"]].rename(columns={"total": "week_total"})
         conc = conc.merge(e, on=["phase", "date"], how="left")
         conc["coverage_pct"] = 100 * conc["ranked_total"] / conc["week_total"]
+        # Phase C: the panel is the full universe, so this must be ~100. Anything
+        # outside [95, 105] means the per-institution pull is incomplete.
+        off = conc["coverage_pct"].dropna()
+        off = off[(off < 95) | (off > 105)]
+        if len(off):
+            log.warning("coverage_pct outside [95,105] for %d (week,phase,role) rows "
+                        "(min %.1f, max %.1f) — check scrape_20 completeness",
+                        len(off), off.min(), off.max())
     conc = conc.rename(columns={"n": "n_orgs", "top": "top_org"}).sort_values(["phase", "role", "date"])
     conc.to_csv(PROC / "competition_concentration.csv", index=False, encoding="utf-8")
     log.info("concentration: %d (week,phase,role) rows", len(conc))

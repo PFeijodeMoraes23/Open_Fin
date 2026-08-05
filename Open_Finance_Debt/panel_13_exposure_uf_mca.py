@@ -113,8 +113,11 @@ def main() -> None:
     # --- institution OpFin intensity (panel_11 usage; mandatory flag) --------------------------
     usage = pd.read_csv(PROC / "of_usage_institution.csv")
     usage["cnpj_root"] = _root8(usage["cnpj_root"])
+    # SUM (not max) across the dashboard orgs sharing one CNPJ root: since scrape_20
+    # the panel is the full roster, so conglomerates legitimately appear as several
+    # entities and their usage must aggregate, not be represented by the largest.
     oi = usage.groupby("cnpj_root").agg(
-        usage=("usage_receiver_share", "max"),
+        usage=("usage_receiver_share", "sum"),
         of_mandatory=("mandatory_s1s2", "max"),
     ).reset_index()
     oi["usage"] = oi["usage"].fillna(0.0)

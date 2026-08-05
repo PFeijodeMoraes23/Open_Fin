@@ -105,8 +105,10 @@ def build():
     # (2) usage by cnpj_root (directory-based, panel_11 + panel_12)
     us = pd.read_csv(PROC / "of_usage_institution.csv", dtype={"cnpj_root": str})
     us["cnpj_root"] = us["cnpj_root"].str.replace(r"\D", "", regex=True).str.zfill(8)
-    c2u = (us.dropna(subset=["cnpj_root"]).drop_duplicates("cnpj_root")
-           .set_index("cnpj_root")["usage_receiver_share"])
+    # SUM across dashboard orgs sharing a CNPJ root — with the full roster (scrape_20)
+    # conglomerates appear as several entities; keeping only the largest would
+    # understate their dose.
+    c2u = (us.dropna(subset=["cnpj_root"]).groupby("cnpj_root")["usage_receiver_share"].sum())
     d["usage"] = d["cnpj_root"].map(c2u).fillna(0.0)
     sd = d.loc[d["usage"] > 0, "usage"].std()
     d["usage_z"] = d["usage"] / (sd if sd and sd > 0 else 1.0)
