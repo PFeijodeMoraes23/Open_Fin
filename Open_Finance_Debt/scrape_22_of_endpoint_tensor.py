@@ -318,7 +318,10 @@ def main() -> None:
                          "discovery is capped at each org's top 20 endpoints)")
     ap.add_argument("--min-alltime", type=int, default=1,
                     help="with --only-discovered, skip endpoints below this all-time total")
-    ap.add_argument("--concurrency", type=int, default=12)
+    ap.add_argument("--concurrency", type=int, default=3,
+                    help="in-flight requests. With --max-rps binding, extra concurrency "
+                         "buys NO throughput and only raises instantaneous server load; "
+                         "conc 2 measured FASTER than 4 (fewer 504 retries).")
     ap.add_argument("--start", default=None)
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--smoke", action="store_true", help="probe + one org, then exit")

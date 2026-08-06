@@ -415,7 +415,10 @@ def main() -> None:
     ap.add_argument("--phases", nargs="*", default=list(dh.PHASES))
     ap.add_argument("--stages", default=",".join(ALL_STAGES),
                     help=f"comma list among {ALL_STAGES}")
-    ap.add_argument("--concurrency", type=int, default=12)
+    ap.add_argument("--concurrency", type=int, default=3,
+                    help="in-flight requests. With --max-rps binding, extra concurrency "
+                         "buys NO throughput and only raises instantaneous server load; "
+                         "conc 2 measured FASTER than 4 (fewer 504 retries).")
     ap.add_argument("--start", default=None, help="grid start YYYY-MM-DD (default 2022-01-01)")
     ap.add_argument("--dry-run", action="store_true", help="print the request plan and exit")
     ap.add_argument("--smoke", action="store_true",

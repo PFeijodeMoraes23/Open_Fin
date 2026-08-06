@@ -53,13 +53,21 @@ DATA_START = dt.date(2022, 1, 1)        # safely before the earliest phase (2023
 # So chunk per axis: one request per entity for the cheap axis=date (which is the bulk of
 # the work — every per-institution, pair and tensor series), and small chunks for the
 # heavy aggregate axes, which are only a few hundred calls in total.
-# Measured 2026-08-06, axis=date, one transmitter, 2 trials each — there is a CLIFF:
-#     dates:   60        100       120           160/239
-#     time:  0.6-2.6s  1.4-1.5s  15.5-17.6s   >60s -> HTTP 504
-# 100 is the last size that is both fast and reliable; 120 costs 10x for 20% more
-# coverage, and beyond that the gateway times out. Do not raise this.
-MAX_DATES_PER_REQUEST = 100        # axis=date
-HEAVY_AXIS_MAX_DATES = 60          # status/api/endpoint/organisation: more work per date
+# Server cost scales with the number of DATA-BEARING dates in the request, not the raw
+# date count. This bit us on 2026-08-06: an early calibration used Fridays from 2022-01-01,
+# almost all of which predate any data and are nearly free to serve, and suggested 100
+# dates/request was fine (1.4 s). Once PHASE_DATA_START trimmed the grid to weeks that
+# actually contain data, the same 100-date request became a 504.
+#
+# Controlled test on the real transactional grid (192 data-bearing Fridays, 25 orgs):
+#     conc 12, chunk 100 ->  3/25 ok, 22 x HTTP 504
+#     conc  4, chunk 100 ->  6/25 ok, 19 x HTTP 504
+#     conc  4, chunk  60 -> 25/25 ok,  0 failures
+#     conc  2, chunk  60 -> 25/25 ok,  0 failures (and FASTER: 169 s vs 231 s)
+# Chunk size is the driver; concurrency is not. 60 is safe for every axis, so there is no
+# longer a per-axis split. Do NOT raise this without re-testing on a data-bearing grid.
+MAX_DATES_PER_REQUEST = 60
+HEAVY_AXIS_MAX_DATES = 60
 HEAVY_AXES = ("status", "api", "endpoint", "organisation")
 
 # First week each phase actually has data (DISCOVERY.md), minus a safety margin. Probing
