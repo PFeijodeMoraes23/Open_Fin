@@ -194,7 +194,7 @@ async def _org_batch(session, sem, store: ShardStore, key: str, axis: str,
 
 
 async def run_org_stages(meta: dict, stages: list[str], store: ShardStore,
-                         concurrency: int, dates: list[str], gate=None) -> list[str]:
+                         concurrency: int, dates_by_phase: dict, gate=None) -> list[str]:
     """org / status / apimix — batched per (phase, role); returns failed shard keys."""
     axis_of = {"org": "date", "status": "status", "apimix": "api"}
     prefix_of = {"org": "org_week", "status": "org_status", "apimix": "org_apimix"}
@@ -220,7 +220,8 @@ async def run_org_stages(meta: dict, stages: list[str], store: ShardStore,
         for i, (key, axis, phase, role, batch) in enumerate(todo, 1):
             if gate:
                 await gate.await_ok()          # yield to the machine's priority jobs
-            ok = await _org_batch(session, sem, store, key, axis, phase, role, batch, dates)
+            ok = await _org_batch(session, sem, store, key, axis, phase, role, batch,
+                                  dates_by_phase[phase])
             if not ok:
                 failed_keys.append(key)
             if i % 5 == 0 or i == len(todo):
