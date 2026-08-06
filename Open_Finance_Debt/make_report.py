@@ -1569,8 +1569,11 @@ def assemble_md() -> str:
     parts.append("\n*Coverage note: since the Phase-C rewrite (scrape_20) these are population "
                  "concentration measures over every participating institution, so `coverage_pct` in "
                  "competition_concentration sits at ~100 and serves only as a scrape-integrity check "
-                 "against the national evolution panel. Earlier vintages of this section computed "
-                 "HHI/CR among the top ~20 ranked institutions and are not level-comparable.*\n")
+                 "against the national evolution panel. Earlier vintages computed HHI/CR among the "
+                 "top ~20 ranked institutions; the levels are nonetheless close, because that ranked "
+                 "set already accounted for ~100% of call volume — the additional institutions are "
+                 "numerous but individually tiny. The full roster matters for the extensive margin "
+                 "(participation, entry timing) rather than for the share-weighted indices.*\n")
 
     parts.append("## 10. Macroeconomic context — GDP, employment, inflation, public debt\n")
     parts.append("To place the credit/debt findings in their macro backdrop, we added the standard "

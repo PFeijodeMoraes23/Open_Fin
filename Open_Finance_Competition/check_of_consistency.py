@@ -44,10 +44,19 @@ results: list[tuple[str, str, float | None, str]] = []   # (check, verdict, wors
 
 
 def _load(name: str) -> pd.DataFrame | None:
+    """Load a panel and normalise `date` to an ISO string.
+
+    Panels are written by different scripts: some store dates as datetime.date
+    objects in parquet, others as strings. Without normalising, join keys silently
+    fail to overlap and every check degrades to SKIP.
+    """
     for ext in (".parquet", ".csv"):
         p = PROC / f"{name}{ext}"
         if p.exists():
-            return pd.read_parquet(p) if ext == ".parquet" else pd.read_csv(p)
+            df = pd.read_parquet(p) if ext == ".parquet" else pd.read_csv(p)
+            if "date" in df.columns:
+                df["date"] = pd.to_datetime(df["date"], errors="coerce").dt.strftime("%Y-%m-%d")
+            return df
     return None
 
 

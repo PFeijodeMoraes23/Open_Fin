@@ -99,10 +99,14 @@ pause gate ([`utils/resource_guard.py`](utils/resource_guard.py)).
 Open_Finance_Debt/
 ├── utils/
 │   ├── paths.py          # OPEN_FINANCE anchor + RAW/PROCESSED/LOGS/MANIFEST_DIR
-│   ├── dashboard.py      # shared HTTP client (endpoints, fridays, action replay, RSC)
+│   ├── dashboard.py      # shared HTTP client (sync + async, Phase-C payload builder, RSC)
+│   ├── of_shards.py      # shard checkpoint/resume, raw JSONL, atomic output writes
+│   ├── endpoint_semantics.py  # endpoint -> semantic category / credit-relevance (--self-test)
+│   ├── resource_guard.py # low priority + RAM-aware pause gate (yield to priority jobs)
 │   └── venv_guard.py     # re-exec under project .venv if present
-├── raw/                  # gitignored — archived API responses + _manifest/
-├── processed/            # gitignored — tidy CSV/Parquet panels
+├── reference/            # COMMITTED — of_timeline.csv, of_endpoint_catalog.csv
+├── raw/                  # gitignored — archived API responses + _manifest/ + of_panel/
+├── processed/            # gitignored — tidy CSV/Parquet panels + _ofNN_parts/ shards
 ├── logs/                 # gitignored — rotating run logs
 ├── scrape_1_discover_endpoints.py   # Phase A — endpoint discovery (Playwright)
 ├── scrape_2_pull_dashboard.py       # dashboard api-requests: evolution, status, rankings
@@ -114,7 +118,10 @@ Open_Finance_Debt/
 ├── scrape_8_of_products.py          # OF per-institution credit/investments/channels APIs
 ├── scrape_9_bcb_scr.py              # BCB SCR.data full credit-registry download
 ├── scrape_10_of_reports.py          # pre-2023 aggregate metrics from OF report PDFs
-├── scrape_11_competition.py         # institution×week + api×week volumes (for competition metrics)
+├── scrape_11_competition.py         # DEPRECATED (top-20 capped) -> scrape_20
+├── scrape_20_of_institution_panel.py # full-roster per-institution volumes/status/API mix + catalog
+├── scrape_21_of_network.py          # bilateral transmitter × receiver weekly matrix
+├── scrape_22_of_endpoint_tensor.py  # institution × endpoint × week tensor
 ├── scrape_12_ibge_macro.py          # IBGE SIDRA: municipal GDP (5938) + metro-region IPCA (7060)
 ├── scrape_13_employment.py          # BigQuery/Base dos Dados: municipal RAIS + CAGED employment
 ├── panel_1_scr_aggregates.py        # SCR.data -> carteira/inadimplência by UF/cliente/modalidade
@@ -172,8 +179,20 @@ python Open_Finance_Debt/panel_2_endividamento_uf.py      # constructed debt-to-
 # assemble the master macro panel at MCA×year (after scrape_6/12/13 + panel_2)
 python Open_Finance_Debt/panel_4_macro_mca.py             # GDP + employment + UF debt + national controls
 
-# competition / market structure (from the dashboard rankings)
-python Open_Finance_Debt/scrape_11_competition.py         # institution×week + api×week volumes
+# --- the whole dashboard chain, orchestrated (preferred) --------------------
+# Timed start + RAM watchdog: runs at BELOW_NORMAL priority and pauses itself
+# whenever free RAM drops, so the machine's priority jobs are never squeezed.
+python Open_Finance_Competition/run_of_dashboard_scrapes.py --list
+python Open_Finance_Competition/run_of_dashboard_scrapes.py --not-before 2026-08-06T01:00
+python Open_Finance_Competition/run_of_dashboard_scrapes.py --from 7   # resume mid-pipeline
+
+# --- or the Phase-C scrapers individually -----------------------------------
+python Open_Finance_Debt/scrape_20_of_institution_panel.py   # full-roster institution panels (~1.6k req)
+python Open_Finance_Debt/scrape_21_of_network.py             # bilateral network (~13.1k req)
+python Open_Finance_Debt/scrape_22_of_endpoint_tensor.py     # endpoint tensor (~7k req)
+# each supports --smoke, --dry-run, --fresh and resumes from shards on re-run
+
+# competition / market structure (from the full per-institution panel)
 python Open_Finance_Debt/panel_3_competition.py           # HHI / CR4-CR8 / shares / ranks / growth
 
 # single self-contained report — writes to  ../Drafts/Open_Finance_Debt/  (OUTSIDE the Code repo)
@@ -206,6 +225,26 @@ python Open_Finance_Debt/make_report.py                   # -> REPORT_OPFIN.md +
 Weekly history coverage: open-data 2023-11-17→2026-06-26, transactional-data
 2023-01-06→2026-05-29, payment-initiation 2023-05-26→2026-05-29. IT-services is a rolling
 ~90-day snapshot (rows accumulate across re-runs).
+
+### Phase C outputs (`processed/`, gitignored — see DISCOVERY.md §Phase C)
+
+| Panel | Grain | Columns | Source |
+| --- | --- | --- | --- |
+| `of_org_week` *(replaces the truncated version)* | institution × week | phase, role, org_id, organisation, date, total | scrape_20 |
+| `of_org_status_week` | institution × week × status | + status_code, count | scrape_20 |
+| `of_org_api_mix` | institution × API (all-time) | + api_id, api_name, total_alltime, share_within_org | scrape_20 |
+| `of_api_week` *(replaces)* | API × week | phase, date, api_id, api_name, total | scrape_20 |
+| `of_endpoint_week` *(replaces)* | endpoint × role × week, all phases | + endpoint_id, endpoint, api_group | scrape_20 |
+| `of_pair_week` / `of_pair_totals` | **transmitter × receiver × week** | transmitter_id/name, receiver_id/name, total | scrape_21 |
+| `of_org_endpoint_week` / `_alltime` | institution × endpoint × week | + endpoint_id, endpoint, total, resolution | scrape_22 |
+| `reference/of_endpoint_catalog.csv` *(committed)* | endpoint | semantic_category, credit_relevant, alltime_total, rank_in_phase | scrape_20 |
+
+Institution coverage: 88 (open-data) / 89+46 (transactional) / 150+60 (payment-initiation)
+organisations, versus the ~20 per week the ranking exposed. Note the ranked top-20 already
+carried ~100% of call *volume* (`coverage_pct` median 100.0 on the old panel), so
+share-weighted indices (HHI, CR4) move little; the gain is on the **extensive margin** —
+genuine participation and onboarding dates, per-institution reliability, the bilateral
+network, and endpoint-level intensity — none of which existed before.
 
 ### Beyond the dashboard (BCB + per-institution open data)
 

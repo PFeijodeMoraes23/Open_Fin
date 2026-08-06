@@ -25,10 +25,11 @@ Cross-sectional (mean 2023-26) + quarterly. Mapped to `cnpj_root` (of_participat
 CAVEAT: measured 2023→ only (dashboard history) — post the 2021 rollout; a post-treatment institution trait.
 
 NOTE (2026-08, Phase C): of_org_week is now the FULL institution roster (scrape_20), so the shares
-above are genuinely national — previously the denominator was the ~20 ranked institutions, which
-also made `consent_gated_ratio` degenerate (an org ranked in one phase but not the other scored a
-hard 0 or 1). Orgs are keyed on the dashboard `org_id` UUID, carried into both outputs, because
-legal names are not unique across the full roster.
+above are genuinely national. The denominator barely moves (the ~20 ranked institutions already
+held ~100% of volume), but the panel gains the long tail of small participants — which is what
+`consent_gated_ratio` needed: previously an org ranked in one phase but not the other scored a
+hard 0 or 1 purely from ranking membership. Orgs are keyed on the dashboard `org_id` UUID, carried
+into both outputs, because legal names are not unique across the full roster.
 
 Outputs: processed/of_usage_institution.csv (1 row/org), processed/of_usage_institution_q.csv (org×quarter)
 

@@ -30,7 +30,53 @@ from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_excep
 
 BASE_URL = "https://dashboard.openfinancebrasil.org.br"
 DATA_START = dt.date(2022, 1, 1)        # safely before the earliest phase (2023-01-06)
-MAX_DATES_PER_REQUEST = 250             # server rejects very large dates[] payloads
+
+# Chunk size for dates[]. Server latency is SUPER-LINEAR in the number of dates.
+# Measured 2026-08-05 (axis=date, one transmitter, transactional-data):
+#
+#     dates:    1     25     40     60     80    100    120    239
+#     time:  0.30s  0.26s  0.29s  0.41s  0.88s  1.44s  2.23s  11.69s
+#
+# Chunking small looks like a 7x speedup per entity — BUT the binding constraint is not
+# latency, it is the CloudFront WAF in front of the dashboard, whose rate rule counts
+# REQUESTS. On 2026-08-06 a run at ~8 req/s (chunk=60, concurrency 12) was blocked with
+# HTTP 403 "Request blocked" site-wide for ~4 minutes. Small chunks multiply the request
+# count (239 dates -> 4 requests per entity) and are therefore the WRONG trade: they make
+# each call cheaper for their servers and much more expensive for their rate limiter.
+#
+# Default back to one request per entity. Combined with RateLimiter below, total wall
+# time is now set by request COUNT / max_rps, so fewer-and-heavier wins outright.
+# ...BUT the chunk size cannot be uniform: the aggregate axes do far more server-side work
+# per date and time out on a large grid. Measured 2026-08-06 on the full 239-Friday grid:
+#     axis=date   -> HTTP 200 in 11.7 s
+#     axis=status -> HTTP 504 Gateway Timeout after 30 s   (server gives up)
+# So chunk per axis: one request per entity for the cheap axis=date (which is the bulk of
+# the work — every per-institution, pair and tensor series), and small chunks for the
+# heavy aggregate axes, which are only a few hundred calls in total.
+# Measured 2026-08-06, axis=date, one transmitter, 2 trials each — there is a CLIFF:
+#     dates:   60        100       120           160/239
+#     time:  0.6-2.6s  1.4-1.5s  15.5-17.6s   >60s -> HTTP 504
+# 100 is the last size that is both fast and reliable; 120 costs 10x for 20% more
+# coverage, and beyond that the gateway times out. Do not raise this.
+MAX_DATES_PER_REQUEST = 100        # axis=date
+HEAVY_AXIS_MAX_DATES = 60          # status/api/endpoint/organisation: more work per date
+HEAVY_AXES = ("status", "api", "endpoint", "organisation")
+
+# First week each phase actually has data (DISCOVERY.md), minus a safety margin. Probing
+# back to 2022-01-01 added ~50 empty Fridays per entity — enough to push every series
+# from 2 chunks to 3, i.e. +50% requests for guaranteed-empty weeks.
+PHASE_DATA_START = {"open-data": dt.date(2023, 10, 1),          # data from 2023-11-17
+                    "transactional-data": dt.date(2022, 12, 1),  # data from 2023-01-06
+                    "payment-initiation": dt.date(2023, 4, 1)}   # data from 2023-05-26
+
+
+def phase_fridays(phase: str, d1: dt.date | None = None) -> list[str]:
+    """Weekly Friday grid trimmed to the phase's own data history."""
+    return weekly_fridays(PHASE_DATA_START.get(phase, DATA_START), d1)
+
+
+def max_dates_for_axis(axis: str) -> int:
+    return HEAVY_AXIS_MAX_DATES if axis in HEAVY_AXES else MAX_DATES_PER_REQUEST
 
 HEADERS = {
     "content-type": "application/json",
@@ -67,8 +113,18 @@ def to_date(s):
        wait=wait_exponential(multiplier=1, min=2, max=20),
        retry=retry_if_exception_type((requests.RequestException, ValueError)))
 def post_json(path: str, payload: dict) -> list | dict:
-    """POST a JSON body to a dashboard API route and return parsed JSON."""
+    """POST a JSON body to a dashboard API route and return parsed JSON.
+
+    A 403 is the CloudFront WAF rate block, not a per-request error: sleep out the
+    cooldown rather than letting tenacity retry straight back into it.
+    """
+    import time
     r = requests.post(BASE_URL + path, json=payload, headers=HEADERS, timeout=90)
+    if r.status_code == 403:
+        print(f"WAF BLOCK (HTTP 403) on {path} — sleeping {WAF_COOLDOWN_SECONDS / 60:.0f} min "
+              f"before retrying. Lower the request rate.", flush=True)
+        time.sleep(WAF_COOLDOWN_SECONDS)
+        raise ValueError(f"WAF 403 on {path} (cooled down; retrying)")
     r.raise_for_status()
     if not r.headers.get("content-type", "").startswith("application/json"):
         raise ValueError(f"non-JSON response for {path} (status {r.status_code})")
@@ -82,9 +138,9 @@ def fetch_chunked(path: str, base_payload: dict, dates: list[str], merge_key: st
     key is unique so the merge is a plain concatenation.
     """
     merged: dict = {}
-    for i in range(0, len(dates), MAX_DATES_PER_REQUEST):
+    for chunk in chunk_dates(dates, base_payload.get("axis", "date")):
         payload = dict(base_payload)
-        payload["dates"] = dates[i:i + MAX_DATES_PER_REQUEST]
+        payload["dates"] = chunk
         rows = post_json(path, payload)
         for row in rows:
             key = row.get(merge_key)
@@ -162,9 +218,123 @@ AXES = ("api", "date", "endpoint", "status", "organisation")
 COLLECTION_API_REQUESTS = "api_requests_weekly"
 _UUID_RX = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F-]{20,30}")
 
+# The server caps AGGREGATE axes (organisation, endpoint — and presumably api) at 20
+# rows per response, filtered or not. Verified 2026-08-05: axis=endpoint on
+# transactional-data returned 20 of 74 endpoints (-10.1% of volume); axis=organisation
+# returns exactly 20 of 89. Never treat an aggregate-axis response as exhaustive —
+# enumerate the catalog/roster and pull entities explicitly with axis=date filters.
+AGGREGATE_AXIS_ROW_CAP = 20
+
+# Observed sizes as of 2026-08-05 (DISCOVERY.md §Phase C). PLANNING ONLY — used by
+# --dry-run so it needs no network; the scrapers always enumerate the live rosters
+# and catalogs at run time.
+ROSTER_SIZES = {("open-data", "server"): 88, ("open-data", "client"): 0,
+                ("transactional-data", "server"): 89, ("transactional-data", "client"): 46,
+                ("payment-initiation", "server"): 150, ("payment-initiation", "client"): 60}
+CATALOG_SIZES = {"open-data": {"apis": 14, "endpoints": 42},
+                 "transactional-data": {"apis": 15, "endpoints": 74},
+                 "payment-initiation": {"apis": 3, "endpoints": 21}}
+
 
 class FatalPayloadError(RuntimeError):
     """The server's Zod validator rejected the body — a payload bug. Never retry."""
+
+
+# --------------------------------------------------------------------------- #
+# Rate limiting + WAF-block cooldown
+#
+# The dashboard sits behind a CloudFront WAF with a rate-based rule. Exceeding it
+# returns HTTP 403 "Request blocked" for EVERY path (even the homepage) for a few
+# minutes. Observed 2026-08-06: ~8 req/s sustained tripped it; ~1.5 req/s is a safe
+# working rate. These two mechanisms are process-global so every scraper in a run
+# shares one budget, and one coroutine hitting a 403 parks all the others.
+# --------------------------------------------------------------------------- #
+DEFAULT_MAX_RPS = 1.5
+WAF_COOLDOWN_SECONDS = 420.0        # observed unblock ~4 min; wait longer to be safe
+
+
+class RateLimiter:
+    """Process-global async token bucket: at most `rps` requests per second."""
+
+    def __init__(self, rps: float = 0.0):
+        self.rps = rps
+        self._next = 0.0
+        self._lock = None
+        self._loop = None
+
+    def _get_lock(self):
+        import asyncio
+        loop = asyncio.get_running_loop()
+        if self._loop is not loop:          # each asyncio.run() has its own loop
+            self._lock = asyncio.Lock()
+            self._loop = loop
+        return self._lock
+
+    async def acquire(self) -> None:
+        if self.rps <= 0:
+            return
+        import asyncio
+        import time
+        async with self._get_lock():
+            now = time.monotonic()
+            wait = max(0.0, self._next - now)
+            self._next = max(now, self._next) + 1.0 / self.rps
+        if wait > 0:
+            await asyncio.sleep(wait)
+
+
+_LIMITER = RateLimiter(0.0)
+_WAF_BLOCKED_UNTIL = 0.0
+_LOG = None                 # set by set_logger() so warnings reach the scraper's log FILE
+
+
+def set_rate_limit(rps: float) -> None:
+    """Install the process-global request-rate ceiling (0 disables)."""
+    global _LIMITER
+    _LIMITER = RateLimiter(rps)
+
+
+def set_logger(log) -> None:
+    """Route this module's warnings into the caller's logger.
+
+    Without this, a WAF block detected inside a detached child process printed to a
+    stdout nobody was reading — the failure mode that made a 2026-08-06 stall
+    invisible for 25 minutes. Every scraper calls this at startup.
+    """
+    global _LOG
+    _LOG = log
+
+
+def _note_waf_block(log=None) -> None:
+    """Record a 403 and park every in-flight coroutine for the cooldown.
+
+    The cooldown is only EXTENDED by a 403 seen after the current window expires;
+    concurrent 403s from the same block must not keep pushing the deadline out (that
+    would stall the run indefinitely once a dozen coroutines each hit one).
+    """
+    global _WAF_BLOCKED_UNTIL
+    import time
+    now = time.monotonic()
+    if now < _WAF_BLOCKED_UNTIL:
+        return                                   # already cooling down for this block
+    _WAF_BLOCKED_UNTIL = now + WAF_COOLDOWN_SECONDS
+    msg = (f"WAF BLOCK (HTTP 403): rate limit tripped — pausing ALL requests for "
+           f"{WAF_COOLDOWN_SECONDS / 60:.0f} min. Lower --max-rps.")
+    target = log or _LOG
+    if target:
+        target.error(msg)
+    else:
+        print(msg, flush=True)
+
+
+async def _await_waf_cooldown() -> None:
+    import asyncio
+    import time
+    while True:
+        remaining = _WAF_BLOCKED_UNTIL - time.monotonic()
+        if remaining <= 0:
+            return
+        await asyncio.sleep(min(remaining, 15.0))
 
 
 def api_requests_payload(axis: str, phase: str, *, dates: list[str] | None = None,
@@ -234,9 +404,10 @@ def list_organisations(phase: str, role: str,
     return out
 
 
-def chunk_dates(dates: list[str]) -> list[list[str]]:
-    """Split a date grid into server-acceptable chunks (MAX_DATES_PER_REQUEST)."""
-    return [dates[i:i + MAX_DATES_PER_REQUEST] for i in range(0, len(dates), MAX_DATES_PER_REQUEST)]
+def chunk_dates(dates: list[str], axis: str = "date") -> list[list[str]]:
+    """Split a date grid into server-acceptable chunks, sized for the axis."""
+    n = max_dates_for_axis(axis)
+    return [dates[i:i + n] for i in range(0, len(dates), n)]
 
 
 # --------------------------------------------------------------------------- #
@@ -256,7 +427,7 @@ def _fatal_body(data) -> bool:
 
 
 async def apost_json(session, sem, path: str, payload: dict, *,
-                     max_attempts: int = 5, backoff: float = 1.5):
+                     max_attempts: int = 5, backoff: float = 1.5, log=None):
     """Async POST with jitter + exponential backoff. Raises — never a silent None.
 
     FatalPayloadError on a Zod rejection (HTTP 4xx or an {"errors":…} dict body,
@@ -271,12 +442,19 @@ async def apost_json(session, sem, path: str, payload: dict, *,
     for attempt in range(1, max_attempts + 1):
         delay = 0.0
         try:
+            await _await_waf_cooldown()          # a 403 anywhere parks everyone
+            await _LIMITER.acquire()             # process-global request-rate ceiling
             async with sem:
                 await asyncio.sleep(random.uniform(0.0, 0.15))       # politeness jitter
                 async with session.post(BASE_URL + path, json=payload) as r:
                     if r.status in (400, 422):
                         raise FatalPayloadError(f"{path} HTTP {r.status}: {(await r.text())[:400]}")
-                    if r.status == 429:
+                    if r.status == 403:
+                        # CloudFront WAF rate block — never hammer through it.
+                        _note_waf_block(log)
+                        last = RuntimeError(f"{path} HTTP 403 (WAF rate block)")
+                        delay = 0.0              # the cooldown above does the waiting
+                    elif r.status == 429:
                         delay = max(float(r.headers.get("retry-after") or 0), backoff ** attempt)
                         last = RuntimeError(f"{path} HTTP 429")
                     elif r.status != 200:
@@ -312,7 +490,7 @@ async def afetch_chunked(session, sem, base_payload: dict, dates: list[str],
     Callers never see the 250-Friday rollover (~Oct 2026).
     """
     merged: dict = {}
-    for chunk in chunk_dates(dates):
+    for chunk in chunk_dates(dates, base_payload.get("axis", "date")):
         payload = dict(base_payload)
         payload["dates"] = chunk
         rows = await apost_json(session, sem, "/api/api-requests", payload)

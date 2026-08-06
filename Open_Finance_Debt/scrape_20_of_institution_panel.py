@@ -125,22 +125,15 @@ def fetch_meta(phases: list[str], smoke: bool) -> dict:
         else:
             log.info("[meta] open-data client roster empty (expected: no receiver identity)")
 
-    # national all-time endpoint volumes per (phase, role) — feeds the catalog
-    for phase, role in ROLE_SLOTS:
-        if phase not in phases:
-            continue
-        rows = dh.fetch_chunked("/api/api-requests",
-                                dh.api_requests_payload("endpoint", phase, role=role),
-                                dates, merge_key="_id")
-        meta["national_endpoint"][(phase, role)] = rows
-        log.info("[meta] national endpoint all-time %s/%s: %d endpoints", phase, role, len(rows))
+    # NOTE: we deliberately do NOT use axis=endpoint to measure catalog volumes —
+    # aggregate axes are capped at 20 rows (dh.AGGREGATE_AXIS_ROW_CAP), so it would
+    # silently miss most of a 74-endpoint catalog. Catalog volumes are summed from
+    # the `national` stage instead, which enumerates every endpoint explicitly.
 
     (raw_dir / "meta_snapshot.json").write_text(
         json.dumps({"apis": meta["apis"],
                     "endpoints": meta["endpoints"],
-                    "rosters": {f"{p}/{r}": v for (p, r), v in meta["rosters"].items()},
-                    "national_endpoint": {f"{p}/{r}": v
-                                          for (p, r), v in meta["national_endpoint"].items()}},
+                    "rosters": {f"{p}/{r}": v for (p, r), v in meta["rosters"].items()}},
                    ensure_ascii=False, indent=1),
         encoding="utf-8")
     return meta
@@ -340,13 +333,26 @@ async def run_national(meta: dict, store: ShardStore, concurrency: int,
 # --------------------------------------------------------------------------- #
 # catalog (offline)
 # --------------------------------------------------------------------------- #
-def build_catalog(meta: dict) -> pd.DataFrame:
-    """Endpoint catalog: id, family, semantics, all-time volume (server view), rank."""
+def build_catalog(meta: dict, store: ShardStore) -> pd.DataFrame:
+    """Endpoint catalog: id, family, semantics, all-time volume, rank.
+
+    Volumes are summed from the `national` stage shards (which enumerate every
+    endpoint explicitly), NOT from an axis=endpoint call — that axis is capped at
+    20 rows and would leave most of the catalog at zero.
+    """
+    ep_panel = store.load_all("ep_week__*")
+    if ep_panel.empty:
+        log.warning("[catalog] no national endpoint panel yet — volumes will be 0 "
+                    "(run the 'national' stage first)")
+        vols: dict = {}
+    else:
+        srv = ep_panel[ep_panel["role"] == "server"]
+        use = srv if not srv.empty else ep_panel
+        vols = (use.groupby(["phase", "endpoint_id"])["total"].sum().to_dict())
+
     rows = []
     for phase, eps in meta["endpoints"].items():
-        vol = {int(r["_id"]): r.get("total", 0)
-               for r in meta["national_endpoint"].get((phase, "server"), [])
-               if r.get("_id") is not None}
+        vol = {eid: v for (ph, eid), v in vols.items() if ph == phase}
         for ep in eps:
             eid = int(ep["_id"])
             cat, credit = classify_endpoint(ep.get("label", ""), ep.get("group", ""), phase)
@@ -407,6 +413,9 @@ def main() -> None:
                     help="1 org / 1 api / 1 endpoint per slot; separate parts dir; no final outputs")
     ap.add_argument("--fresh", action="store_true", help="discard existing shards first")
     ap.add_argument("--max-miss", type=int, default=0)
+    ap.add_argument("--max-rps", type=float, default=dh.DEFAULT_MAX_RPS,
+                    help="process-wide request-rate ceiling (0 disables). The dashboard's "
+                         "CloudFront WAF blocked a ~8 req/s run on 2026-08-06; keep this low.")
     add_resource_args(ap)
     args = ap.parse_args()
     stages = [s for s in args.stages.split(",") if s]
@@ -415,6 +424,9 @@ def main() -> None:
         raise SystemExit(f"unknown stages: {sorted(bad)}")
 
     _setup_logging()
+    dh.set_logger(log)          # WAF/rate warnings must reach the log FILE
+    dh.set_rate_limit(args.max_rps)
+    log.info("request-rate ceiling: %s req/s", args.max_rps or "unlimited")
     import datetime as _dt
     d0 = _dt.date.fromisoformat(args.start) if args.start else None
     dates = dh.weekly_fridays(d0)
@@ -425,18 +437,20 @@ def main() -> None:
         log.info("--fresh: removed %d shards", n)
 
     if args.dry_run:
-        n_org = sum(len(dh.list_organisations(p, r)) for p, r in ROLE_SLOTS if p in args.phases) \
-            if not args.smoke else len([1 for p, r in ROLE_SLOTS if p in args.phases])
-        n_api = {"open-data": 14, "transactional-data": 15, "payment-initiation": 3}
-        n_ep = {"open-data": 42, "transactional-data": 74, "payment-initiation": 21}
-        api_req = sum(n_api[p] for p in args.phases)
-        ep_req = sum(n_ep[p] * (1 if p == "open-data" else 2) for p in args.phases)
+        # planning only — no network (see dh.ROSTER_SIZES / CATALOG_SIZES)
+        n_org = sum(n for (p, r), n in dh.ROSTER_SIZES.items() if p in args.phases)
+        api_req = sum(dh.CATALOG_SIZES[p]["apis"] for p in args.phases)
+        ep_req = sum(dh.CATALOG_SIZES[p]["endpoints"] *
+                     len([1 for pp, rr in ROLE_SLOTS
+                          if pp == p and dh.ROSTER_SIZES[(pp, rr)]]) for p in args.phases)
+        n_stage = len([s for s in stages if s in ("org", "status", "apimix")])
         print(f"[dry-run] weekly grid: {len(dates)} Fridays ({dates[0][:10]}..{dates[-1][:10]}), "
-              f"{len(dh.chunk_dates(dates))} chunk(s)")
-        print(f"[dry-run] org/status/apimix: {n_org} orgs x "
-              f"{len([s for s in stages if s in ('org', 'status', 'apimix')])} stage(s) "
-              f"= {n_org * len([s for s in stages if s in ('org', 'status', 'apimix')])} requests")
-        print(f"[dry-run] national: {api_req} api + {ep_req} endpoint requests; meta ~17")
+              f"{len(dh.chunk_dates(dates))} chunk(s) per entity")
+        print(f"[dry-run] org/status/apimix: {n_org} org-slots x {n_stage} stage(s) "
+              f"= {n_org * n_stage} requests")
+        print(f"[dry-run] national: {api_req} api + {ep_req} endpoint requests")
+        print(f"[dry-run] meta: ~{3 * len(args.phases) + len(dh.ROSTER_SIZES) + 1} requests")
+        print(f"[dry-run] TOTAL ~{n_org * n_stage + api_req + ep_req + 17} requests")
         print(f"[dry-run] shards -> {parts}")
         return
 
@@ -456,12 +470,14 @@ def main() -> None:
 
     n_miss = store.flush_misses()
     if failed:
-        log.error("FAILED shards after retry: %s (misses: %d -> _misses.json)", failed, n_miss)
-        if n_miss > args.max_miss:
+        log.error("FAILED shards after retry (%d): %s ... (%d individual misses -> _misses.json)",
+                  len(failed), failed[:5], n_miss)
+        if len(failed) > args.max_miss:
             raise SystemExit(2)
+        log.warning("continuing despite %d failed shards (--max-miss=%d)", len(failed), args.max_miss)
 
     if "catalog" in stages:
-        cat = build_catalog(meta)
+        cat = build_catalog(meta, store)
         ref = paths.DATA_ROOT / "reference"
         ref.mkdir(parents=True, exist_ok=True)
         if args.smoke:

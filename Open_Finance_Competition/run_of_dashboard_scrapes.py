@@ -222,7 +222,8 @@ def run_step(stage: int, script_dir: Path, script: str, extra: list[str],
                  "--pause-below-gb", str(cli.pause_below_gb),
                  "--resume-above-gb", str(cli.resume_above_gb),
                  "--cpu-pause-pct", str(cli.cpu_pause_pct),
-                 "--priority", cli.child_priority]
+                 "--priority", cli.child_priority,
+                 "--max-rps", str(cli.max_rps)]
         if cli.concurrency:
             args += ["--concurrency", str(cli.concurrency)]
         if cli.dry_run:
@@ -250,6 +251,11 @@ def main() -> int:
     ap.add_argument("--force", action="store_true", help="ignore --not-before")
     ap.add_argument("--dry-run", action="store_true", help="pass --dry-run to the new scrapers")
     ap.add_argument("--concurrency", type=int, default=None)
+    ap.add_argument("--max-rps", type=float, default=1.0,
+                    help="process-wide request-rate ceiling passed to every scraper. The "
+                         "dashboard sits behind a CloudFront WAF that blocked a ~8 req/s run "
+                         "on 2026-08-06; this machine's IP is SHARED, so a block would hit "
+                         "other people too. Keep this low.")
     ap.add_argument("--pause-below-gb", type=float, default=2.5)
     ap.add_argument("--resume-above-gb", type=float, default=3.5)
     ap.add_argument("--cpu-pause-pct", type=float, default=-1.0,

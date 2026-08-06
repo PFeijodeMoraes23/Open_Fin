@@ -49,6 +49,7 @@ try:
 except Exception:
     pass
 from utils import paths  # noqa: E402
+from utils import dashboard as dh  # noqa: E402
 
 import requests  # noqa: E402
 import pandas as pd  # noqa: E402
@@ -73,7 +74,11 @@ RANKINGS = [
 ]
 
 DATA_START = dt.date(2022, 1, 1)   # safely before the earliest phase (transactional 2023-01-06)
-MAX_DATES_PER_REQUEST = 250        # server rejects very large dates[] (≈2000 all-days fails)
+# Server latency is SUPER-LINEAR in len(dates): the full 239-Friday grid in one request
+# takes ~12 s for axis=date and long enough for axis=status to blow the 90 s timeout
+# (observed 2026-08-06). Chunking at 60 is ~7x faster overall — see the measurement table
+# in utils/dashboard.py, which owns this constant.
+MAX_DATES_PER_REQUEST = dh.MAX_DATES_PER_REQUEST
 
 log = logging.getLogger("pull")
 

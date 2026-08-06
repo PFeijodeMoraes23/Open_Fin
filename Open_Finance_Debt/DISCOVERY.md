@@ -206,14 +206,35 @@ entity comes from `axis=date` *filtered* to that entity, not from looping the ag
 `role` is **optional and irrelevant on bilateral calls**: pair volume is identical with
 `role` absent, `client`, or `server` (the two org filters already pin the direction).
 
-## The real "top-20 truncation"
+## The real "top-20 truncation" — it applies to EVERY aggregate axis
 
-`axis=organisation` is **hard-capped at 20 rows server-side** — filtered or not, with or
-without a transmitter filter. That cap, not a missing capability, is what limited
-`scrape_11`. It is bypassed entirely by enumerating the roster from `/api/organisations`
-and pulling each institution with a `transmitters`/`receivers` filter. Phase C keeps one
-use for it: `scrape_21 --smoke` cross-checks the capped counterparty ranking against
-individually filtered pair calls.
+The server caps **aggregate-axis responses at 20 rows**, filtered or not. Measured
+2026-05-29, transactional-data:
+
+| Axis | Universe | Rows returned | Volume captured |
+| --- | --- | --- | --- |
+| `organisation` (role=server) | 89 orgs | **20** | — |
+| `organisation` + a transmitter filter | 46 counterparties | **20** | — |
+| `endpoint` (role=client *and* role=server) | 74 endpoints | **20** | 6,357,601,623 of 7,069,680,326 = **−10.1%** |
+
+This is a *response-size* cap, not a missing capability, and it is the single most
+important gotcha in the whole API:
+
+- It is what limited `scrape_11` (and it was never about `axis=organisation` specifically).
+- **An aggregate-axis response must never be treated as exhaustive.** Anything that needs
+  totality — a per-institution panel, a per-endpoint panel, the endpoint catalog's volumes —
+  has to enumerate the roster/catalog from the metadata routes and issue one `axis=date`
+  call per entity, which is uncapped because each response is a single series.
+- `axis=api` is not observably capped only because no phase publishes more than 15 APIs;
+  assume the same cap applies.
+
+Aggregate axes remain useful for *rankings* (top-20 by construction) and for cheap
+discovery, and Phase C keeps exactly two such uses: `scrape_21 --smoke` cross-checks the
+capped counterparty ranking against individually filtered pair calls, and `scrape_22`
+stage 1 records each institution's top-20 endpoints as a "most called" ranking — explicitly
+NOT as a pruning list for the tensor.
+
+`utils/dashboard.py` records this as `AGGREGATE_AXIS_ROW_CAP = 20`.
 
 ## Rosters and catalogs (`collection: "api_requests_weekly"`)
 

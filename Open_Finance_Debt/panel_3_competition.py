@@ -12,10 +12,14 @@ From of_org_week / of_api_week (scrape_11) builds the competition layer:
 
 NOTE (2026-08, Phase C): `of_org_week` is now the FULL institution universe, pulled
 per-institution by scrape_20 via the transmitters/receivers filters — not the old
-top-20 ranking. HHI/CR4/CR8 are therefore population values, not "among the ranked
-majors", and they are mechanically lower than the pre-Phase-C series (bigger
-denominator, ~400 tail institutions added). `coverage_pct` should now sit at ~100
-and is kept only as a scraper-integrity check against the evolution panel.
+top-20 ranking. HHI/CR4/CR8 are therefore population values rather than "among the
+ranked majors". Expect the LEVELS to move only slightly: measured on the old ranked
+panel, `coverage_pct` was already ~100 (median 100.0, min 96.7), i.e. the top-20 carried
+essentially all call volume and the ~400-institution tail is numerically negligible for
+share-weighted measures. What the full roster does fix is the EXTENSIVE margin —
+`n_orgs`, entry/exit composition, and first/last-observed weeks were previously
+artefacts of breaking into the ranking (see panel_8). `coverage_pct` is retained purely
+as a scraper-integrity check against the evolution panel.
 
 Outputs (processed/):
     competition_concentration.csv      date, phase, role, n_orgs, hhi, cr4, cr8, top_org,

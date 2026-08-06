@@ -11,21 +11,30 @@ credit BROWSING (contract lists/identification) from credit DEPTH (parcelas,
 pagamentos, garantias) per bank. Categories come from
 utils/endpoint_semantics.py via reference/of_endpoint_catalog.csv (scrape_20).
 
-Strategy — hybrid, to avoid the naive 18k-request cross product:
+Strategy:
     Stage 0  probe    verify axis=date + transmitters + endpoints (3-way) works
                       by cross-checking one (org, endpoint, week) against
                       axis=endpoint + transmitters for the same week
     Stage 1  discover per (phase, role, org) ONE axis=endpoint call over the full
-                      grid -> that org's ACTIVE endpoints + all-time totals
-                      (= its "most called endpoints" ranking, for free). 433 req
-    Stage 2  series   per (org, ACTIVE endpoint) one axis=date call. Bounded by
-                      18,096 but typically ~6-7k because most orgs touch a small
-                      subset of the catalog.
+                      grid -> that org's TOP-20 endpoints by all-time volume
+                      (its "most called endpoints" ranking). 433 requests.
+    Stage 2  series   per (org, endpoint) one axis=date call over the full
+                      CATALOG -> 18,096 requests.
+
+IMPORTANT (2026-08-05): aggregate axes are capped at **20 rows** server-side — the
+same cap that limited axis=organisation applies to axis=endpoint (verified: 20 of
+74 transactional endpoints returned, -10.1% of volume). Stage 1 therefore yields a
+per-org TOP-20 ranking, NOT an exhaustive activity list, and must not be used to
+prune Stage 2 — doing so would silently drop every endpoint outside an org's top 20,
+which is exactly where the low-volume credit-detail calls live. Stage 2 consequently
+walks the full catalog per org by default. `--only-discovered` restores the cheap
+(incomplete) pruned path when a fast partial refresh is wanted.
 
 If the probe fails, --force-fallback (or automatic fallback) switches Stage 2 to
-axis=endpoint + transmitters over MONTH-batched Fridays (~19k requests, monthly
-resolution); the output then carries resolution="month" so downstream never
-mistakes it for weekly data. The naive weekly loop (~78k requests) is never used.
+axis=endpoint + transmitters over MONTH-batched Fridays — but note that path
+inherits the 20-row cap too, so it yields the monthly top-20 per org, not the full
+tensor; the output carries resolution="month" and rank_capped=True so downstream
+never mistakes it for complete weekly data.
 
 Resume: shards per (phase, role, org) under processed/_of22_parts/. Raw responses
 append to raw/of_panel/s22_responses.jsonl. Runs at BELOW_NORMAL priority and
@@ -186,6 +195,68 @@ async def run_discovery(rosters: dict, store: ShardStore, concurrency: int,
 # --------------------------------------------------------------------------- #
 # Stage 2 — weekly series per (org, active endpoint)
 # --------------------------------------------------------------------------- #
+async def _org_tensor_shard(session, sem, store: ShardStore, key: str, phase: str, role: str,
+                            org_id: str, name: str, grp: pd.DataFrame, dates: list[str],
+                            three_way: bool) -> bool:
+    """Fetch one org's endpoint series. Writes the shard only if EVERY call succeeded."""
+    rows: list[dict] = []
+    raw: list[dict] = []
+    bad = False
+
+    async def one_ep(rec):
+        nonlocal bad
+        payload = dh.api_requests_payload("date", phase, role=role,
+                                          endpoints=[int(rec.endpoint_id)],
+                                          **_org_filter(role, org_id))
+        try:
+            got = await dh.afetch_chunked(session, sem, payload, dates)
+        except dh.FatalPayloadError:
+            raise
+        except Exception as exc:
+            store.record_miss(key, payload, str(exc))
+            bad = True
+            return
+        raw.append({"payload": payload, "rows": got})
+        for r in got:
+            if r.get("total"):
+                rows.append({"date": dh.to_date(r.get("date") or r.get("_id")),
+                             "phase": phase, "role": role, "org_id": org_id,
+                             "organisation": name, "endpoint_id": int(rec.endpoint_id),
+                             "endpoint": rec.endpoint, "total": r["total"],
+                             "resolution": "week"})
+
+    async def one_batch(batch):
+        """Fallback: axis=endpoint per month-batch (temporal aggregation, top-20 capped)."""
+        nonlocal bad
+        payload = dh.api_requests_payload("endpoint", phase, dates=batch, role=role,
+                                          **_org_filter(role, org_id))
+        try:
+            got = await dh.apost_json(session, sem, "/api/api-requests", payload)
+        except dh.FatalPayloadError:
+            raise
+        except Exception as exc:
+            store.record_miss(key, payload, str(exc))
+            bad = True
+            return
+        raw.append({"payload": payload, "rows": got})
+        for r in got:
+            if r.get("_id") is not None and r.get("total"):
+                rows.append({"date": dh.to_date(batch[0]), "phase": phase, "role": role,
+                             "org_id": org_id, "organisation": name,
+                             "endpoint_id": int(r["_id"]), "endpoint": r.get("endpoint"),
+                             "total": r["total"], "resolution": "month"})
+
+    if three_way:
+        await asyncio.gather(*(one_ep(rec) for rec in grp.itertuples()))
+    else:
+        await asyncio.gather(*(one_batch(b) for b in _month_batches(dates)))
+
+    if bad:
+        return False
+    store.write(key, pd.DataFrame(rows, columns=WEEK_COLS), raw)
+    return True
+
+
 async def run_series(active: pd.DataFrame, store: ShardStore, concurrency: int,
                      dates: list[str], three_way: bool, gate=None) -> list[str]:
     groups = list(active.groupby(["phase", "role", "org_id"], sort=True))
@@ -205,73 +276,29 @@ async def run_series(active: pd.DataFrame, store: ShardStore, concurrency: int,
         for i, (key, phase, role, org_id, grp) in enumerate(todo, 1):
             if gate:
                 await gate.await_ok()
-            name = grp["organisation"].iloc[0]
-            rows, raw, bad = [], [], False
-
-            if three_way:
-                async def one_ep(rec, _p=phase, _r=role, _o=org_id, _n=name, _k=key):
-                    nonlocal bad
-                    payload = dh.api_requests_payload(
-                        "date", _p, role=_r, endpoints=[int(rec.endpoint_id)],
-                        **_org_filter(_r, _o))
-                    try:
-                        got = await dh.afetch_chunked(session, sem, payload, dates)
-                    except dh.FatalPayloadError:
-                        raise
-                    except Exception as exc:
-                        store.record_miss(_k, payload, str(exc))
-                        bad = True
-                        return
-                    raw.append({"payload": payload, "rows": got})
-                    for r in got:
-                        if r.get("total"):
-                            rows.append({"date": dh.to_date(r.get("date") or r.get("_id")),
-                                         "phase": _p, "role": _r, "org_id": _o,
-                                         "organisation": _n,
-                                         "endpoint_id": int(rec.endpoint_id),
-                                         "endpoint": rec.endpoint, "total": r["total"],
-                                         "resolution": "week"})
-
-                await asyncio.gather(*(one_ep(rec) for rec in grp.itertuples()))
-            else:
-                # fallback: axis=endpoint per month-batch (temporal aggregation)
-                async def one_batch(batch, _p=phase, _r=role, _o=org_id, _n=name, _k=key):
-                    nonlocal bad
-                    payload = dh.api_requests_payload("endpoint", _p, dates=batch, role=_r,
-                                                      **_org_filter(_r, _o))
-                    try:
-                        got = await dh.apost_json(session, sem, "/api/api-requests", payload)
-                    except dh.FatalPayloadError:
-                        raise
-                    except Exception as exc:
-                        store.record_miss(_k, payload, str(exc))
-                        bad = True
-                        return
-                    raw.append({"payload": payload, "rows": got})
-                    for r in got:
-                        if r.get("_id") is not None and r.get("total"):
-                            rows.append({"date": dh.to_date(batch[0]), "phase": _p, "role": _r,
-                                         "org_id": _o, "organisation": _n,
-                                         "endpoint_id": int(r["_id"]), "endpoint": r.get("endpoint"),
-                                         "total": r["total"], "resolution": "month"})
-
-                await asyncio.gather(*(one_batch(b) for b in _month_batches(dates)))
-
-            if bad:
+            ok = await _org_tensor_shard(session, sem, store, key, phase, role, org_id,
+                                         grp["organisation"].iloc[0], grp, dates, three_way)
+            if not ok:
                 failed.append(key)
-            else:
-                store.write(key, pd.DataFrame(rows, columns=WEEK_COLS), raw)
             if i % 10 == 0 or i == len(todo):
                 log.info("  [series] %d/%d orgs (%d failed) | %s", i, len(todo), len(failed),
                          gate.status() if gate else "")
+
+        # sequential low-rate retry pass over the failed shards
         if failed:
-            log.warning("[series] retry pass over %d failed shards", len(failed))
+            log.warning("[series] retry pass over %d failed shards (concurrency 2)", len(failed))
             store.misses = []
-            log.info("  (retry uses concurrency 2)")
-            still = []
+            retry_sem = asyncio.Semaphore(2)
+            still: list[str] = []
             for key, phase, role, org_id, grp in todo:
-                if key in failed and not store.done(key):
+                if key not in failed:
+                    continue
+                ok = await _org_tensor_shard(session, retry_sem, store, key, phase, role, org_id,
+                                             grp["organisation"].iloc[0], grp, dates, three_way)
+                if not ok:
                     still.append(key)
+                else:
+                    log.info("  [series] recovered %s on retry", key)
             failed = still
     return failed
 
@@ -281,8 +308,11 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Per-institution x endpoint weekly tensor (Phase C).")
     ap.add_argument("--phases", nargs="*", default=list(dh.PHASES))
     ap.add_argument("--orgs", default=None, help="comma list of org UUIDs (subset)")
+    ap.add_argument("--only-discovered", action="store_true",
+                    help="cover only stage-1 discovered cells (~4x cheaper but INCOMPLETE: "
+                         "discovery is capped at each org's top 20 endpoints)")
     ap.add_argument("--min-alltime", type=int, default=1,
-                    help="skip endpoints whose all-time total is below this")
+                    help="with --only-discovered, skip endpoints below this all-time total")
     ap.add_argument("--concurrency", type=int, default=12)
     ap.add_argument("--start", default=None)
     ap.add_argument("--dry-run", action="store_true")
@@ -291,15 +321,39 @@ def main() -> None:
     ap.add_argument("--force-fallback", action="store_true",
                     help="skip the probe and use month-batched axis=endpoint")
     ap.add_argument("--max-miss", type=int, default=0)
+    ap.add_argument("--max-rps", type=float, default=dh.DEFAULT_MAX_RPS,
+                    help="process-wide request-rate ceiling (0 disables). The dashboard's "
+                         "CloudFront WAF blocked a ~8 req/s run on 2026-08-06; keep this low.")
     add_resource_args(ap)
     args = ap.parse_args()
     _setup_logging()
+    dh.set_logger(log)          # WAF/rate warnings must reach the log FILE
+    dh.set_rate_limit(args.max_rps)
+    log.info("request-rate ceiling: %s req/s", args.max_rps or "unlimited")
 
     import datetime as _dt
     d0 = _dt.date.fromisoformat(args.start) if args.start else None
     dates = dh.weekly_fridays(d0)
 
+    if args.dry_run:
+        # planning only — no network (see dh.ROSTER_SIZES / CATALOG_SIZES)
+        n_org = sum(n for (p, r), n in dh.ROSTER_SIZES.items() if p in args.phases)
+        bound = sum(n * dh.CATALOG_SIZES[p]["endpoints"]
+                    for (p, r), n in dh.ROSTER_SIZES.items() if p in args.phases)
+        print(f"[dry-run] weekly grid: {len(dates)} Fridays, "
+              f"{len(dh.chunk_dates(dates))} chunk(s) per series")
+        print(f"[dry-run] stage 0 probe: 2 requests")
+        print(f"[dry-run] stage 1 discovery (top-20 ranking per org): {n_org} requests")
+        print(f"[dry-run] stage 2 series, FULL catalog (default, complete): {bound} requests")
+        print(f"[dry-run]   --only-discovered would be ~{n_org * 20} requests but INCOMPLETE "
+              f"(aggregate axes are capped at 20 rows/org)")
+        print(f"[dry-run] TOTAL default: ~{bound + n_org + 2} requests")
+        print(f"[dry-run] fallback path instead: {n_org * len(_month_batches(dates))} requests "
+              f"(monthly resolution, also top-20 capped)")
+        return
+
     rosters: dict = {}
+    catalogs: dict = {}
     for phase, role in ROLE_SLOTS:
         if phase not in args.phases:
             continue
@@ -312,18 +366,11 @@ def main() -> None:
         if roster:
             rosters[(phase, role)] = roster
             log.info("[roster] %s/%s: %d orgs", phase, role, len(roster))
-
-    if args.dry_run:
-        n_org = sum(len(r) for r in rosters.values())
-        cat = {"open-data": 42, "transactional-data": 74, "payment-initiation": 21}
-        bound = sum(len(r) * cat[p] for (p, _), r in rosters.items())
-        print(f"[dry-run] weekly grid: {len(dates)} Fridays, {len(dh.chunk_dates(dates))} chunk(s)")
-        print(f"[dry-run] stage 1 discovery: {n_org} requests")
-        print(f"[dry-run] stage 2 series: <= {bound} requests (naive bound); "
-              f"expected ~35-40% of that after discovery pruning")
-        print(f"[dry-run] fallback path would be: {n_org * len(_month_batches(dates))} requests "
-              f"(monthly resolution)")
-        return
+    for phase in {p for p, _ in rosters}:
+        catalogs[phase] = dh.list_endpoints(phase)
+        if args.smoke:
+            catalogs[phase] = catalogs[phase][:3]
+        log.info("[catalog] %s: %d endpoints", phase, len(catalogs[phase]))
 
     parts = paths.PROCESSED / ("_of22_parts_smoke" if args.smoke else "_of22_parts")
     store = ShardStore(parts, paths.RAW / "of_panel" / "s22_responses.jsonl")
@@ -359,16 +406,34 @@ def main() -> None:
                              ["phase", "role", "org_id", "rank_in_org"], log)
 
     # --- Stage 2: weekly series -------------------------------------------- #
-    active = alltime[alltime["total_alltime"] >= args.min_alltime]
-    log.info("[series] %d cells above --min-alltime=%d", len(active), args.min_alltime)
+    if args.only_discovered:
+        active = alltime[alltime["total_alltime"] >= args.min_alltime]
+        log.warning("[series] --only-discovered: covering %d discovered cells only. Stage 1 is "
+                    "TOP-20-capped per org, so endpoints outside each org's top 20 will be "
+                    "MISSING from the tensor.", len(active))
+    else:
+        # full catalog x roster: the only complete option, since discovery is capped at 20
+        cat_rows = []
+        for (phase, role), roster in rosters.items():
+            for ep in catalogs[phase]:
+                for org in roster:
+                    cat_rows.append({"phase": phase, "role": role, "org_id": org["org_id"],
+                                     "organisation": org["organisation"],
+                                     "endpoint_id": int(ep["_id"]), "endpoint": ep.get("label")})
+        active = pd.DataFrame(cat_rows)
+        log.info("[series] full catalog coverage: %d (org, endpoint) cells", len(active))
     failed = asyncio.run(run_series(active, store, args.concurrency, dates, three_way, gate))
     log.info("resource courtesy: %s", gate.summary())
 
     n_miss = store.flush_misses()
     if failed:
-        log.error("FAILED shards after retry: %s (misses: %d)", failed, n_miss)
-        if n_miss > args.max_miss:
+        # A failed shard means part of an institution's tensor is missing, so the
+        # assembled panel would silently under-count. Fatal unless --max-miss allows it.
+        log.error("FAILED shards after retry (%d): %s ... (%d individual misses -> _misses.json)",
+                  len(failed), failed[:5], n_miss)
+        if len(failed) > args.max_miss:
             raise SystemExit(2)
+        log.warning("continuing despite %d failed shards (--max-miss=%d)", len(failed), args.max_miss)
 
     df = store.load_all("tensor__*")
     if df.empty:
@@ -385,17 +450,27 @@ def main() -> None:
     atomic_write_outputs(df, paths.PROCESSED, "of_org_endpoint_week",
                          ["phase", "role", "org_id", "endpoint_id", "date"], log)
 
-    # consistency: per-org series sum vs discovery all-time
-    chk = (df.groupby(["phase", "role", "org_id"])["total"].sum()
-           .rename("series").to_frame()
-           .join(active.groupby(["phase", "role", "org_id"])["total_alltime"].sum().rename("alltime")))
-    chk["dev_pct"] = 100 * (chk["series"] - chk["alltime"]) / chk["alltime"].replace(0, pd.NA)
-    off = chk[chk["dev_pct"].abs() > 2]
-    if len(off):
-        log.warning("%d orgs deviate >2%% between weekly series and all-time discovery:\n%s",
-                    len(off), off.head(10).to_string())
-    else:
-        log.info("consistency OK: every org's weekly series matches its all-time total within 2%%")
+    # consistency: the full-catalog tensor must RECONSTRUCT each org's weekly total
+    # (discovery is top-20 capped, so it is a lower bound, not the reference).
+    try:
+        ow = pd.read_csv(paths.PROCESSED / "of_org_week.csv")
+        ow["date"] = ow["date"].astype(str)
+        d2 = df.copy()
+        d2["date"] = d2["date"].astype(str)
+        a = d2.groupby(["phase", "role", "org_id"])["total"].sum().rename("tensor")
+        b = ow.groupby(["phase", "role", "org_id"])["total"].sum().rename("org_week")
+        chk = pd.concat([a, b], axis=1).dropna()
+        chk["dev_pct"] = 100 * (chk["tensor"] - chk["org_week"]) / chk["org_week"].replace(0, pd.NA)
+        off = chk[chk["dev_pct"].abs() > 2]
+        if len(off):
+            log.warning("%d of %d orgs deviate >2%% between the endpoint tensor and of_org_week "
+                        "(a shortfall means catalog endpoints are missing):\n%s",
+                        len(off), len(chk), off.head(10).to_string())
+        else:
+            log.info("consistency OK: all %d orgs' endpoint tensors reconstruct of_org_week "
+                     "within 2%%", len(chk))
+    except Exception as exc:
+        log.warning("could not cross-check against of_org_week (%s) — run scrape_20 first", exc)
     log.info("tensor: %d rows, %d orgs, %d endpoints. Done.",
              len(df), df["org_id"].nunique(), df["endpoint_id"].nunique())
 

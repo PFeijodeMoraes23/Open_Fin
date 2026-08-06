@@ -242,9 +242,15 @@ def main() -> None:
     ap.add_argument("--smoke", action="store_true")
     ap.add_argument("--fresh", action="store_true")
     ap.add_argument("--max-miss", type=int, default=0)
+    ap.add_argument("--max-rps", type=float, default=dh.DEFAULT_MAX_RPS,
+                    help="process-wide request-rate ceiling (0 disables). The dashboard's "
+                         "CloudFront WAF blocked a ~8 req/s run on 2026-08-06; keep this low.")
     add_resource_args(ap)
     args = ap.parse_args()
     _setup_logging()
+    dh.set_logger(log)          # WAF/rate warnings must reach the log FILE
+    dh.set_rate_limit(args.max_rps)
+    log.info("request-rate ceiling: %s req/s", args.max_rps or "unlimited")
 
     if args.smoke:
         raise SystemExit(asyncio.run(run_smoke(args.concurrency)))
@@ -257,6 +263,19 @@ def main() -> None:
         if p not in PAIR_PHASES:
             log.warning("phase %s skipped: no receiver roster (no pairs exist)", p)
 
+    if args.dry_run:
+        # planning only — no network (see dh.ROSTER_SIZES)
+        print(f"[dry-run] weekly grid: {len(dates)} Fridays, "
+              f"{len(dh.chunk_dates(dates))} chunk(s) per pair")
+        total = 0
+        for phase in phases:
+            nt = dh.ROSTER_SIZES[(phase, "server")]
+            nr = dh.ROSTER_SIZES[(phase, "client")]
+            total += nt * nr
+            print(f"[dry-run] {phase}: {nt} x {nr} = {nt * nr} pair requests ({nt} shards)")
+        print(f"[dry-run] TOTAL {total} requests -> processed/_of21_parts/")
+        return
+
     rosters: dict = {}
     for phase in phases:
         trans = dh.list_organisations(phase, "server")
@@ -267,15 +286,6 @@ def main() -> None:
         rosters[phase] = (trans, recv)
         log.info("[roster] %s: %d transmitters x %d receivers = %d pairs",
                  phase, len(trans), len(recv), len(trans) * len(recv))
-
-    if args.dry_run:
-        total = sum(len(t) * len(r) for t, r in rosters.values())
-        print(f"[dry-run] weekly grid: {len(dates)} Fridays, {len(dh.chunk_dates(dates))} chunk(s)")
-        for phase, (t, r) in rosters.items():
-            print(f"[dry-run] {phase}: {len(t)} x {len(r)} = {len(t) * len(r)} pair requests "
-                  f"({len(t)} shards)")
-        print(f"[dry-run] TOTAL {total} requests -> processed/_of21_parts/")
-        return
 
     store = ShardStore(paths.PROCESSED / "_of21_parts",
                        paths.RAW / "of_panel" / "s21_responses.jsonl")
@@ -288,9 +298,11 @@ def main() -> None:
     log.info("resource courtesy: %s", gate.summary())
     n_miss = store.flush_misses()
     if failed:
-        log.error("FAILED shards after retry: %s (misses: %d)", failed, n_miss)
-        if n_miss > args.max_miss:
+        log.error("FAILED shards after retry (%d): %s ... (%d individual misses -> _misses.json)",
+                  len(failed), failed[:5], n_miss)
+        if len(failed) > args.max_miss:
             raise SystemExit(2)
+        log.warning("continuing despite %d failed shards (--max-miss=%d)", len(failed), args.max_miss)
 
     df = store.load_all("pairs__*")
     if df.empty:
