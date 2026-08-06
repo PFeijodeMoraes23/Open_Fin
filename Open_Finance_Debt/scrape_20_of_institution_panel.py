@@ -157,6 +157,12 @@ async def _org_batch(session, sem, store: ShardStore, key: str, axis: str,
         except dh.FatalPayloadError:
             raise
         except Exception as exc:
+            # Log the FIRST failure of each shard immediately: misses are otherwise only
+            # visible in _misses.json at the very end, which made a repeated whole-run
+            # failure undiagnosable while it was happening (2026-08-06).
+            if not failed:
+                log.warning("[%s] first miss (%s): %s: %s", key, org["organisation"][:30],
+                            type(exc).__name__, str(exc)[:200])
             store.record_miss(key, {**payload, "org": org}, str(exc))
             failed = True
             return
@@ -236,7 +242,8 @@ async def run_org_stages(meta: dict, stages: list[str], store: ShardStore,
             for key, axis, phase, role, batch in todo:
                 if key not in failed_keys:
                     continue
-                ok = await _org_batch(session, retry_sem, store, key, axis, phase, role, batch, dates)
+                ok = await _org_batch(session, retry_sem, store, key, axis, phase, role, batch,
+                                      dates_by_phase[phase])
                 if not ok:
                     still.append(key)
             failed_keys = still
@@ -247,7 +254,7 @@ async def run_org_stages(meta: dict, stages: list[str], store: ShardStore,
 # national stage (async): api-filtered + endpoint-filtered weekly series
 # --------------------------------------------------------------------------- #
 async def run_national(meta: dict, store: ShardStore, concurrency: int,
-                       dates: list[str], smoke: bool, gate=None) -> list[str]:
+                       dates_by_phase: dict, smoke: bool, gate=None) -> list[str]:
     failed: list[str] = []
     sem = asyncio.Semaphore(concurrency)
     async with dh.make_async_session(concurrency) as session:
@@ -263,7 +270,7 @@ async def run_national(meta: dict, store: ShardStore, concurrency: int,
             for a in use:
                 payload = dh.api_requests_payload("date", phase, apis=[a["_id"]])
                 try:
-                    rows = await dh.afetch_chunked(session, sem, payload, dates)
+                    rows = await dh.afetch_chunked(session, sem, payload, dates_by_phase[phase])
                 except dh.FatalPayloadError:
                     raise
                 except Exception as exc:
@@ -303,7 +310,8 @@ async def run_national(meta: dict, store: ShardStore, concurrency: int,
                     payload = dh.api_requests_payload("date", _phase, role=_role,
                                                       endpoints=[int(ep["_id"])])
                     try:
-                        rows = await dh.afetch_chunked(session, sem, payload, dates)
+                        rows = await dh.afetch_chunked(session, sem, payload,
+                                                       dates_by_phase[_phase])
                     except dh.FatalPayloadError:
                         raise
                     except Exception as exc:
@@ -430,7 +438,11 @@ def main() -> None:
     log.info("request-rate ceiling: %s req/s", args.max_rps or "unlimited")
     import datetime as _dt
     d0 = _dt.date.fromisoformat(args.start) if args.start else None
-    dates = dh.weekly_fridays(d0)
+    # Per-phase grids: probing back to a common 2022-01-01 added ~50 guaranteed-empty
+    # Fridays per entity, which pushed every series from 2 chunks to 3 (+50% requests).
+    dates_by_phase = {p: (dh.weekly_fridays(d0) if d0 else dh.phase_fridays(p))
+                      for p in args.phases}
+    dates = dates_by_phase.get(args.phases[0], dh.weekly_fridays(d0))   # dry-run display only
     parts = paths.PROCESSED / ("_of20_parts_smoke" if args.smoke else "_of20_parts")
     store = ShardStore(parts, paths.RAW / "of_panel" / "s20_responses.jsonl")
     if args.fresh:
@@ -444,14 +456,25 @@ def main() -> None:
         ep_req = sum(dh.CATALOG_SIZES[p]["endpoints"] *
                      len([1 for pp, rr in ROLE_SLOTS
                           if pp == p and dh.ROSTER_SIZES[(pp, rr)]]) for p in args.phases)
-        n_stage = len([s for s in stages if s in ("org", "status", "apimix")])
-        print(f"[dry-run] weekly grid: {len(dates)} Fridays ({dates[0][:10]}..{dates[-1][:10]}), "
-              f"{len(dh.chunk_dates(dates))} chunk(s) per entity")
-        print(f"[dry-run] org/status/apimix: {n_org} org-slots x {n_stage} stage(s) "
-              f"= {n_org * n_stage} requests")
-        print(f"[dry-run] national: {api_req} api + {ep_req} endpoint requests")
-        print(f"[dry-run] meta: ~{3 * len(args.phases) + len(dh.ROSTER_SIZES) + 1} requests")
-        print(f"[dry-run] TOTAL ~{n_org * n_stage + api_req + ep_req + 17} requests")
+        # requests = entities x chunks; chunk count differs per phase AND per axis
+        n_date = {p: len(dh.chunk_dates(dates_by_phase[p], "date")) for p in args.phases}
+        n_heavy = {p: len(dh.chunk_dates(dates_by_phase[p], "status")) for p in args.phases}
+        for p in args.phases:
+            g = dates_by_phase[p]
+            print(f"[dry-run] {p}: {len(g)} Fridays ({g[0][:10]}..{g[-1][:10]}) -> "
+                  f"{n_date[p]} date-chunk(s), {n_heavy[p]} heavy-chunk(s)")
+        org_req = sum(n * (n_date[p] if "org" in stages else 0) +
+                      n * (n_heavy[p] if "status" in stages else 0) +
+                      n * (n_heavy[p] if "apimix" in stages else 0)
+                      for (p, r), n in dh.ROSTER_SIZES.items() if p in args.phases)
+        api_r = sum(dh.CATALOG_SIZES[p]["apis"] * n_date[p] for p in args.phases)
+        ep_r = sum(dh.CATALOG_SIZES[p]["endpoints"] * n_date[p] *
+                   len([1 for pp, rr in ROLE_SLOTS if pp == p and dh.ROSTER_SIZES[(pp, rr)]])
+                   for p in args.phases)
+        print(f"[dry-run] org/status/apimix: {org_req} requests")
+        print(f"[dry-run] national: {api_r} api + {ep_r} endpoint requests")
+        print(f"[dry-run] TOTAL ~{org_req + api_r + ep_r + 17} requests "
+              f"(~{(org_req + api_r + ep_r + 17) / 3600:.1f} h at 1 req/s)")
         print(f"[dry-run] shards -> {parts}")
         return
 
@@ -464,9 +487,11 @@ def main() -> None:
     failed: list[str] = []
     org_stages = [s for s in stages if s in ("org", "status", "apimix")]
     if org_stages:
-        failed += asyncio.run(run_org_stages(meta, org_stages, store, args.concurrency, dates, gate))
+        failed += asyncio.run(run_org_stages(meta, org_stages, store, args.concurrency,
+                                             dates_by_phase, gate))
     if "national" in stages:
-        failed += asyncio.run(run_national(meta, store, args.concurrency, dates, args.smoke, gate))
+        failed += asyncio.run(run_national(meta, store, args.concurrency,
+                                           dates_by_phase, args.smoke, gate))
     log.info("resource courtesy: %s", gate.summary())
 
     n_miss = store.flush_misses()

@@ -140,7 +140,7 @@ async def probe_three_way(session, sem, phase: str, role: str,
 # Stage 1 — discovery (per-org active endpoints + all-time totals)
 # --------------------------------------------------------------------------- #
 async def run_discovery(rosters: dict, store: ShardStore, concurrency: int,
-                        dates: list[str], gate=None) -> pd.DataFrame:
+                        dates_by_phase: dict, gate=None) -> pd.DataFrame:
     todo = []
     for (phase, role), roster in rosters.items():
         ordered = sorted(roster, key=lambda o: o["org_id"])
@@ -162,7 +162,8 @@ async def run_discovery(rosters: dict, store: ShardStore, concurrency: int,
                     payload = dh.api_requests_payload("endpoint", _p, role=_r,
                                                       **_org_filter(_r, org["org_id"]))
                     try:
-                        got = await dh.afetch_chunked(session, sem, payload, dates)
+                        got = await dh.afetch_chunked(session, sem, payload,
+                                                      dates_by_phase[_p])
                     except dh.FatalPayloadError:
                         raise
                     except Exception as exc:
@@ -258,7 +259,7 @@ async def _org_tensor_shard(session, sem, store: ShardStore, key: str, phase: st
 
 
 async def run_series(active: pd.DataFrame, store: ShardStore, concurrency: int,
-                     dates: list[str], three_way: bool, gate=None) -> list[str]:
+                     dates_by_phase: dict, three_way: bool, gate=None) -> list[str]:
     groups = list(active.groupby(["phase", "role", "org_id"], sort=True))
     todo = [(f"tensor__{p}__{r}__{o[:8]}", p, r, o, g)
             for (p, r, o), g in groups
@@ -266,7 +267,9 @@ async def run_series(active: pd.DataFrame, store: ShardStore, concurrency: int,
     if not todo:
         log.info("[series] nothing to do (all shards present)")
         return []
-    n_req = sum(len(g) for *_, g in todo) if three_way else len(todo) * len(_month_batches(dates))
+    n_req = (sum(len(g) * len(dh.chunk_dates(dates_by_phase[p], "date"))
+                 for _, p, *_rest, g in todo) if three_way
+             else sum(len(_month_batches(dates_by_phase[p])) for _, p, *_rest in todo))
     log.info("[series] %d org shards, ~%d requests (%s path)", len(todo), n_req,
              "3-way" if three_way else "month-batched fallback")
 
@@ -277,7 +280,8 @@ async def run_series(active: pd.DataFrame, store: ShardStore, concurrency: int,
             if gate:
                 await gate.await_ok()
             ok = await _org_tensor_shard(session, sem, store, key, phase, role, org_id,
-                                         grp["organisation"].iloc[0], grp, dates, three_way)
+                                         grp["organisation"].iloc[0], grp,
+                                         dates_by_phase[phase], three_way)
             if not ok:
                 failed.append(key)
             if i % 10 == 0 or i == len(todo):
@@ -294,7 +298,8 @@ async def run_series(active: pd.DataFrame, store: ShardStore, concurrency: int,
                 if key not in failed:
                     continue
                 ok = await _org_tensor_shard(session, retry_sem, store, key, phase, role, org_id,
-                                             grp["organisation"].iloc[0], grp, dates, three_way)
+                                             grp["organisation"].iloc[0], grp,
+                                             dates_by_phase[phase], three_way)
                 if not ok:
                     still.append(key)
                 else:
@@ -333,23 +338,30 @@ def main() -> None:
 
     import datetime as _dt
     d0 = _dt.date.fromisoformat(args.start) if args.start else None
-    dates = dh.weekly_fridays(d0)
+    # Per-phase grids trimmed to each phase's own data history (dh.PHASE_DATA_START).
+    dates_by_phase = {p: (dh.weekly_fridays(d0) if d0 else dh.phase_fridays(p))
+                      for p in args.phases}
 
     if args.dry_run:
         # planning only — no network (see dh.ROSTER_SIZES / CATALOG_SIZES)
         n_org = sum(n for (p, r), n in dh.ROSTER_SIZES.items() if p in args.phases)
         bound = sum(n * dh.CATALOG_SIZES[p]["endpoints"]
                     for (p, r), n in dh.ROSTER_SIZES.items() if p in args.phases)
-        print(f"[dry-run] weekly grid: {len(dates)} Fridays, "
-              f"{len(dh.chunk_dates(dates))} chunk(s) per series")
+        # requests = entities x chunks, and chunk count differs per phase + axis
+        disc = sum(n * len(dh.chunk_dates(dates_by_phase[p], "endpoint"))
+                   for (p, r), n in dh.ROSTER_SIZES.items() if p in args.phases)
+        series = sum(n * dh.CATALOG_SIZES[p]["endpoints"] *
+                     len(dh.chunk_dates(dates_by_phase[p], "date"))
+                     for (p, r), n in dh.ROSTER_SIZES.items() if p in args.phases)
+        for p in args.phases:
+            g = dates_by_phase[p]
+            print(f"[dry-run] {p}: {len(g)} Fridays -> "
+                  f"{len(dh.chunk_dates(g, 'date'))} date-chunk(s), "
+                  f"{len(dh.chunk_dates(g, 'endpoint'))} heavy-chunk(s)")
         print(f"[dry-run] stage 0 probe: 2 requests")
-        print(f"[dry-run] stage 1 discovery (top-20 ranking per org): {n_org} requests")
-        print(f"[dry-run] stage 2 series, FULL catalog (default, complete): {bound} requests")
-        print(f"[dry-run]   --only-discovered would be ~{n_org * 20} requests but INCOMPLETE "
-              f"(aggregate axes are capped at 20 rows/org)")
-        print(f"[dry-run] TOTAL default: ~{bound + n_org + 2} requests")
-        print(f"[dry-run] fallback path instead: {n_org * len(_month_batches(dates))} requests "
-              f"(monthly resolution, also top-20 capped)")
+        print(f"[dry-run] stage 1 discovery (top-20 ranking per org): {disc} requests")
+        print(f"[dry-run] stage 2 series, FULL catalog ({bound} entity-series): {series} requests")
+        print(f"[dry-run] TOTAL default: ~{series + disc + 2} requests")
         return
 
     rosters: dict = {}
@@ -384,7 +396,7 @@ def main() -> None:
     three_way = not args.force_fallback
     if three_way:
         (phase, role), roster = next(iter(rosters.items()))
-        week = dates[-6]
+        week = dates_by_phase[phase][-6]
 
         async def _probe():
             sem = asyncio.Semaphore(4)
@@ -395,7 +407,7 @@ def main() -> None:
     log.info("stage-2 path: %s", "3-way (weekly)" if three_way else "month-batched fallback")
 
     # --- Stage 1: discovery ------------------------------------------------ #
-    alltime = asyncio.run(run_discovery(rosters, store, args.concurrency, dates, gate))
+    alltime = asyncio.run(run_discovery(rosters, store, args.concurrency, dates_by_phase, gate))
     if alltime.empty:
         log.error("discovery produced no rows")
         raise SystemExit(1)
@@ -422,7 +434,8 @@ def main() -> None:
                                      "endpoint_id": int(ep["_id"]), "endpoint": ep.get("label")})
         active = pd.DataFrame(cat_rows)
         log.info("[series] full catalog coverage: %d (org, endpoint) cells", len(active))
-    failed = asyncio.run(run_series(active, store, args.concurrency, dates, three_way, gate))
+    failed = asyncio.run(run_series(active, store, args.concurrency, dates_by_phase,
+                                    three_way, gate))
     log.info("resource courtesy: %s", gate.summary())
 
     n_miss = store.flush_misses()

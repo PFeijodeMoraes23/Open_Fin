@@ -129,7 +129,7 @@ async def _transmitter_shard(session, sem, store: ShardStore, key: str, phase: s
 
 
 async def run_matrix(rosters: dict, store: ShardStore, concurrency: int,
-                     dates: list[str], gate=None) -> list[str]:
+                     dates_by_phase: dict, gate=None) -> list[str]:
     todo = []
     for phase, (transmitters, receivers) in rosters.items():
         for t in sorted(transmitters, key=lambda o: o["org_id"]):
@@ -150,7 +150,8 @@ async def run_matrix(rosters: dict, store: ShardStore, concurrency: int,
         for i, (key, phase, t, receivers) in enumerate(todo, 1):
             if gate:
                 await gate.await_ok()          # yield to the machine's priority jobs
-            ok = await _transmitter_shard(session, sem, store, key, phase, t, receivers, dates)
+            ok = await _transmitter_shard(session, sem, store, key, phase, t, receivers,
+                                          dates_by_phase[phase])
             if not ok:
                 failed_keys.append(key)
             fetched += len(receivers)
@@ -166,7 +167,8 @@ async def run_matrix(rosters: dict, store: ShardStore, concurrency: int,
             for key, phase, t, receivers in todo:
                 if key not in failed_keys:
                     continue
-                ok = await _transmitter_shard(session, retry_sem, store, key, phase, t, receivers, dates)
+                ok = await _transmitter_shard(session, retry_sem, store, key, phase, t, receivers,
+                                              dates_by_phase[phase])
                 if not ok:
                     still.append(key)
             failed_keys = still
@@ -257,22 +259,24 @@ def main() -> None:
 
     import datetime as _dt
     d0 = _dt.date.fromisoformat(args.start) if args.start else None
-    dates = dh.weekly_fridays(d0)
     phases = [p for p in args.phases if p in PAIR_PHASES]
     for p in args.phases:
         if p not in PAIR_PHASES:
             log.warning("phase %s skipped: no receiver roster (no pairs exist)", p)
+    # Per-phase grids trimmed to each phase's own data history (see dh.PHASE_DATA_START).
+    dates_by_phase = {p: (dh.weekly_fridays(d0) if d0 else dh.phase_fridays(p)) for p in phases}
 
     if args.dry_run:
         # planning only — no network (see dh.ROSTER_SIZES)
-        print(f"[dry-run] weekly grid: {len(dates)} Fridays, "
-              f"{len(dh.chunk_dates(dates))} chunk(s) per pair")
         total = 0
         for phase in phases:
             nt = dh.ROSTER_SIZES[(phase, "server")]
             nr = dh.ROSTER_SIZES[(phase, "client")]
-            total += nt * nr
-            print(f"[dry-run] {phase}: {nt} x {nr} = {nt * nr} pair requests ({nt} shards)")
+            nc = len(dh.chunk_dates(dates_by_phase[phase], "date"))
+            total += nt * nr * nc
+            print(f"[dry-run] {phase}: {nt} x {nr} pairs x {nc} chunk(s) "
+                  f"({len(dates_by_phase[phase])} Fridays) = {nt * nr * nc} requests "
+                  f"({nt} shards)")
         print(f"[dry-run] TOTAL {total} requests -> processed/_of21_parts/")
         return
 
@@ -294,7 +298,7 @@ def main() -> None:
 
     gate = gate_from_args(args, log)
     gate.wait_ok()                              # don't even start under memory pressure
-    failed = asyncio.run(run_matrix(rosters, store, args.concurrency, dates, gate))
+    failed = asyncio.run(run_matrix(rosters, store, args.concurrency, dates_by_phase, gate))
     log.info("resource courtesy: %s", gate.summary())
     n_miss = store.flush_misses()
     if failed:
