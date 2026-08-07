@@ -313,12 +313,20 @@ def set_logger(log) -> None:
     _LOG = log
 
 
+MIN_ADAPTIVE_RPS = 0.5
+
+
 def _note_waf_block(log=None) -> None:
-    """Record a 403 and park every in-flight coroutine for the cooldown.
+    """Record a 403, park every in-flight coroutine, and HALVE the rate.
 
     The cooldown is only EXTENDED by a 403 seen after the current window expires;
     concurrent 403s from the same block must not keep pushing the deadline out (that
     would stall the run indefinitely once a dozen coroutines each hit one).
+
+    The rate cut is what makes an unattended overnight run self-correcting: if the
+    chosen --max-rps turns out to be too high for this network, the run backs off on
+    its own instead of trading a 7-minute cooldown for every subsequent block. It
+    never ratchets back up — a run that has been blocked stays cautious.
     """
     global _WAF_BLOCKED_UNTIL
     import time
@@ -326,8 +334,12 @@ def _note_waf_block(log=None) -> None:
     if now < _WAF_BLOCKED_UNTIL:
         return                                   # already cooling down for this block
     _WAF_BLOCKED_UNTIL = now + WAF_COOLDOWN_SECONDS
+    old = _LIMITER.rps
+    if old > 0:
+        _LIMITER.rps = max(MIN_ADAPTIVE_RPS, old / 2.0)
     msg = (f"WAF BLOCK (HTTP 403): rate limit tripped — pausing ALL requests for "
-           f"{WAF_COOLDOWN_SECONDS / 60:.0f} min. Lower --max-rps.")
+           f"{WAF_COOLDOWN_SECONDS / 60:.0f} min and dropping the rate "
+           f"{old:.2f} -> {_LIMITER.rps:.2f} req/s for the rest of this run.")
     target = log or _LOG
     if target:
         target.error(msg)

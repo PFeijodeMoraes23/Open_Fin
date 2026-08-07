@@ -1,0 +1,138 @@
+phase,endpoint_id,endpoint_label,api_id,api_group,semantic_category,credit_relevant,alltime_total,rank_in_phase
+open-data,19,Correspondentes Bancários,19,Canais de Atendimentos,misc,False,13607157,1
+open-data,17,Canais de atendimento eletrônico,17,Canais de Atendimentos,misc,False,11222366,2
+open-data,18,Canais de atendimento telefônico,18,Canais de Atendimentos,misc,False,10731701,3
+open-data,16,Dependências próprias,16,Canais de Atendimentos,misc,False,8442602,4
+open-data,12,Cartão de crédito de pessoa natural,12,Produtos e Serviços,cards,True,7518150,5
+open-data,6,Empréstimos pessoa natural,6,Produtos e Serviços,identity,False,6312441,6
+open-data,5,Contas pessoa jurídica,5,Produtos e Serviços,accounts,False,5912244,7
+open-data,9,Financiamento pessoa jurídica,9,Produtos e Serviços,identity,False,5895855,8
+open-data,7,Empréstimos pessoa jurídica,7,Produtos e Serviços,identity,False,5809571,9
+open-data,8,Financiamento pessoa natural,8,Produtos e Serviços,identity,False,5407138,10
+open-data,13,Cartão de crédito de pessoa jurídica,13,Produtos e Serviços,cards,True,4741677,11
+open-data,73,Conjunto de informações de Câmbio para taxa online,73,Câmbio,investments,False,4446415,12
+open-data,4,Conta pessoa natural,4,Produtos e Serviços,accounts,False,4321195,13
+open-data,11,Antecipação de recebíveis pessoa jurídica,11,Produtos e Serviços,identity,False,4244891,14
+open-data,15,Adiantamento a depositante pessoa jurídica,15,Produtos e Serviços,identity,False,3627082,15
+open-data,10,Antecipação de recebíveis pessoa natural,10,Produtos e Serviços,identity,False,2707654,16
+open-data,69,Lista de produtos de renda fixa bancária,69,Investimentos,investments,False,2610542,17
+open-data,74,Conjunto de informações de Câmbio para valor VET,74,Câmbio,investments,False,1958943,18
+open-data,68,Lista de fundos de Investimento,68,Investimentos,investments,False,1910986,19
+open-data,14,Adiantamento a depositante pessoa natural,14,Produtos e Serviços,identity,False,1421088,20
+open-data,118,Contas Pessoa Natural,118,Contas,accounts,False,1221710,21
+open-data,20,Terminais de autoatendimento compartilhados,20,Canais de Atendimentos,misc,False,1097875,22
+open-data,71,Lista de produtos de renda variável (Ações e Fundos de Índices,71,Investimentos,investments,False,994153,23
+open-data,72,Lista de informações sobre títulos do tesouro direto,72,Investimentos,investments,False,804413,24
+open-data,70,"Lista de produtos de renda fixa crédito (Debêntures, CRI e CRA",70,Investimentos,investments,False,800279,25
+open-data,79,Lista de seguros pessoais,79,Seguros,misc,False,644094,26
+open-data,119,Direito Creditórios Descontados pessoa Jurídica,119,Direitos Creditórios Descontados,credit-browsing,True,617693,27
+open-data,123,Financiamentos pessoa Jurídica,123,Financiamentos,credit-browsing,True,583418,28
+open-data,117,Contas pessoa Jurídica,117,Contas,accounts,False,567262,29
+open-data,142,Cartão de Crédito Pessoa Natural,142,Cartão de Crédito,cards,True,501160,30
+open-data,120,Direito Creditórios Descontados Empréstimos Pessoa Natural,120,Direitos Creditórios Descontados,credit-browsing,True,489641,31
+open-data,78,Conjunto de informações de Previdência de Coberturas de Sobrevivência,78,Previdência,investments,False,481483,32
+open-data,124,Financiamentos pessoa Natural,124,Financiamentos,credit-browsing,True,480572,33
+open-data,141,Cartão de Crédito pessoa Jurídica,141,Cartão de Crédito,cards,True,304555,34
+open-data,76,Conjunto de informações de Credenciamento para Pessoa Jurídica,76,Credenciamento,identity,False,241561,35
+open-data,75,Conjunto de informações de Credenciamento para Pessoa Física,75,Credenciamento,investments,False,206794,36
+open-data,77,Conjunto de informações de Previdência de Coberturas de Risco,77,Previdência,investments,False,189223,37
+open-data,143,Adiantamento a depositante pessoa Jurídica,143,Adiantamento a Depositantes,credit-browsing,True,132846,38
+open-data,67,Lista de títulos de capitalização,67,Títulos de Capitalização,investments,False,132053,39
+open-data,144,Adiantamento a depositante Pessoa Natural,144,Adiantamento a Depositantes,credit-browsing,True,59884,40
+open-data,122,Empréstimos Pessoa Natural,122,Empréstimos,credit-browsing,True,51623,41
+open-data,121,Empréstimos pessoa Jurídica,121,Empréstimos,credit-browsing,True,42313,42
+payment-initiation,66,Pix - Consultar iniciação,66,Iniciação de Pagamentos,payments,False,842339407,1
+payment-initiation,127,Consultar consentimento para iniciação de pagamento,127,Iniciação de Pagamentos Automáticos,consent-mgmt,False,840000825,2
+payment-initiation,130,Pix - Consultar transações de pagamento,130,Iniciação de Pagamentos Automáticos,payments,False,568839540,3
+payment-initiation,63,Criar consentimento,63,Iniciação de Pagamentos,consent-mgmt,False,190496318,4
+payment-initiation,129,Pix - Criar iniciação de pagamento,129,Iniciação de Pagamentos Automáticos,payments,False,173734421,5
+payment-initiation,64,Consultar consentimento,64,Iniciação de Pagamentos,consent-mgmt,False,153059687,6
+payment-initiation,65,Pix - Criar iniciação,65,Iniciação de Pagamentos,payments,False,128641496,7
+payment-initiation,138,Obter parâmetros para autenticação FIDO2,138,Pagamentos sem Redirecionamento,payments,False,100016127,8
+payment-initiation,140,autorização de um consentimentode pagamentos na jornada sem redirecionamento,140,Pagamentos sem Redirecionamento,consent-mgmt,False,94531871,9
+payment-initiation,126,Criar consentimento para iniciação de pagamento,126,Iniciação de Pagamentos Automáticos,consent-mgmt,False,60142298,10
+payment-initiation,134,Consultar vínculo de conta,134,Pagamentos sem Redirecionamento,payments,False,25695703,11
+payment-initiation,139,Envio de sinais de risco para iniciação do vínculo de dispositivo,139,Pagamentos sem Redirecionamento,payments,False,21719944,12
+payment-initiation,133,Criar vínculo de conta,133,Pagamentos sem Redirecionamento,payments,False,21637074,13
+payment-initiation,136,Obter parâmetros para criação de credenciais FIDO2,136,Pagamentos sem Redirecionamento,payments,False,10628332,14
+payment-initiation,137,Associação da credencial FIDO2 ao vínculo de conta,137,Pagamentos sem Redirecionamento,payments,False,9474016,15
+payment-initiation,128,Revogar consentimento para iniciação de pagamento,128,Iniciação de Pagamentos Automáticos,consent-mgmt,False,3632899,16
+payment-initiation,135,Revogar ou rejeitar vínculo de conta,135,Pagamentos sem Redirecionamento,payments,False,1682582,17
+payment-initiation,131,Pix - Consultar iniciação de pagamento,131,Iniciação de Pagamentos Automáticos,payments,False,140351,18
+payment-initiation,81,Pix - Cancelar iniciação,81,Iniciação de Pagamentos,payments,False,122487,19
+payment-initiation,132,Pix - Cancelar iniciação de pagamento,132,Iniciação de Pagamentos Automáticos,payments,False,34874,20
+payment-initiation,125,Pix - Cancelar iniciação de pagamento,125,Iniciação de Pagamentos,payments,False,23222,21
+transactional-data,39,Saldos da Conta,39,Contas,accounts,False,83610706728,1
+transactional-data,23,Obtém a lista de recursos consentidos pelo cliente,23,Resources,consent-mgmt,False,69543639394,2
+transactional-data,41,Transações recentes da Conta,41,Contas,accounts,False,42858694620,3
+transactional-data,42,Limites da Conta,42,Contas,accounts,False,41707738853,4
+transactional-data,89,Saldos,89,Renda Fixa Bancária,accounts,False,25379277409,5
+transactional-data,32,Limites de cartão de crédito,32,Cartão de Crédito,cards,True,25004131868,6
+transactional-data,34,Transações recentes de cartão de crédito,34,Cartão de Crédito,cards,True,21899713895,7
+transactional-data,46,Pagamentos do Contrato,46,Empréstimos,credit-detail,True,20250852047,8
+transactional-data,47,Parcelas do Contrato,47,Empréstimos,credit-detail,True,17091427455,9
+transactional-data,91,Transações recentes,91,Renda Fixa Bancária,accounts,False,17035167684,10
+transactional-data,35,Fatura de Cartão de Crédito,35,Cartão de Crédito,cards,True,13443588789,11
+transactional-data,80,Deletar / Revogar o consentimento identificado por consentId,80,Consentimento,consent-mgmt,False,13122199915,12
+transactional-data,22,Obter detalhes do consentimento identificado por consentId,22,Consentimento,consent-mgmt,False,12456875336,13
+transactional-data,40,Transações da Conta,40,Contas,accounts,False,11226101917,14
+transactional-data,36,Transações de cartão de crédito por fatura,36,Cartão de Crédito,cards,True,8210534468,15
+transactional-data,88,Identificação do Investimento,88,Renda Fixa Bancária,identity,False,7239772011,16
+transactional-data,45,Garantias do Contrato,45,Empréstimos,credit-detail,True,7167220239,17
+transactional-data,44,Identificação do Contrato,44,Empréstimos,credit-browsing,True,7161611721,18
+transactional-data,90,Transações,90,Renda Fixa Bancária,accounts,False,5272953644,19
+transactional-data,37,Lista de Contas,37,Contas,accounts,False,4748346423,20
+transactional-data,94,Saldos,94,Renda Variável,accounts,False,4742618503,21
+transactional-data,38,Identificação da Conta,38,Contas,accounts,False,4722943898,22
+transactional-data,33,Transações de cartão de crédito,33,Cartão de Crédito,cards,True,4536716970,23
+transactional-data,28,Relacionamento pessoa natural,28,Dados cadastrais,identity,False,3560043481,24
+transactional-data,31,Identificação de cartão de crédito,31,Cartão de Crédito,cards,True,3424759077,25
+transactional-data,96,Transações recentes,96,Renda Variável,accounts,False,3299018836,26
+transactional-data,26,Qualificação pessoa natural,26,Dados cadastrais,identity,False,3297271764,27
+transactional-data,24,Identificação pessoa natural,24,Dados cadastrais,identity,False,3205304177,28
+transactional-data,30,Lista de cartões de crédito,30,Cartão de Crédito,cards,True,3150462268,29
+transactional-data,51,Pagamentos do Contrato,51,Financiamentos,credit-detail,True,2625807474,30
+transactional-data,43,Empréstimos,43,Empréstimos,credit-browsing,True,2586839547,31
+transactional-data,52,Parcelas do Contrato,52,Financiamentos,credit-detail,True,2410550949,32
+transactional-data,105,Saldos,105,Fundos de Investimento,accounts,False,2288491979,33
+transactional-data,50,Garantias do Contrato,50,Financiamentos,credit-detail,True,1912345625,34
+transactional-data,49,Identificação do Contrato,49,Financiamentos,credit-browsing,True,1890794654,35
+transactional-data,107,Transações recentes,107,Fundos de Investimento,accounts,False,1747418174,36
+transactional-data,87,Lista de Investimentos,87,Renda Fixa Bancária,investments,False,1731725969,37
+transactional-data,100,Saldos,100,Títulos do Tesouro Direto,accounts,False,1124444502,38
+transactional-data,48,Lista de financiamentos,48,Financiamentos,credit-browsing,True,888665884,39
+transactional-data,92,Lista de Investimentos,92,Renda Variável,investments,False,761967058,40
+transactional-data,102,Transações recentes,102,Títulos do Tesouro Direto,accounts,False,720410681,41
+transactional-data,93,Identificação do Investimento,93,Renda Variável,identity,False,657430123,42
+transactional-data,103,Lista de Investimentos,103,Fundos de Investimento,investments,False,596639260,43
+transactional-data,21,Criar novo pedido de consentimento,21,Consentimento,consent-mgmt,False,585066308,44
+transactional-data,84,Saldos,84,Renda Fixa Crédito,accounts,False,363003840,45
+transactional-data,104,Identificação do Investimento,104,Fundos de Investimento,identity,False,351403408,46
+transactional-data,95,Transações,95,Renda Variável,accounts,False,347172949,47
+transactional-data,98,Lista de Investimentos,98,Títulos do Tesouro Direto,investments,False,309273615,48
+transactional-data,97,Detalhes da nota de negociação,97,Renda Variável,misc,False,308080542,49
+transactional-data,61,Pagamentos do Contrato,61,Direitos Creditórios Descontados,credit-detail,True,301958118,50
+transactional-data,86,Transações recentes,86,Renda Fixa Crédito,accounts,False,267717844,51
+transactional-data,56,Pagamentos do Contrato,56,Adiantamento a Depositantes,credit-detail,True,259974775,52
+transactional-data,82,Lista de Investimentos,82,Renda Fixa Crédito,investments,False,253049745,53
+transactional-data,57,Parcelas do Contrato,57,Adiantamento a Depositantes,credit-detail,True,243054022,54
+transactional-data,54,Contrato,54,Adiantamento a Depositantes,credit-browsing,True,215418670,55
+transactional-data,106,Transações,106,Fundos de Investimento,accounts,False,208938932,56
+transactional-data,62,Parcelas do Contrato,62,Direitos Creditórios Descontados,credit-detail,True,194624424,57
+transactional-data,25,Identificação pessoa jurídica,25,Dados cadastrais,identity,False,190908068,58
+transactional-data,55,Garantias do Contrato,55,Adiantamento a Depositantes,credit-detail,True,186689657,59
+transactional-data,59,Identificação do Contrato,59,Direitos Creditórios Descontados,credit-browsing,True,173047435,60
+transactional-data,60,Garantias do Contrato,60,Direitos Creditórios Descontados,credit-detail,True,144919075,61
+transactional-data,99,Identificação do Investimento,99,Títulos do Tesouro Direto,identity,False,126756887,62
+transactional-data,53,Adiantamento a Depositantes,53,Adiantamento a Depositantes,credit-browsing,True,117455373,63
+transactional-data,110,Eventos,110,Câmbio,misc,False,91918790,64
+transactional-data,101,Transações,101,Títulos do Tesouro Direto,accounts,False,75532107,65
+transactional-data,58,Lista de Contratos,58,Direitos Creditórios Descontados,credit-browsing,True,65871417,66
+transactional-data,108,Lista de produtos,108,Câmbio,misc,False,62135901,67
+transactional-data,83,Identificação do Investimento,83,Renda Fixa Crédito,identity,False,53951220,68
+transactional-data,27,Qualificação pessoa jurídica,27,Dados cadastrais,identity,False,51531542,69
+transactional-data,29,Relacionamento pessoa jurídica,29,Dados cadastrais,identity,False,49562908,70
+transactional-data,112,Renovar consentimento,112,Consentimento,consent-mgmt,False,30799429,71
+transactional-data,85,Transações,85,Renda Fixa Crédito,accounts,False,23006048,72
+transactional-data,109,Identificação do produto,109,Câmbio,identity,False,20154362,73
+transactional-data,111,Obter detalhes de extensões feitas no consentimento,111,Consentimento,consent-mgmt,False,34723,74
