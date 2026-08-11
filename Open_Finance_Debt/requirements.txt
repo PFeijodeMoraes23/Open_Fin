@@ -30,6 +30,10 @@ google-cloud-bigquery>=3.11   # RAIS + CAGED municipal employment via Base dos D
 # --- Reliability ---
 tenacity>=8.2           # retry with exponential backoff
 
+# --- Network analysis (Open_Finance_Competition/net_1..net_5_*.py) ---
+networkx>=3.3           # directed weighted graph metrics: PageRank, HITS, Louvain, layouts (net_3/net_4)
+pyvis>=0.3.2            # interactive HTML network explorer net_explorer.html (net_4)
+
 # NOTE: scrape_13 (BigQuery) and make_report (tabulate) auto-relaunch under any Python that has
 # these deps if the interpreter on PATH lacks them (see utils/venv_guard.ensure_module), so
 # `python Open_Finance_Debt/<script>.py` works even from a venv missing them.

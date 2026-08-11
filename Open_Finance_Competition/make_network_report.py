@@ -1,0 +1,1343 @@
+"""make_network_report.py — assemble the standalone network report NETWORK_OPFIN.md (+ PDF).
+
+Author: Pedro Feijo de Moraes
+
+Reads every net_* table produced by net_1_quality / net_2_build / net_3_structure (and, once
+scrape_23 has run, the pair×API layer tables of_pair_api_mix / of_pair_api_week) from
+Open_Finance_Debt/processed/ and writes the SELF-CONTAINED markdown report
+
+    Drafts/Open_Finance_Competition/NETWORK_OPFIN.md
+
+Sections: (1) data & quality, (2) network measurement model + storage inventory, (3) global
+structure, (4) maps, (5) concentration & dependency, (6) meso structure, (7) dynamics,
+(8) information-type layers, (9) caveats & next steps. Figures n1–n12 are referenced by
+relative path (figures/…), so the Drafts/Open_Finance_Competition folder travels as a unit.
+
+Missing inputs never crash the build: every section degrades to a "(not yet computed)" note,
+and section 8 reports the pair×API scrape as pending until of_pair_api_mix exists. Metric
+columns are located by candidate name lists, so mild naming drift in the upstream scripts
+degrades a row, not the report.
+
+Also splices a condensed ~half-page summary (headline bullets + figures n5/n10 via relative
+paths) into the debt report REPORT_OPFIN.md through
+utils.report_section.update_section("net_summary", …) — a no-op if that report is absent.
+
+Usage (from Open-Finance/Code/, after net_1..net_4):
+    python Open_Finance_Competition/make_network_report.py
+    python Open_Finance_Competition/make_network_report.py --pdf   # + NETWORK_OPFIN.pdf
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+CODE = HERE.parent
+sys.path.insert(0, str(CODE / "Open_Finance_Debt"))
+
+from utils import paths  # noqa: E402
+from utils.report_section import update_section  # noqa: E402
+
+import argparse  # noqa: E402
+import datetime as dt  # noqa: E402
+import logging  # noqa: E402
+import math  # noqa: E402
+import os  # noqa: E402
+import re  # noqa: E402
+import subprocess  # noqa: E402
+from logging.handlers import RotatingFileHandler  # noqa: E402
+
+import numpy as np  # noqa: E402
+import pandas as pd  # noqa: E402
+
+PROC = paths.PROCESSED
+OUT_DIR = paths.OPEN_FINANCE / "Drafts" / "Open_Finance_Competition"
+FIGS = OUT_DIR / "figures"
+OUT_MD = OUT_DIR / "NETWORK_OPFIN.md"
+
+PHASES = ["transactional-data", "payment-initiation"]
+PHASE_LABEL = {"transactional-data": "Transactional data (TD)",
+               "payment-initiation": "Payment initiation (PI)"}
+
+log = logging.getLogger("network_report")
+
+# name -> (grain, producer script); every stored net_* panel of the pipeline.
+KNOWN_TABLES: dict[str, tuple[str, str]] = {
+    "net_quality_pair_coverage": ("phase", "net_1_quality.py"),
+    "net_quality_recon_week": ("date × phase", "net_1_quality.py"),
+    "net_quality_success_share": ("date × phase × org × role", "net_1_quality.py"),
+    "net_quality_flags": ("date × phase × flag", "net_1_quality.py"),
+    "net_edges_week": ("date × phase × transmitter × receiver", "net_2_build.py"),
+    "net_edges_month": ("month × phase × transmitter × receiver", "net_2_build.py"),
+    "net_edges_quarter": ("quarter × phase × transmitter × receiver", "net_2_build.py"),
+    "net_nodes": ("org", "net_2_build.py"),
+    "net_metrics_global_week": ("date × phase", "net_3_structure.py"),
+    "net_metrics_node_month": ("month × phase × org", "net_3_structure.py"),
+    "net_metrics_node_quarter": ("quarter × phase × org", "net_3_structure.py"),
+    "net_meso_node_quarter": ("quarter × phase × org", "net_3_structure.py"),
+    "net_meso_summary_quarter": ("quarter × phase", "net_3_structure.py"),
+    "net_edge_dependency_quarter":
+        ("quarter × phase × transmitter × receiver", "net_3_structure.py"),
+    "net_temporal_quarter": ("quarter × phase", "net_3_structure.py"),
+    "net_edge_survival": ("cohort × phase", "net_3_structure.py"),
+}
+# Non net_* inputs read for fallbacks / the layers section.
+EXTRA_TABLES = ["of_pair_week", "of_pair_totals", "of_pair_api_mix", "of_pair_api_week"]
+
+
+# --------------------------------------------------------------------------- #
+# Infrastructure
+# --------------------------------------------------------------------------- #
+def _setup_logging() -> None:
+    paths.ensure_dirs()
+    log.setLevel(logging.INFO)
+    fmt = logging.Formatter("%(asctime)s %(levelname)-7s %(message)s")
+    fh = RotatingFileHandler(paths.LOGS / "network_report.log", maxBytes=5_000_000,
+                             backupCount=3, encoding="utf-8")
+    fh.setFormatter(fmt)
+    ch = logging.StreamHandler(sys.stdout)
+    ch.setFormatter(fmt)
+    log.handlers[:] = [fh, ch]
+
+
+def load_table(name: str) -> pd.DataFrame | None:
+    """Load processed/<name> (parquet preferred), normalising `date` to ISO strings.
+
+    Rows whose `date` does not parse (the literal "alltime" grain rows) are left intact.
+    """
+    for ext in (".parquet", ".csv"):
+        p = PROC / f"{name}{ext}"
+        if not p.exists():
+            continue
+        try:
+            df = pd.read_parquet(p) if ext == ".parquet" else pd.read_csv(p)
+        except Exception as exc:
+            log.warning("failed reading %s: %s", p.name, exc)
+            return None
+        if "date" in df.columns:
+            d = pd.to_datetime(df["date"], errors="coerce")
+            ok = d.notna()
+            df["date"] = df["date"].astype(str)
+            df.loc[ok, "date"] = d[ok].dt.strftime("%Y-%m-%d")
+        return df
+    return None
+
+
+def table_rowcount(name: str) -> int | None:
+    """Live row count, cheap path first (parquet metadata)."""
+    p = PROC / f"{name}.parquet"
+    if p.exists():
+        try:
+            import pyarrow.parquet as pq
+            return int(pq.ParquetFile(p).metadata.num_rows)
+        except Exception:
+            pass
+    for ext in (".parquet", ".csv"):
+        q = PROC / f"{name}{ext}"
+        if q.exists():
+            try:
+                df = pd.read_parquet(q) if ext == ".parquet" else pd.read_csv(q)
+                return len(df)
+            except Exception:
+                return None
+    return None
+
+
+def pick(df: pd.DataFrame | None, *cands: str) -> str | None:
+    """First candidate column present in df (tolerates naming drift upstream)."""
+    if df is None:
+        return None
+    for c in cands:
+        if c in df.columns:
+            return c
+    return None
+
+
+def fnum(v, spec: str) -> str:
+    """Format a metric. A ``pct:`` prefix rescales a 0-1 share to percent first.
+
+    Concentration ratios are stored as shares (CR4 = 0.529) but read as percentages in a
+    report, and the two must not be confused — 0.5 printed under a "%" heading reads as
+    half a percent rather than half the market.
+    """
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return "—"
+    if not math.isfinite(f):
+        return "—"
+    if spec.startswith("pct:"):
+        return spec[4:].format(f * 100.0)
+    return spec.format(f)
+
+
+def fmt_big(x) -> str:
+    """Human volume: thousands separators, B/M suffixes where natural."""
+    try:
+        f = float(x)
+    except (TypeError, ValueError):
+        return "—"
+    if not math.isfinite(f):
+        return "—"
+    a = abs(f)
+    if a >= 1e9:
+        return f"{f / 1e9:,.2f}B"
+    if a >= 1e6:
+        return f"{f / 1e6:,.1f}M"
+    return f"{f:,.0f}"
+
+
+def as_pct(v) -> str:
+    """Format a share as percent; tolerates upstream storing 0–1 or 0–100."""
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return "—"
+    if not math.isfinite(f):
+        return "—"
+    if abs(f) <= 1.001:
+        f *= 100
+    return f"{f:.1f}%"
+
+
+def md_table(df: pd.DataFrame) -> str:
+    return df.to_markdown(index=False)
+
+
+def pending_note(producer: str) -> str:
+    return f"*(not yet computed — run `python Open_Finance_Competition/{producer}` first.)*"
+
+
+def fig_block(n: int, slug: str, caption: str, producer: str = "net_4_viz.py") -> str:
+    """Embed figures/n<N>_*.png if present, else a pending note (report never breaks)."""
+    hits = sorted(FIGS.glob(f"n{n}_*.png"))
+    if hits:
+        return f"![Figure {n}](figures/{hits[0].name})\n\n*Figure {n}. {caption}*"
+    return (f"*Figure {n} (`figures/n{n}_{slug}.png`) not yet generated — run "
+            f"`python Open_Finance_Competition/{producer}`.*")
+
+
+def build_name_map(T: dict) -> dict:
+    """org_id -> organisation, from net_nodes plus of_pair_totals as fallback."""
+    m: dict = {}
+    pt = T.get("of_pair_totals")
+    if pt is not None:
+        for idc, namec in (("transmitter_id", "transmitter"), ("receiver_id", "receiver")):
+            if idc in pt.columns and namec in pt.columns:
+                m.update(dict(zip(pt[idc], pt[namec])))
+    nodes = T.get("net_nodes")
+    if nodes is not None and {"org_id", "organisation"} <= set(nodes.columns):
+        m.update(dict(zip(nodes["org_id"], nodes["organisation"])))
+    return m
+
+
+def _weekly_with_quarter(g: pd.DataFrame, ph: str) -> pd.DataFrame:
+    d = g[(g["phase"] == ph) & (g["date"] != "alltime")].copy()
+    if d.empty:
+        return d
+    d["quarter"] = pd.to_datetime(d["date"]).dt.to_period("Q").astype(str)
+    return d
+
+
+def _grain_values(df: pd.DataFrame, col: str) -> list[str]:
+    return sorted(v for v in df[col].astype(str).unique() if v != "alltime")
+
+
+# --------------------------------------------------------------------------- #
+# Figure captions
+# --------------------------------------------------------------------------- #
+CAP = {
+    1: "Coverage: possible vs realized transmitter→receiver pairs per phase, and the "
+       "cumulative fill curve of realized pairs by week.",
+    2: "Pair continuity: activity-ratio classes (continuous ≥0.95 / intermittent / one-shot "
+       "≤2 weeks) by pair count and by volume — most pairs are persistent relationships, "
+       "not one-off connections.",
+    3: "Success-rate adjustment: distribution of weekly server-side success shares "
+       "(n200/(n200+n500)) used to build the adjusted edge weight.",
+    4: "Transactional-data volume by semantic category (stacked area). Consent-management "
+       "and identity calls are polling-like traffic; unreliable endpoint-tensor weeks are "
+       "shaded. Justifies keeping categories out of edge weights until the pair×API scrape.",
+    5: "Transactional-data backbone, latest four quarters. Nodes are institutions (size ∝ "
+       "√ adjusted strength, color = Louvain community, OKABE palette); arrows point "
+       "transmitter → receiver with width ∝ log adjusted volume. Only edges surviving the "
+       "disparity filter (α = 0.05) are drawn; top-15 institutions by strength are labeled. "
+       "Read: large central nodes are the data hubs; same-color clusters exchange "
+       "disproportionately with each other.",
+    6: "Payment-initiation backbone, same recipe as Figure 5. Comparing the two maps shows "
+       "how much thinner and more hub-dominated the PI layer is than TD.",
+    7: "All-time transmitter × receiver incidence, log1p adjusted volume, rows/columns "
+       "ordered core-first then by strength. A dense upper-left block against sparse "
+       "margins is the visual core–periphery test; the gridline marks the fitted core "
+       "boundary.",
+    8: "Top-15 transmitters (left) to top-15 receivers (right), latest four quarters; "
+       "ribbon width ∝ adjusted volume. Read horizontally: a receiver whose inflow arrives "
+       "mostly through one ribbon is a dependent institution.",
+    9: "Six snapshots 2023Q1 → 2026Q2 with node positions frozen (layout computed once on "
+       "the union graph), so growth reads as fill-in — new nodes and edges appear in place "
+       "instead of reshuffling the map.",
+    10: "Concentration dashboard (2×2): weekly transmission/reception HHI by phase; median "
+        "and p90 dependency HHI; CR4; and the band of top-counterparty shares.",
+    11: "Complementary CDFs of in/out degree and strength, log-log, per phase — the heavy "
+        "tails that justify hub-centric summaries of this network.",
+    12: "Edge survival by first-appearance cohort (right-censored last cohort dropped) and "
+        "the quarterly edge-set Jaccard series: relationship stability vs rewiring.",
+}
+
+# (label, candidate columns, format) — global metrics; candidates absorb naming drift.
+GLOBAL_SPEC: list[tuple[str, tuple[str, ...], str]] = [
+    ("Active nodes", ("n_nodes", "nodes"), "{:,.0f}"),
+    ("Directed edges (self-loops excl.)", ("n_edges", "edges"), "{:,.0f}"),
+    ("Density", ("density",), "{:.4f}"),
+    ("Reciprocity (binary)",
+     ("reciprocity", "overall_reciprocity", "reciprocity_bin"), "{:.3f}"),
+    ("Reciprocity (weighted, Squartini)",
+     ("w_reciprocity", "reciprocity_weighted", "weighted_reciprocity", "recip_weighted",
+      "reciprocity_w"), "{:.3f}"),
+    ("GWCC node share", ("gwcc_share", "share_gwcc", "wcc_share", "gwcc_node_share"),
+     "{:.3f}"),
+    ("GSCC node share", ("gscc_share", "share_gscc", "scc_share", "gscc_node_share"),
+     "{:.3f}"),
+    ("Avg clustering (weighted, Fagiolo)",
+     ("clustering_w", "clustering_weighted", "avg_clustering_weighted", "clustering",
+      "avg_clustering"), "{:.3f}"),
+    ("Degree assortativity (out→in)",
+     ("assort_out_in", "assortativity", "assortativity_out_in", "deg_assortativity"),
+     "{:.3f}"),
+    ("HHI transmission (adj)", ("hhi_tx", "hhi_out", "hhi_send", "hhi_transmission"),
+     "{:.4f}"),
+    ("HHI reception (adj)", ("hhi_rx", "hhi_in", "hhi_recv", "hhi_reception"), "{:.4f}"),
+    ("CR4 transmission (%)", ("cr4_tx", "cr4_out", "cr4_send"), "pct:{:.1f}"),
+    ("CR4 reception (%)", ("cr4_rx", "cr4_in", "cr4_recv"), "pct:{:.1f}"),
+    ("CR8 transmission (%)", ("cr8_tx", "cr8_out", "cr8_send"), "pct:{:.1f}"),
+    ("CR8 reception (%)", ("cr8_rx", "cr8_in", "cr8_recv"), "pct:{:.1f}"),
+    ("Gini in-strength", ("gini_in", "gini_in_strength", "gini_strength_in"), "{:.3f}"),
+    ("Gini out-strength", ("gini_out", "gini_out_strength", "gini_strength_out"), "{:.3f}"),
+]
+EVO_KEYS = {"Active nodes", "Directed edges (self-loops excl.)", "Density",
+            "Reciprocity (binary)", "Reciprocity (weighted, Squartini)",
+            "Avg clustering (weighted, Fagiolo)", "Degree assortativity (out→in)",
+            "HHI transmission (adj)"}
+
+
+# --------------------------------------------------------------------------- #
+# Sections
+# --------------------------------------------------------------------------- #
+def header_block() -> str:
+    today = dt.date.today().isoformat()
+    return (
+        "# Open Finance Brasil: The Inter-Institution Data-Transmission Network\n\n"
+        "**Abstract.** Brazil's Open Finance dashboard publishes, weekly, the number of "
+        "API calls exchanged between every pair of participating institutions: which "
+        "institution transmitted customer data (server) and which received it (client), "
+        "by regulatory phase — consented data sharing (transactional data) and payment "
+        "initiation. Call *volumes* are observed, never their *content* (LGPD): the data "
+        "records who shares customer information with whom and how intensively, not what "
+        "is shared. This report treats the system as a two-layer, directed, weighted, "
+        "temporal network and asks market-structure questions: who concentrates "
+        "transmission and reception of customer data, which receivers depend on a single "
+        "transmitter, whether the network has a core–periphery architecture, and how "
+        "entry, exit and rewiring evolved from 2023 to 2026. All metrics exclude "
+        "self-loops and use success-adjusted call volumes unless stated otherwise.\n\n"
+        "**Every term and formula is defined in section 10 (Methods).** Readers new to "
+        "the network vocabulary — strength, reciprocity, PageRank and HITS, "
+        "core–periphery, modularity, nestedness, the disparity filter — may want to read "
+        "that section first; each metric there carries its definition, the exact formula "
+        "implemented, and what it means for market structure.\n\n"
+        f"*Generated {today} by `Open_Finance_Competition/make_network_report.py` from "
+        "the `net_*` panels in `Open_Finance_Debt/processed/`. Figures live in "
+        "`figures/` next to this file; the interactive explorer is `net_explorer.html`.*"
+    )
+
+
+def sec1_quality(T: dict) -> str:
+    parts = ["## 1 Data and quality"]
+    ew = T.get("net_edges_week")
+    src_name = "net_edges_week"
+    if ew is None:
+        ew, src_name = T.get("of_pair_week"), "of_pair_week"
+
+    if ew is None or not {"phase", "date", "total"} <= set(ew.columns):
+        parts.append(pending_note("net_2_build.py"))
+    else:
+        tcol = pick(ew, "transmitter_id")
+        rcol = pick(ew, "receiver_id")
+        # blank line after the lead sentence: a list must be preceded by one (MD032)
+        lines = [f"Source panel: `{src_name}` ({len(ew):,} rows; absence of a pair-week "
+                 "row means zero calls — zero edges are not stored).\n"]
+        for ph in PHASES:
+            d = ew[ew["phase"] == ph]
+            if d.empty or tcol is None or rcol is None:
+                continue
+            wk = sorted(d["date"].unique())
+            n_pairs = d.drop_duplicates([tcol, rcol]).shape[0]
+            lines.append(
+                f"- **{PHASE_LABEL[ph]}**: {len(wk)} weeks ({wk[0]} → {wk[-1]}), "
+                f"{d[tcol].nunique()} transmitters × {d[rcol].nunique()} receivers, "
+                f"{n_pairs:,} realized directed pairs, {fmt_big(d['total'].sum())} calls "
+                "(raw)."
+            )
+        if tcol and rcol:
+            sl = ew[ew[tcol] == ew[rcol]]
+            if len(sl):
+                share = 100 * sl["total"].sum() / max(ew["total"].sum(), 1)
+                lines.append(
+                    f"- Self-loops (transmitter = receiver): {len(sl):,} rows, "
+                    f"{share:.3f}% of raw volume — kept and flagged in stored panels, "
+                    "excluded from every graph metric and figure (section 2)."
+                )
+        lines.append(
+            "Spot-check anchors reproduced from the dashboard UI: NUBANK → CAIXA "
+            "ECONOMICA FEDERAL (TD, 2025-05-16) = 538,921,808 calls; MERCADO PAGO "
+            "self-loop (TD, 2025-12-26) = 861,532,582 calls."
+        )
+        parts.append("\n".join(lines))
+
+    rec = T.get("net_quality_recon_week")
+    c_cov = pick(rec, "pair_coverage_pct", "coverage_pct")
+    c_anc = pick(rec, "anchor_pct", "anchor_coverage_pct")
+    if rec is not None and (c_cov or c_anc):
+        bits = []
+        if c_cov:
+            bits.append(f"median pair coverage of org server marginals "
+                        f"{rec[c_cov].median():.1f}%")
+        if c_anc:
+            bits.append(f"median org-marginal coverage of the national anchor "
+                        f"{rec[c_anc].median():.1f}%")
+        parts.append("Reconciliation series (`net_quality_recon_week`): " + "; ".join(bits)
+                     + ". The pair-coverage gap is bilateral traffic not attributable to a "
+                       "rostered receiver.")
+
+    ss = T.get("net_quality_success_share")
+    c_ss = pick(ss, "success_share", "succ_share", "share_200")
+    if ss is not None and c_ss:
+        d = ss[ss["role"] == "server"] if "role" in ss.columns else ss
+        if len(d):
+            low = (d[c_ss] < 0.5).mean()
+            parts.append(
+                f"Success shares (`net_quality_success_share`, server side): median "
+                f"{d[c_ss].median():.3f}, p10 {d[c_ss].quantile(0.10):.3f}; "
+                f"{100 * low:.1f}% of org-weeks are mostly-failure (<0.5). These shares "
+                "define the adjusted edge weight (section 2)."
+            )
+
+    parts += [fig_block(1, "quality_coverage", CAP[1], "net_1_quality.py"),
+              fig_block(2, "quality_continuity", CAP[2], "net_1_quality.py"),
+              fig_block(3, "quality_success", CAP[3], "net_1_quality.py"),
+              fig_block(4, "quality_semantic_mix", CAP[4], "net_1_quality.py")]
+
+    fl = T.get("net_quality_flags")
+    bad_weeks: list[str] = []
+    if fl is not None and "flag" in fl.columns and "date" in fl.columns:
+        m = fl["flag"].astype(str).str.contains("tensor|endpoint|bad", case=False,
+                                                regex=True)
+        bad_weeks = sorted(fl.loc[m, "date"].astype(str).unique())
+    if not bad_weeks:
+        bad_weeks = ["2026-06-12", "2026-06-19", "2026-06-26"]
+    parts.append(
+        "Caveats carried through the whole report:\n\n"
+        "- **Status mixing** — `total` counts HTTP 200 and 500 responses together "
+        "(national failure ≈ 3.8%); the per-org success split exists but the per-pair "
+        "split does not, so the adjustment applies the transmitter's weekly server-side "
+        "success share to all its edges.\n"
+        "- **Polling vs consent** — TD volume includes consent-management and identity "
+        "polling traffic (Figure 4); raw volumes overstate substantive data exchange by a "
+        "roughly constant factor.\n"
+        f"- **Bad endpoint-tensor weeks** — {', '.join(bad_weeks)}: the org×endpoint "
+        "breakdown is unreliable in these weeks (flagged in `net_quality_flags`); "
+        "pair-level data is unaffected.\n"
+        "- **Left-censoring** — the dashboard starts 2023-01-06 (TD) / 2023-05-26 (PI); "
+        "institutions already active in week 1 carry a `left_censored` flag and their "
+        "entry dates are lower bounds."
+    )
+    return "\n\n".join(parts)
+
+
+def sec2_measurement(T: dict) -> str:
+    parts = ["## 2 Network measurement"]
+    parts.append(
+        "**Canonical object.** A two-layer (TD, PI) directed, weighted, temporal network "
+        "at weekly grain. Nodes are institutions (`org_id`); an edge t→r in week w "
+        "carries the number of API calls in which receiver r (client) pulled customer "
+        "data from transmitter t (server). Only the two bilateral phases are modeled — "
+        "open-data has no receiver identity and is excluded. The network is **not** "
+        "bipartite: most receivers also transmit, so the transmitter×receiver incidence "
+        "is kept only as a view (heatmap, nestedness). Absence of a row means zero calls; "
+        "`net_2_build.densify()` materialises the full grid for consumers that need it. "
+        "Product/API composition enters as *node* features (`mix_*` shares in "
+        "`net_nodes`) until the pair×API scrape delivers the true edge-level joint "
+        "(section 8) — no imputation is used."
+    )
+    parts.append(
+        "**Weights doctrine** (every metric cites its row):\n\n"
+        "| Variant | Definition | Used for |\n"
+        "| --- | --- | --- |\n"
+        "| `raw` | `total` (HTTP 200+500 calls) | descriptive volumes, reconciliation |\n"
+        "| `adj` | `total × success_share(transmitter, week, phase)` | DEFAULT for all "
+        "weighted metrics |\n"
+        "| `log` | `log1p(adj)` | layouts, heatmaps, edge widths |\n"
+        "| `bin` | edge present in window | density, reciprocity, components, survival, "
+        "Jaccard |"
+    )
+    parts.append(
+        "**Self-loop policy.** Edges with transmitter = receiver (intra-conglomerate or "
+        "technical traffic) are kept and flagged (`self_loop`) in the stored panels, and "
+        "excluded from every graph metric and figure. **Same-conglomerate cross-org "
+        "edges** (shared `cnpj_root`; ~103 of ~173 orgs mapped) are kept and flagged; "
+        "concentration results get robustness reruns that drop or collapse them."
+    )
+
+    inv_rows = []
+    extra = sorted(({p.stem for p in PROC.glob("net_*.parquet")}
+                    | {p.stem for p in PROC.glob("net_*.csv")}) - set(KNOWN_TABLES))
+    for name in list(KNOWN_TABLES) + extra:
+        grain, producer = KNOWN_TABLES.get(name, ("—", "—"))
+        have = [e for e in ("csv", "parquet") if (PROC / f"{name}.{e}").exists()]
+        n = table_rowcount(name) if have else None
+        inv_rows.append({"Table": f"`{name}`", "Grain": grain, "Producer": producer,
+                         "Rows": f"{n:,}" if n is not None else "(not yet computed)",
+                         "Files": "+".join(have) if have else "—"})
+    parts.append("**Storage inventory** (row counts read live from `processed/`):")
+    parts.append(md_table(pd.DataFrame(inv_rows)))
+
+    gdir = PROC / "graphml"
+    gml = sorted(p.name for p in gdir.glob("*.graphml")) if gdir.exists() else []
+    if gml:
+        parts.append("GraphML exports (Gephi fallback, never read back): "
+                     + ", ".join(f"`graphml/{g}`" for g in gml) + ".")
+    else:
+        parts.append("GraphML exports (`processed/graphml/`): not yet generated "
+                     "(net_2_build.py).")
+    return "\n\n".join(parts)
+
+
+def sec3_global(T: dict) -> str:
+    parts = ["## 3 Global structure"]
+    g = T.get("net_metrics_global_week")
+    if g is None or "phase" not in (g.columns if g is not None else []):
+        parts.append(pending_note("net_3_structure.py"))
+        parts.append(fig_block(11, "degree_distributions", CAP[11]))
+        return "\n\n".join(parts)
+
+    parts.append(
+        "Weekly-grain metrics below are averaged over the weeks of the quarter shown "
+        "(binary metrics are computed per weekly snapshot, not on the union graph). "
+        "All-time values come from the stored `alltime` rows where available."
+    )
+    for ph in PHASES:
+        d = _weekly_with_quarter(g, ph)
+        if d.empty:
+            continue
+        cnt = d.groupby("quarter")["date"].nunique()
+        full = sorted(cnt[cnt >= 10].index)
+        qlast = full[-1] if full else sorted(d["quarter"].unique())[-1]
+        # No "All-time" column: build_global_week emits real ISO weeks only, so an
+        # all-time row does not exist and the column was printing "—" for every metric.
+        # The quarter-to-quarter evolution table below carries the time comparison.
+        rows = []
+        for label, cands, spec in GLOBAL_SPEC:
+            col = pick(d, *cands)
+            if col is None:
+                log.warning("section 3: no column for %r (looked for %s) — row dropped",
+                            label, ", ".join(cands))
+                continue
+            qv = d.loc[d["quarter"] == qlast, col].mean()
+            rows.append({"Metric": label, f"{qlast} (weekly mean)": fnum(qv, spec)})
+        if rows:
+            parts.append(f"**{PHASE_LABEL[ph]}** — latest full quarter {qlast}:")
+            parts.append(md_table(pd.DataFrame(rows)))
+
+        want = [q for q in ("2024Q2", "2025Q2", "2026Q2") if q in set(d["quarter"])]
+        if len(want) >= 2:
+            ev = []
+            for label, cands, spec in GLOBAL_SPEC:
+                if label not in EVO_KEYS:
+                    continue
+                col = pick(d, *cands)
+                if col is None:
+                    continue
+                r = {"Metric": label}
+                for q in want:
+                    r[q] = fnum(d.loc[d["quarter"] == q, col].mean(), spec)
+                ev.append(r)
+            if ev:
+                parts.append(f"Evolution ({PHASE_LABEL[ph]}, weekly means within quarter):")
+                parts.append(md_table(pd.DataFrame(ev)))
+
+    parts.append(
+        "Eigenvector centrality is not reported: the digraph is not strongly connected, "
+        "so the eigenvector is ill-defined; PageRank (section 5) is the damped fix."
+    )
+    parts.append(fig_block(11, "degree_distributions", CAP[11]))
+    return "\n\n".join(parts)
+
+
+def sec4_maps() -> str:
+    parts = ["## 4 Maps"]
+    parts.append(fig_block(5, "network_map_td", CAP[5]))
+    parts.append(fig_block(6, "network_map_pi", CAP[6]))
+    parts.append(fig_block(7, "adjacency_heatmap", CAP[7]))
+    parts.append(fig_block(8, "flows_top", CAP[8]))
+    parts.append(fig_block(9, "temporal_maps", CAP[9]))
+    expl = OUT_DIR / "net_explorer.html"
+    if expl.exists():
+        parts.append(
+            "An interactive counterpart, `net_explorer.html` (pyvis), sits next to this "
+            "report: hover tooltips give each institution's strengths, top counterparties "
+            "and dependency HHI; physics-on layout allows dragging clusters apart."
+        )
+    else:
+        parts.append("Interactive explorer `net_explorer.html`: not yet generated "
+                     "(net_4_viz.py).")
+    return "\n\n".join(parts)
+
+
+def sec5_concentration(T: dict, name_map: dict) -> str:
+    parts = ["## 5 Concentration and dependency"]
+    parts.append(fig_block(10, "concentration_series", CAP[10]))
+
+    g = T.get("net_metrics_global_week")
+    if g is not None and "phase" in g.columns:
+        for ph in PHASES:
+            d = _weekly_with_quarter(g, ph)
+            c_tx = pick(d, "hhi_tx", "hhi_out", "hhi_send", "hhi_transmission")
+            c_rx = pick(d, "hhi_rx", "hhi_in", "hhi_recv", "hhi_reception")
+            if d.empty or (c_tx is None and c_rx is None):
+                continue
+            d = d.sort_values("date")
+            bits = []
+            for lab, c in (("transmission", c_tx), ("reception", c_rx)):
+                if c:
+                    bits.append(f"{lab} HHI {d[c].iloc[0]:.4f} → {d[c].iloc[-1]:.4f}")
+            parts.append(f"**{PHASE_LABEL[ph]}**, first → latest week: "
+                         + "; ".join(bits) + " (adjusted weights; HHI is on the 0–1 "
+                         "share scale, so 1 = single-institution monopoly and $1/n$ = "
+                         "perfectly even split across $n$ institutions).")
+
+    nm = T.get("net_metrics_node_month")
+    if nm is None or "month" not in (nm.columns if nm is not None else []):
+        parts.append("Node-level centralities: " + pending_note("net_3_structure.py"))
+    else:
+        months = _grain_values(nm, "month")
+        if months:
+            mlast = months[-1]
+            idc = pick(nm, "org_id", "org", "node")
+            namec = pick(nm, "organisation")
+            c_pr = pick(nm, "pr_recv", "pagerank_recv", "pr_in")
+            c_hub = pick(nm, "hub", "hits_hub", "hub_score")
+            for ph in PHASES:
+                d = nm[(nm["month"] == mlast) & (nm.get("phase") == ph)]
+                if d.empty or c_pr is None or c_hub is None:
+                    continue
+
+                def name_of(row) -> str:
+                    if namec:
+                        return str(row[namec])
+                    return str(name_map.get(row[idc], row[idc]))
+
+                top_pr = d.nlargest(10, c_pr).reset_index(drop=True)
+                top_hub = d.nlargest(10, c_hub).reset_index(drop=True)
+                k = min(len(top_pr), len(top_hub))
+                tbl = pd.DataFrame({
+                    "#": range(1, k + 1),
+                    "Top by PageRank (receiving)":
+                        [name_of(top_pr.loc[i]) for i in range(k)],
+                    "pr_recv": [fnum(top_pr.loc[i, c_pr], "{:.4f}") for i in range(k)],
+                    "Top by hub score (transmitting)":
+                        [name_of(top_hub.loc[i]) for i in range(k)],
+                    "hub": [fnum(top_hub.loc[i, c_hub], "{:.4f}") for i in range(k)],
+                })
+                parts.append(f"**{PHASE_LABEL[ph]}** — top-10 institutions, {mlast}:")
+                parts.append(md_table(tbl))
+
+    dep = T.get("net_edge_dependency_quarter")
+    if dep is None or "quarter" not in (dep.columns if dep is not None else []):
+        parts.append("Choke edges: " + pending_note("net_3_structure.py"))
+    else:
+        qs = _grain_values(dep, "quarter")
+        if qs:
+            qlast = qs[-1]
+            d = dep[dep["quarter"] == qlast].copy()
+            tcol = pick(d, "transmitter_id")
+            rcol = pick(d, "receiver_id")
+            c_in = pick(d, "share_in", "in_share")
+            c_out = pick(d, "share_out", "out_share")
+            c_w = pick(d, "w_adj", "total_adj", "w", "weight", "total")
+            c_fl = pick(d, "choke_flag")
+            if tcol and rcol:
+                d = d[d[tcol] != d[rcol]]
+            if c_in and tcol and rcol and c_w:
+                ch = d[d[c_fl] == True] if c_fl else d[d[c_in] > 0.5]  # noqa: E712
+                top = ch.sort_values(c_w, ascending=False).head(15)
+                tbl = pd.DataFrame({
+                    "Phase": top.get("phase", pd.Series(["—"] * len(top))).values,
+                    "Transmitter": [name_map.get(v, v) for v in top[tcol]],
+                    "Receiver": [name_map.get(v, v) for v in top[rcol]],
+                    "share_in": [as_pct(v) for v in top[c_in]],
+                    "share_out": ([as_pct(v) for v in top[c_out]] if c_out
+                                  else ["—"] * len(top)),
+                    "Volume (adj)": [fmt_big(v) for v in top[c_w]],
+                })
+                parts.append(
+                    f"**Choke edges**, {qlast} — edges carrying >50% of the receiver's "
+                    "total inflow (`share_in`), ranked by adjusted volume. These are the "
+                    "dependency relationships where losing one transmitter would remove "
+                    "most of a receiver's customer-data inflow:"
+                )
+                parts.append(md_table(tbl))
+
+                cnt = (ch.groupby(["phase", tcol])[rcol].nunique()
+                       .sort_values(ascending=False).head(10).reset_index())
+                cnt.columns = ["Phase", "Transmitter", "Majority-dependent receivers"]
+                cnt["Transmitter"] = [name_map.get(v, v) for v in cnt["Transmitter"]]
+                parts.append(
+                    f"Count of majority-dependent receivers per transmitter, {qlast} "
+                    "(top 10):"
+                )
+                parts.append(md_table(cnt))
+    return "\n\n".join(parts)
+
+
+def sec6_meso(T: dict) -> str:
+    parts = ["## 6 Meso structure"]
+    ms = T.get("net_meso_summary_quarter")
+    if ms is None or "quarter" not in (ms.columns if ms is not None else []):
+        parts.append(pending_note("net_3_structure.py"))
+        return "\n\n".join(parts)
+
+    spec = [("Core size", ("core_size", "n_core"), "{:,.0f}"),
+            ("BE correlation", ("be_correlation", "be_corr", "be_r"), "{:.3f}"),
+            ("CvP error share", ("cvp_error_share", "cvp_error", "cvp_err"), "{:.3f}"),
+            ("Communities", ("n_communities", "communities", "n_comm"), "{:,.0f}"),
+            ("Modularity", ("modularity", "q_modularity"), "{:.3f}"),
+            ("NODF", ("nodf", "nodf_score", "NODF"), "{:.1f}")]
+    for ph in PHASES:
+        d = ms[ms["phase"] == ph] if "phase" in ms.columns else ms
+        d = d[d["quarter"].astype(str) != "alltime"].sort_values("quarter")
+        if d.empty:
+            continue
+        rows = []
+        for _, r in d.iterrows():
+            row = {"Quarter": r["quarter"]}
+            for label, cands, fspec in spec:
+                col = pick(d, *cands)
+                row[label] = fnum(r[col], fspec) if col else "—"
+            rows.append(row)
+        parts.append(f"**{PHASE_LABEL[ph]}** — core–periphery (Borgatti–Everett fit + "
+                     "Craig–von Peter error), Louvain communities (seed=42) and "
+                     "nestedness by quarter:")
+        parts.append(md_table(pd.DataFrame(rows)))
+    parts.append(
+        "NODF (Almeida-Neto et al. 2008) is computed on the binary transmitter×receiver "
+        "incidence view; a high and stable NODF means small receivers connect to subsets "
+        "of the transmitters that large receivers use — the nested architecture "
+        "documented for interbank markets (cf. Alexandre et al. 2025 for Brazil), here "
+        "reappearing in customer-data transmission."
+    )
+    return "\n\n".join(parts)
+
+
+def sec7_dynamics(T: dict) -> str:
+    parts = ["## 7 Dynamics"]
+    parts.append(fig_block(12, "edge_survival", CAP[12]))
+
+    tq = T.get("net_temporal_quarter")
+    if tq is None or "quarter" not in (tq.columns if tq is not None else []):
+        parts.append("Entry/exit and stability: " + pending_note("net_3_structure.py"))
+    else:
+        num = tq.select_dtypes(include="number").columns
+        # TRUE entry/exit (first-ever / last-ever appearance) when net_3 provides it.
+        # The n_new_*/n_exit_* columns are adjacent-quarter CHURN and count a returning
+        # institution as new again — summing those over a year overstates entry by
+        # roughly half, so they must not feed a table headed "Entry and exit".
+        true_ee = [c for c in num if re.search(r"n_entry_|n_final_exit_", c)]
+        ee = true_ee or [c for c in num
+                         if re.search(r"entr|exit|join|leav|new|churn", c, re.I)]
+        d = tq[tq["quarter"].astype(str) != "alltime"].copy()
+        if ee and len(d):
+            d["year"] = d["quarter"].astype(str).str[:4]
+            tab = d.groupby(["phase", "year"], as_index=False)[ee].sum()
+            for c in ee:
+                tab[c] = tab[c].map(lambda v: f"{v:,.0f}")
+            if true_ee:
+                parts.append(
+                    "Entry and exit per year — first-ever and last-ever appearance of "
+                    "each institution and each directed pair (every node and edge is "
+                    "counted at most once in the whole sample; last-ever appearances in "
+                    "the final observed quarter are right-censored, not exits):")
+            else:
+                parts.append("Quarter-over-quarter churn per year (NOTE: re-activations "
+                             "count as new; these are not first-ever entries):")
+            parts.append(md_table(tab))
+        else:
+            parts.append("`net_temporal_quarter` (latest rows; entry/exit columns not "
+                         "auto-identified):")
+            parts.append(md_table(tq.tail(8)))
+
+        jac = [c for c in num if re.search(r"jaccard", c, re.I)]
+        if jac and len(d):
+            c = jac[0]
+            lines = []
+            for ph in PHASES:
+                s = d.loc[d["phase"] == ph, c].dropna() if "phase" in d.columns else \
+                    d[c].dropna()
+                if len(s):
+                    lines.append(f"{PHASE_LABEL[ph]}: latest {s.iloc[-1]:.3f}, median "
+                                 f"{s.median():.3f}")
+            if lines:
+                parts.append("Quarter-on-quarter edge-set Jaccard (1 = no rewiring): "
+                             + "; ".join(lines) + ".")
+
+    g = T.get("net_metrics_global_week")
+    if g is not None and "phase" in g.columns:
+        slopes = []
+        for ph in PHASES:
+            d = _weekly_with_quarter(g, ph)
+            ncol = pick(d, "n_nodes", "nodes")
+            ecol = pick(d, "n_edges", "edges")
+            if ncol and ecol and len(d) >= 8:
+                dd = d[(d[ncol] > 0) & (d[ecol] > 0)]
+                b = np.polyfit(np.log(dd[ncol].astype(float)),
+                               np.log(dd[ecol].astype(float)), 1)[0]
+                slopes.append(f"{PHASE_LABEL[ph]}: {b:.2f}")
+        if slopes:
+            parts.append(
+                "Densification slope (log edges on log nodes, weekly snapshots; slope "
+                "> 1 means the network densifies as it grows, Leskovec et al. 2007): "
+                + "; ".join(slopes) + ".")
+
+    sv = T.get("net_edge_survival")
+    if sv is not None:
+        parts.append(
+            f"Edge-survival panel: {len(sv):,} cohort rows; curves are plotted in "
+            "Figure 12 (the last, right-censored cohort is dropped from plots)."
+        )
+    return "\n\n".join(parts)
+
+
+def sec8_layers(T: dict) -> str:
+    parts = ["## 8 Information-type layers"]
+    mix = T.get("of_pair_api_mix")
+    wk = T.get("of_pair_api_week")
+    if mix is None:
+        parts.append(
+            "The pair×API joint layer — *who sends what kind of information to whom* — "
+            "is **pending**: the overnight scrape "
+            "(`scrape_23_of_pair_api.py`, stage 11 of `run_of_dashboard_scrapes.py`) has "
+            "not yet produced `of_pair_api_mix` / `of_pair_api_week`. Until then, "
+            "information-type composition is available only as node-level `mix_*` shares "
+            "in `net_nodes` (section 2). Re-run this report after the scrape and "
+            "`net_5_layers.py` to populate this section."
+        )
+        return "\n\n".join(parts)
+
+    parts.append(
+        f"`of_pair_api_mix` present ({len(mix):,} rows); weekly layer panel "
+        + (f"`of_pair_api_week` present ({len(wk):,} rows)." if wk is not None
+           else "`of_pair_api_week` not yet scraped (tier 2).")
+    )
+    tcol = pick(mix, "transmitter_id")
+    rcol = pick(mix, "receiver_id")
+    c_api = pick(mix, "api_name", "api_id")
+    c_tot = pick(mix, "total_alltime", "total")
+    if not (tcol and rcol and c_api and c_tot):
+        parts.append("(unexpected `of_pair_api_mix` schema — layer tables skipped.)")
+        return "\n\n".join(parts)
+
+    d_all = mix[mix[tcol] != mix[rcol]].copy()
+    for ph in PHASES:
+        d = d_all[d_all["phase"] == ph] if "phase" in d_all.columns else d_all
+        if d.empty:
+            continue
+        d = d.copy()
+        d["pair"] = d[tcol].astype(str) + "→" + d[rcol].astype(str)
+        agg = (d.groupby(c_api).agg(total=(c_tot, "sum"), edges=("pair", "nunique"))
+               .sort_values("total", ascending=False))
+        agg["share"] = 100 * agg["total"] / agg["total"].sum()
+        top = agg.head(10).reset_index()
+        tbl = pd.DataFrame({
+            "API layer": top[c_api],
+            "Volume (all-time)": [fmt_big(v) for v in top["total"]],
+            "Share": [f"{v:.1f}%" for v in top["share"]],
+            "Edges": [f"{v:,.0f}" for v in top["edges"]],
+        })
+        parts.append(f"**{PHASE_LABEL[ph]}** — layer volume shares and per-layer edge "
+                     "counts (self-loops excluded, top 10):")
+        parts.append(md_table(tbl))
+
+        top6 = list(agg.head(6).index)
+        if len(top6) >= 2:
+            sets = {a: set(zip(d.loc[d[c_api] == a, tcol], d.loc[d[c_api] == a, rcol]))
+                    for a in top6}
+            rows = []
+            for a in top6:
+                row = {"Layer": str(a)[:24]}
+                for b in top6:
+                    u = len(sets[a] | sets[b])
+                    row[str(b)[:12]] = f"{len(sets[a] & sets[b]) / u:.2f}" if u else "—"
+                rows.append(row)
+            parts.append(f"Edge-set overlap between the top layers ({PHASE_LABEL[ph]}, "
+                         "Jaccard; 1 = identical pair sets):")
+            parts.append(md_table(pd.DataFrame(rows)))
+    return "\n\n".join(parts)
+
+
+def sec10_methods() -> str:
+    """Definitions, formulas and implementation notes for every metric in the report.
+
+    Static by construction: this section documents *how* each number is produced, so it
+    must not drift with the data. Math is TeX between $…$ / $$…$$, which render_md.py
+    typesets with MathJax before printing the PDF.
+    """
+    return "\n\n".join([
+        "## 10 Methods: definitions and formulas",
+        "Every quantity in this report is defined here, with the formula actually "
+        "implemented and the term's meaning in the network-science literature. Reading "
+        "order: notation, then weights, then metric families in the order the sections "
+        "use them.",
+
+        "### 10.1 Notation",
+        "For a given phase $p \\in \\{\\text{TD}, \\text{PI}\\}$ and time window $w$ "
+        "(week, month or quarter), the network is the directed weighted graph "
+        "$G_{p,w} = (V, E, W)$. A node $i \\in V$ is an institution (`org_id`). A "
+        "directed edge $(i \\to j) \\in E$ means institution $j$ (the *receiver*, client "
+        "role) pulled customer data from institution $i$ (the *transmitter*, server "
+        "role). The weight $w_{ij} \\ge 0$ is the number of API calls on that edge in "
+        "the window. $n = |V|$ and $m = |E|$. Self-loops ($i = j$) are excluded from "
+        "every formula below. $A$ denotes the binary adjacency matrix, "
+        "$a_{ij} = \\mathbb{1}[w_{ij} > 0]$.",
+        "Two quantities recur. **Out-strength** (total data transmitted) and "
+        "**in-strength** (total received):",
+        "$$s^{\\text{out}}_i = \\sum_{j \\ne i} w_{ij}, \\qquad "
+        "s^{\\text{in}}_j = \\sum_{i \\ne j} w_{ij}.$$",
+        "**Out-degree** $k^{\\text{out}}_i = \\sum_{j} a_{ij}$ and **in-degree** "
+        "$k^{\\text{in}}_j = \\sum_i a_{ij}$ count *counterparties*, not calls. The "
+        "distinction matters throughout: degree measures how many institutions you deal "
+        "with, strength measures how much data flows.",
+
+        "### 10.2 Edge weights",
+        "The dashboard reports HTTP 200 and 500 responses together, so a raw call count "
+        "mixes delivered data with failures. The per-institution success split exists "
+        "(`of_org_status_week`) but the per-pair split does not, so the **adjusted "
+        "weight** applies the transmitter's own weekly server-side success share to all "
+        "of its edges that week:",
+        "$$\\sigma_{i,t} = \\frac{n^{200}_{i,t}}{n^{200}_{i,t} + n^{500}_{i,t}}, "
+        "\\qquad w^{\\text{adj}}_{ij,t} = w_{ij,t} \\cdot \\sigma_{i,t}.$$",
+        "This assumes failures fall proportionally across a transmitter's counterparties "
+        "within a week — an assumption, not a measurement; it is exact only if the "
+        "failure process is independent of which receiver is calling. Where "
+        "$\\sigma_{i,t}$ is unobserved the edge keeps $\\sigma = 1$ and carries "
+        "`succ_imputed = True`. $w^{\\text{adj}}$ is the default weight for every "
+        "weighted metric; $\\log(1 + w^{\\text{adj}})$ is used only for layouts and "
+        "colour scales, where raw magnitudes spanning nine orders of magnitude would "
+        "collapse the picture.",
+
+        "### 10.3 Size, density, reciprocity, components",
+        "**Density** is the share of possible directed links that exist — the standard "
+        "measure of how complete a network is:",
+        "$$d = \\frac{m}{n(n-1)}.$$",
+        "**Reciprocity** is the share of directed links that are returned. In the "
+        "literature it distinguishes hierarchical flows from mutual ones; here a "
+        "reciprocated pair means two institutions each pull data from the other, i.e. a "
+        "two-way data relationship rather than a one-way feed:",
+        "$$r = \\frac{\\sum_{i \\ne j} a_{ij} a_{ji}}{\\sum_{i \\ne j} a_{ij}}.$$",
+        "Binary reciprocity ignores volume, so a token return flow counts the same as a "
+        "balanced one. The **weighted reciprocity** of Squartini et al. (2013) fixes "
+        "this by measuring how much volume is matched in both directions:",
+        "$$r^w = \\frac{\\sum_{i \\ne j} \\min(w_{ij}, w_{ji})}"
+        "{\\sum_{i \\ne j} w_{ij}}.$$",
+        "**Components.** A *weakly* connected component ignores edge direction; a "
+        "*strongly* connected component requires a directed path both ways between every "
+        "pair. We report each as a share of nodes: the giant weakly connected component "
+        "(GWCC) share says whether the market is one system or several disjoint ones; "
+        "the giant strongly connected component (GSCC) share says how much of it sits in "
+        "a mutually-reachable core. Computed with `networkx.weakly_connected_components` "
+        "and `strongly_connected_components`.",
+        "**Degree assortativity** (out→in) is the Pearson correlation between the "
+        "out-degree of the source and the in-degree of the target across edges. Negative "
+        "values (*disassortativity*) mean high-degree institutions attach to low-degree "
+        "ones — the hub-and-spoke signature typical of financial networks; positive "
+        "values mean like connects to like. Via "
+        "`networkx.degree_assortativity_coefficient(G, x='out', y='in')`.",
+        "**Weighted clustering** uses the directed generalisation of Fagiolo (2007), "
+        "which counts the triangles a node participates in across all directed patterns, "
+        "weighted by the geometric mean of the three edge weights. It measures local "
+        "redundancy: whether a node's counterparties also deal with each other. Via "
+        "`networkx.average_clustering(G, weight='weight')`.",
+
+        "### 10.4 Centrality",
+        "**PageRank** is the stationary distribution of a random walk that follows edges "
+        "with probability $\\alpha = 0.85$ and teleports uniformly otherwise:",
+        "$$\\pi_j = \\frac{1-\\alpha}{n} + \\alpha \\sum_{i \\to j} "
+        "\\frac{w_{ij}}{s^{\\text{out}}_i}\\, \\pi_i.$$",
+        "Because data flows transmitter → receiver, PageRank on $G$ ranks institutions "
+        "by *importance as destinations of data* (reported as `pr_recv`); running the "
+        "same computation on the reversed graph ranks them by *importance as sources* "
+        "(`pr_send`). Both are reported because the two roles are economically distinct.",
+        "**HITS** (hubs and authorities) fits this network unusually well, because the "
+        "algorithm's own vocabulary matches the data's two roles. Each node gets a hub "
+        "score $h_i$ and an authority score $a_i$ satisfying",
+        "$$h_i \\propto \\sum_{i \\to j} w_{ij}\\, a_j, \\qquad "
+        "a_j \\propto \\sum_{i \\to j} w_{ij}\\, h_i,$$",
+        "so a good *hub* transmits to many important receivers and a good *authority* "
+        "receives from many important transmitters. Via `networkx.hits`; non-convergence "
+        "is recorded as missing rather than silently zero.",
+        "**Betweenness** counts the share of shortest paths through a node, using "
+        "distance $1/w^{\\text{adj}}$ so heavy edges are short. Edges whose adjusted "
+        "weight is zero (a transmitter whose entire window was failed calls) are removed "
+        "from the distance graph rather than given infinite length, because infinite "
+        "lengths make unreachable pairs tie inside Brandes' algorithm and corrupt the "
+        "path counts. It is reported for "
+        "completeness but never headlined: an API call is not relayed onward, so a path "
+        "of length two is not a route data actually travels. Read it as *potential "
+        "brokerage position*, not realised intermediation.",
+        "**Eigenvector centrality is deliberately not reported.** It is ill-defined on a "
+        "graph that is not strongly connected (mass accumulates in sinks and the "
+        "iteration need not converge); PageRank's teleportation term is exactly the "
+        "standard fix, and it is reported instead.",
+
+        "### 10.5 Concentration and dependency",
+        "**HHI** (Herfindahl–Hirschman index) is the sum of squared market shares. For "
+        "transmission, shares are of total adjusted volume sent:",
+        "$$\\text{HHI}^{\\text{tx}} = \\sum_{i} \\left("
+        "\\frac{s^{\\text{out}}_i}{\\sum_k s^{\\text{out}}_k}\\right)^{2}.$$",
+        "It is reported on the **0–1 share scale**, not the 0–10,000 points scale used "
+        "by competition authorities: $1$ is a single-institution monopoly and $1/n$ is a "
+        "perfectly even split. **CR4** and **CR8** are the combined shares of the four "
+        "and eight largest institutions, reported as percentages. The **Gini** "
+        "coefficient of the strength distribution measures inequality across all "
+        "institutions rather than just the top of the distribution.",
+        "These first four are *market-level* concentration and largely reproduce what "
+        "`panel_3_competition.py` already computes from role marginals. The genuinely "
+        "new object here is **dyadic**, and it is the reason a network is worth building "
+        "at all: the same aggregate concentration can hide very different dependency "
+        "structures. Define, for receiver $j$, the share of its inflow supplied by "
+        "transmitter $i$, and symmetrically for a transmitter's outflow:",
+        "$$\\text{share}^{\\text{in}}_{ij} = \\frac{w_{ij}}{s^{\\text{in}}_j}, \\qquad "
+        "\\text{share}^{\\text{out}}_{ij} = \\frac{w_{ij}}{s^{\\text{out}}_i}.$$",
+        "The **dependency HHI** of an institution is then the concentration of its own "
+        "counterparty portfolio, computed exactly like a market HHI but within one "
+        "node's edges:",
+        "$$\\text{depHHI}^{\\text{in}}_j = \\sum_{i} "
+        "\\left(\\text{share}^{\\text{in}}_{ij}\\right)^{2}.$$",
+        "A receiver with $\\text{depHHI}^{\\text{in}} \\to 1$ sources essentially all of "
+        "its customer data from a single institution, however competitive the market "
+        "looks in aggregate. A **choke edge** is the blunt version of the same idea: an "
+        "edge with $\\text{share}^{\\text{in}}_{ij} > 0.5$, i.e. one transmitter "
+        "supplying the majority of a receiver's inflow.",
+
+        "### 10.6 Meso structure",
+        "**Core–periphery.** The idealised core–periphery block model (Borgatti and "
+        "Everett, 2000) partitions nodes into a core $C$ that is densely interconnected "
+        "and a periphery $P$ that connects to the core but not to itself. Fit quality is "
+        "the Pearson correlation between the observed adjacency and the ideal pattern "
+        "$\\delta_{ij} = \\mathbb{1}[i \\in C \\text{ or } j \\in C]$:",
+        "$$\\rho = \\operatorname{corr}\\big(a_{ij},\\, \\delta_{ij}\\big), "
+        "\\quad i \\ne j.$$",
+        "Implementation: nodes are ordered by degree descending, every core size "
+        "$k = 1 \\dots n-1$ is scored, and the best partition is then refined by one pass "
+        "of single-node swaps. This is a **heuristic**, not an exact optimiser — the "
+        "true Borgatti–Everett problem is combinatorial over all $2^n$ subsets, and the "
+        "optimum is not guaranteed to be a prefix of the degree ordering, so the reported "
+        "$\\rho$ is a lower bound on the best attainable fit. A strength-ordered sweep is "
+        "run as a robustness check and agrees closely. Written directly rather than taken "
+        "from a package, so the directed Craig–von Peter score below scores exactly the "
+        "same partition, and Figure 7 is ordered by that same stored partition.",
+        "**Craig–von Peter error.** Craig and von Peter (2014) score a core–periphery "
+        "partition on the *directed* graph by counting violations of the ideal tiering "
+        "pattern: core–core links that should exist and do not, periphery–periphery "
+        "links that exist and should not, and core institutions failing to intermediate "
+        "(no link out to, or in from, the periphery). The error share is violations over "
+        "checks, so $0$ is a perfect tiered structure. This is the interbank-tiering "
+        "test applied to data transmission rather than lending.",
+        "**Communities and modularity.** Louvain (via "
+        "`networkx.community.louvain_communities`, `seed=42`) greedily maximises "
+        "modularity, the excess of within-group edge weight over what a random graph "
+        "with the same strengths would give:",
+        "$$Q = \\frac{1}{2W} \\sum_{i,j} \\left(w_{ij} - "
+        "\\frac{s_i s_j}{2W}\\right) \\delta(c_i, c_j), \\qquad "
+        "W = \\tfrac{1}{2}\\sum_{i,j} w_{ij}.$$",
+        "$Q$ near $0$ means the partition explains no more grouping than chance. Leiden "
+        "(Traag et al., 2019) repairs Louvain's occasional internally-disconnected "
+        "communities and is the better algorithm in general, but it needs two extra "
+        "dependencies and the partitions here are not degenerate, so it is not used.",
+        "**Nestedness (NODF).** Nestedness asks whether small players' counterparties "
+        "are *subsets* of large players' counterparties — an architecture first "
+        "formalised in ecology and since documented for interbank markets, including "
+        "Brazil (Alexandre et al., 2025). NODF (Almeida-Neto et al., 2008) averages "
+        "paired overlap over all row pairs and column pairs of the binary "
+        "transmitter × receiver incidence matrix, counting a pair only when marginal "
+        "fill strictly decreases:",
+        "$$\\text{NODF} = \\frac{\\sum_{\\text{row pairs}} N_{uv} + "
+        "\\sum_{\\text{col pairs}} N_{uv}}{\\tfrac{1}{2}\\left[R(R-1) + C(C-1)\\right]} "
+        "\\times 100,$$",
+        "where $N_{uv}$ is the percentage of the sparser node's links shared with the "
+        "denser one, and $0$ when fill does not decrease. NODF runs $0$–$100$; high "
+        "values mean a strongly nested hierarchy. The incidence *view* is well defined "
+        "even though the graph is not bipartite (most receivers also transmit), and it "
+        "is used only here and for the heatmap ordering.",
+
+        "### 10.7 Temporal measures",
+        "**Entry and exit** count nodes and edges whose first or last active window is "
+        "the one shown. **Edge survival** groups edges into cohorts by the quarter they "
+        "first appear and reports the share still active $k$ quarters later; the final "
+        "cohort is right-censored and dropped from the curves. **Rewiring** is the "
+        "Jaccard similarity of consecutive quarters' binary edge sets,",
+        "$$J(E_t, E_{t+1}) = \\frac{|E_t \\cap E_{t+1}|}{|E_t \\cup E_{t+1}|},$$",
+        "which separates a network that grows by adding relationships (high $J$) from "
+        "one that churns (low $J$). **Densification** regresses $\\log m$ on $\\log n$ "
+        "across weekly snapshots; a slope above $1$ is the densification power law, "
+        "meaning edges accumulate faster than nodes, so the network gets denser as it "
+        "grows rather than merely larger.",
+
+        "### 10.8 Visualisation methods",
+        "**Disparity filter.** Drawing all edges is useless when the top 100 pairs carry "
+        "over 90% of volume. A global weight threshold would simply delete every small "
+        "institution, so the maps use the multiscale backbone of Serrano et al. (2009), "
+        "which judges each edge against its *own endpoint's* profile. For node $i$ with "
+        "degree $k_i$, an edge carrying share $x = w_{ij}/s_i$ is kept when it is "
+        "stronger than a uniform random split of that node's weight would predict:",
+        "$$\\left(1 - x\\right)^{k_i - 1} < \\alpha, \\qquad \\alpha = 0.05.$$",
+        "An edge is kept if it survives this test at either endpoint, so a small "
+        "institution's single most important relationship is retained even when the "
+        "absolute volume is negligible.",
+        "**Layout.** Node positions come from Kamada–Kawai, which minimises the "
+        "discrepancy between geometric distance and graph-theoretic distance. "
+        "Force-directed spring layouts (Fruchterman and Reingold, 1991) read edge weight "
+        "as spring *stiffness*, which on log-volumes spanning several orders of "
+        "magnitude collapses the hub cluster into an unreadable blob while flinging "
+        "single-edge pendants to the frame corner — measured spread (interquartile area "
+        "over full area) was 0.017 for spring against 0.107 for Kamada–Kawai on the "
+        "transactional-data backbone. In the temporal small multiples the layout is "
+        "computed once on the union of all panels and then frozen, so growth reads as "
+        "fill-in rather than as the map reshuffling itself between panels.",
+    ])
+
+
+def sec9_caveats(T: dict) -> str:
+    parts = ["## 9 Caveats and next steps"]
+    parts.append(
+        "- **Volumes, not content** — the dashboard reports API call counts; inferences "
+        "about information flows rest on traffic patterns, never on what was shared.\n"
+        "- **Status mixing** — raw totals include failed (HTTP 500) calls; the `adj` "
+        "weight corrects with the transmitter's weekly success share, assuming failures "
+        "are proportional across counterparties within a week.\n"
+        "- **Polling inflation** — consent-management/identity polling inflates TD "
+        "levels; cross-sectional comparisons are safer than level statements until the "
+        "pair×API layer separates information types per edge.\n"
+        "- **Betweenness is potential brokerage only** — API calls are not literally "
+        "relayed onward, so path-based centralities are never headlined.\n"
+        "- **Partial conglomerate mapping** — `cnpj_root` covers ~103 of ~173 orgs; "
+        "same-conglomerate flags (and the robustness variants built on them) are lower "
+        "bounds.\n"
+        "- **Censoring** — entries at the dashboard start are left-censored; the last "
+        "edge-survival cohort is right-censored and dropped from plots.\n"
+        "- **Bad endpoint-tensor weeks** — excluded via `net_quality_flags`; pair-level "
+        "panels are unaffected."
+    )
+    missing = [n for n in KNOWN_TABLES if T.get(n) is None]
+    if missing:
+        parts.append("Pending inputs detected at build time: "
+                     + ", ".join(f"`{n}`" for n in missing) + ".")
+    steps = [
+        "overnight pair×API scrape (`run_of_dashboard_scrapes.py --only 11`), then the "
+        "re-check (`--only 12`, checks I/J)",
+        "`net_5_layers.py`: per-layer density/reciprocity/HHI, layer overlap, figure "
+        "`n13_layer_overlap.png`, and a refresh of this report",
+        "optional Gephi polish of the maps from the GraphML exports",
+    ]
+    if T.get("of_pair_api_mix") is not None:
+        steps = steps[1:]
+    parts.append("Next steps: " + "; ".join(steps) + ".")
+    return "\n\n".join(parts)
+
+
+# --------------------------------------------------------------------------- #
+# Condensed summary spliced into the debt report
+# --------------------------------------------------------------------------- #
+def build_summary(T: dict, name_map: dict) -> str:
+    bullets: list[str] = []
+
+    ew = T.get("net_edges_week")
+    if ew is None:
+        ew = T.get("of_pair_week")
+    tcol, rcol = pick(ew, "transmitter_id"), pick(ew, "receiver_id")
+    if ew is not None and tcol and rcol:
+        orgs = pd.concat([ew[tcol], ew[rcol]]).nunique()
+        n_pairs = ew.drop_duplicates(["phase", tcol, rcol]).shape[0]
+        wk = sorted(ew["date"].unique())
+        bullets.append(
+            f"Two-layer directed network of inter-institution data transmission: "
+            f"{orgs} institutions, {n_pairs:,} realized directed pairs "
+            f"(transactional-data + payment-initiation), weekly {wk[0]} → {wk[-1]}. "
+            "Volumes of API calls are observed, never content."
+        )
+        sl = ew[ew[tcol] == ew[rcol]]
+        if len(sl):
+            share = 100 * sl["total"].sum() / max(ew["total"].sum(), 1)
+            bullets.append(f"Self-loops are {share:.2f}% of raw volume — kept and "
+                           "flagged in panels, excluded from every metric and figure.")
+    else:
+        bullets.append(
+            "Two-layer directed network of inter-institution data transmission "
+            "(transactional-data + payment-initiation), weekly 2023-01 → 2026-06; "
+            "volumes of API calls are observed, never content."
+        )
+
+    pt = T.get("of_pair_totals")
+    c_tot = pick(pt, "total_alltime")
+    if pt is not None and c_tot:
+        s = pt[c_tot].sort_values(ascending=False)
+        bullets.append(f"Extreme concentration: the top 100 of {len(s):,} pairs carry "
+                       f"{100 * s.head(100).sum() / s.sum():.1f}% of all-time bilateral "
+                       "volume.")
+    else:
+        bullets.append("Extreme concentration: the top 100 pairs carry 90.7% of "
+                       "all-time bilateral volume.")
+
+    g = T.get("net_metrics_global_week")
+    if g is not None and "phase" in g.columns:
+        d = _weekly_with_quarter(g, "transactional-data").sort_values("date")
+        c_tx = pick(d, "hhi_tx", "hhi_out", "hhi_send", "hhi_transmission")
+        c_rx = pick(d, "hhi_rx", "hhi_in", "hhi_recv", "hhi_reception")
+        c_c4 = pick(d, "cr4_tx", "cr4_out", "cr4_send")
+        if len(d) and c_tx and c_rx:
+            bullets.append(
+                f"Latest weekly TD concentration (adjusted weights, 0–1 share scale): "
+                f"transmission HHI {d[c_tx].iloc[-1]:.3f}, reception HHI "
+                f"{d[c_rx].iloc[-1]:.3f} (CR4 {100 * d[c_c4].iloc[-1]:.0f}% of "
+                f"transmitted volume from the top four institutions)."
+                if c_c4 else
+                f"Latest weekly TD concentration (adjusted weights, 0–1 share scale): "
+                f"transmission HHI {d[c_tx].iloc[-1]:.3f}, reception HHI "
+                f"{d[c_rx].iloc[-1]:.3f}."
+            )
+
+    dep = T.get("net_edge_dependency_quarter")
+    if dep is not None and "quarter" in dep.columns:
+        qs = _grain_values(dep, "quarter")
+        c_in = pick(dep, "share_in", "in_share")
+        tcol2, rcol2 = pick(dep, "transmitter_id"), pick(dep, "receiver_id")
+        if qs and c_in and tcol2 and rcol2:
+            d = dep[(dep["quarter"] == qs[-1]) & (dep[tcol2] != dep[rcol2])]
+            ch = d[d[c_in] > 0.5]
+            bullets.append(
+                f"Dependency, {qs[-1]}: {len(ch):,} choke edges (>50% of the receiver's "
+                f"inflow from one transmitter) affecting {ch[rcol2].nunique()} receivers."
+            )
+
+    ms = T.get("net_meso_summary_quarter")
+    if ms is not None and "quarter" in ms.columns:
+        d = ms[(ms.get("phase") == "transactional-data")
+               & (ms["quarter"].astype(str) != "alltime")].sort_values("quarter")
+        c_core = pick(d, "core_size", "n_core")
+        c_mod = pick(d, "modularity", "q_modularity")
+        if len(d) and c_core:
+            last = d.iloc[-1]
+            b = (f"Meso structure, {last['quarter']} (TD): core of "
+                 f"{last[c_core]:,.0f} institutions")
+            if c_mod:
+                b += f", Louvain modularity {last[c_mod]:.2f}"
+            bullets.append(b + ".")
+
+    bullets.append(
+        "Pair×API information-type layer: "
+        + ("scraped — per-edge layer shares in the full report."
+           if T.get("of_pair_api_mix") is not None
+           else "scrape pending (stage 11); composition currently node-level only.")
+    )
+    bullets = bullets[:8]
+
+    lines = ["#### Information-transmission network — competition summary", ""]
+    lines += [f"- {b}" for b in bullets]
+    lines.append("")
+    for rel, fname in (("../Open_Finance_Competition/figures/n5_network_map_td.png",
+                        "n5_network_map_td.png"),
+                       ("../Open_Finance_Competition/figures/n10_concentration_series.png",
+                        "n10_concentration_series.png")):
+        if (FIGS / fname).exists():
+            lines.append(f"![{fname[:-4]}]({rel})")
+        else:
+            lines.append(f"*({fname} pending — run net_4_viz.py.)*")
+    lines.append("")
+    lines.append("Full report: [../Open_Finance_Competition/NETWORK_OPFIN.md]"
+                 "(../Open_Finance_Competition/NETWORK_OPFIN.md).")
+    return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------- #
+# PDF rendering (reuses Open_Finance_Debt/render_md.py)
+# --------------------------------------------------------------------------- #
+def render_pdf(md_path: Path) -> bool:
+    pdf_path = md_path.with_suffix(".pdf")
+    guards = {"OPEN_FINANCE_VENV_ENFORCED": "1", "OPEN_FINANCE_INTERP_REEXEC": "1"}
+    saved = {k: os.environ.get(k) for k in guards}
+    # render_md's import-time venv/module guards would re-exec with OUR argv; disarm them
+    # for the in-process path, restore after.
+    os.environ.update(guards)
+    try:
+        import render_md  # Open_Finance_Debt already on sys.path
+        if render_md.render(md_path, pdf_path):
+            return True
+        log.warning("render_md.render() returned False; retrying via subprocess")
+    except Exception as exc:
+        log.warning("in-process render_md failed (%s); retrying via subprocess", exc)
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    env = {k: v for k, v in os.environ.items() if k not in guards}
+    cmd = [sys.executable, str(CODE / "Open_Finance_Debt" / "render_md.py"), str(md_path)]
+    rc = subprocess.run(cmd, cwd=str(CODE), env=env).returncode
+    if rc != 0:
+        log.error("PDF render failed (rc=%d)", rc)
+    return rc == 0
+
+
+# --------------------------------------------------------------------------- #
+# Main
+# --------------------------------------------------------------------------- #
+def main() -> None:
+    ap = argparse.ArgumentParser(
+        description="Assemble Drafts/Open_Finance_Competition/NETWORK_OPFIN.md from the "
+                    "net_* panels and splice the condensed summary into REPORT_OPFIN.md.")
+    ap.add_argument("--pdf", action="store_true",
+                    help="also render NETWORK_OPFIN.pdf via Open_Finance_Debt/render_md.py")
+    args = ap.parse_args()
+
+    _setup_logging()
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    FIGS.mkdir(parents=True, exist_ok=True)
+
+    T: dict[str, pd.DataFrame | None] = {}
+    for name in list(KNOWN_TABLES) + EXTRA_TABLES:
+        T[name] = load_table(name)
+        if T[name] is None:
+            log.info("input %-30s MISSING (section degrades gracefully)", name)
+        else:
+            log.info("input %-30s %8d rows", name, len(T[name]))
+    name_map = build_name_map(T)
+
+    parts = [header_block(), sec1_quality(T), sec2_measurement(T), sec3_global(T),
+             sec4_maps(), sec5_concentration(T, name_map), sec6_meso(T),
+             sec7_dynamics(T), sec8_layers(T), sec9_caveats(T), sec10_methods()]
+    md = "\n\n".join(parts) + "\n"
+    for n in range(1, 11):
+        assert f"## {n} " in md, f"section {n} missing from assembled report"
+    OUT_MD.write_text(md, encoding="utf-8")
+    log.info("wrote %s (%d chars, 10 sections)", OUT_MD, len(md))
+
+    body = build_summary(T, name_map)
+    update_section("net_summary", body)
+    target = paths.OPEN_FINANCE / "Drafts" / "Open_Finance_Debt" / "REPORT_OPFIN.md"
+    log.info("net_summary splice %s (target %s)",
+             "applied" if target.exists() else "skipped — target missing", target)
+
+    if args.pdf:
+        render_pdf(OUT_MD)
+    log.info("Done.")
+
+
+if __name__ == "__main__":
+    main()

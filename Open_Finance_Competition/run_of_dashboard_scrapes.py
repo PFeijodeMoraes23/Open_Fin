@@ -32,6 +32,8 @@ Stages
     8     bilateral network   ~13.1k requests  -> of_pair_week
     9     endpoint tensor     ~7k requests     -> of_org_endpoint_week
     10    offline consistency checks (no network)
+    11    pair x API joint layer  ~5k + sparse  -> of_pair_api_mix / of_pair_api_week
+    12    offline consistency checks again, now including the pair x API identities
 
 Usage (from Open-Finance/Code/):
     python Open_Finance_Competition/run_of_dashboard_scrapes.py --list
@@ -78,9 +80,13 @@ STEPS = [
      "Per-institution endpoint tensor (~7k req)", True),
     (10, HERE, "check_of_consistency.py", [],
      "Offline cross-panel consistency checks", False),
+    (11, HERE, "scrape_23_of_pair_api.py", [],
+     "Pair x API joint layer (tier1 ~5k pairs + sparse tier2)", True),
+    (12, HERE, "check_of_consistency.py", [],
+     "Offline re-check incl. pair x API (I/J)", False),
 ]
 OPT_IN = {6}                       # stages skipped unless explicitly enabled
-RESOURCE_STAGES = {1, 2, 3, 7, 8, 9}   # our new scrapers accept the resource flags
+RESOURCE_STAGES = {1, 2, 3, 7, 8, 9, 11}   # our new scrapers accept the resource flags
 
 # --------------------------------------------------------------------------- #
 sys.path.insert(0, str(OFD))

@@ -1,0 +1,849 @@
+"""net_3_structure.py — structural metrics suite for the OF transmission network.
+
+Author: Pedro Feijo de Moraes
+
+Consumes the canonical network panels written by net_2_build.py (net_edges_week /
+net_edges_month / net_edges_quarter + net_nodes) and computes the Part-3 structural
+metrics on nx.DiGraph snapshots per (window, phase), weight = summed total_adj.
+Self-loops are kept + flagged in the stored edge panels but EXCLUDED from every
+graph metric here; a window's node set is exactly the endpoints of its surviving
+edges. Weighted metrics use the `adj` weight (total x transmitter success share);
+binary metrics (density, reciprocity, components, survival, Jaccard) use presence.
+
+Outputs (processed/, dual CSV+Parquet):
+    net_metrics_global_week      date, phase, n_nodes, n_edges, density, reciprocity,
+                                 w_reciprocity, gwcc_share, gscc_share, assort_out_in,
+                                 clustering_w, hhi_tx, hhi_rx, cr4_tx, cr4_rx, cr8_tx,
+                                 cr8_rx, gini_out, gini_in
+    net_metrics_global_quarter   quarter, phase, variant (baseline | ex_conglomerate |
+                                 collapsed) + the same metric columns
+    net_metrics_node_month       month, phase, org_id, degrees, strengths, pr_recv,
+                                 pr_send, hub, authority, dep_hhi_in, dep_hhi_out,
+                                 top_in_share, top_in_org, top_out_share, top_out_org
+    net_metrics_node_quarter     quarter, phase, org_id, betweenness (dist=1/total_adj)
+                                 — caveat: API calls are NOT relayed onward, so this is
+                                 potential brokerage position only, never a headline
+    net_meso_node_quarter        quarter (incl. "alltime"), phase, org_id, community,
+                                 is_core
+    net_meso_summary_quarter     quarter (incl. "alltime"), phase, core_size,
+                                 be_correlation, cvp_error_share, core_size_strength,
+                                 be_corr_strength, n_communities, modularity, nodf
+    net_edge_dependency_quarter  quarter, phase, transmitter_id, receiver_id, w_adj,
+                                 share_in, share_out, choke_flag (share_in > 0.5)
+    net_temporal_quarter         quarter, phase, n_nodes, n_new_nodes, n_exit_nodes,
+                                 n_edges, n_new_edges, n_exit_edges, jaccard_prev
+    net_temporal_summary         phase, densification_slope, densification_r2
+    net_edge_survival            phase, cohort_quarter, k, n_at_risk, n_active,
+                                 survival_share
+
+Units: HHI and CR4/CR8 are SHARES in [0, 1] (not x10,000 / x100 as in panel_3 — the
+network report normalises everything to shares). Gini is computed over all window-
+active nodes, zeros included (pure receivers have zero out-strength and vice versa).
+The `quarter` grain uses the literal string "alltime" for whole-sample rows. Every
+stochastic call is seeded (seed=42). Eigenvector centrality is intentionally absent:
+the digraph is not strongly connected and PageRank is the damped fix.
+
+Usage (from Open-Finance/Code/, after net_2_build.py):
+    python Open_Finance_Competition/net_3_structure.py
+"""
+from __future__ import annotations
+
+import argparse
+import logging
+import math
+import sys
+import time
+import warnings
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+CODE = HERE.parent
+sys.path.insert(0, str(CODE / "Open_Finance_Debt"))
+
+from utils import paths                          # noqa: E402
+from utils.of_shards import atomic_write_outputs  # noqa: E402
+
+import networkx as nx   # noqa: E402
+import numpy as np      # noqa: E402
+import pandas as pd     # noqa: E402
+
+PROC = paths.PROCESSED
+BILATERAL_PHASES = ("transactional-data", "payment-initiation")
+VARIANTS = ("baseline", "ex_conglomerate", "collapsed")
+SEED = 42
+log = logging.getLogger("net_structure")
+
+GLOBAL_METRIC_COLS = [
+    "n_nodes", "n_edges", "density", "reciprocity", "w_reciprocity", "gwcc_share",
+    "gscc_share", "assort_out_in", "clustering_w", "hhi_tx", "hhi_rx", "cr4_tx",
+    "cr4_rx", "cr8_tx", "cr8_rx", "gini_out", "gini_in",
+]
+NODE_MONTH_COLS = [
+    "month", "phase", "org_id", "in_degree", "out_degree", "in_strength",
+    "out_strength", "pr_recv", "pr_send", "hub", "authority", "dep_hhi_in",
+    "dep_hhi_out", "top_in_share", "top_in_org", "top_out_share", "top_out_org",
+]
+
+
+def _setup_logging() -> None:
+    paths.ensure_dirs()
+    log.setLevel(logging.INFO)
+    fmt = logging.Formatter("%(asctime)s %(levelname)-7s %(message)s")
+    fh = RotatingFileHandler(paths.LOGS / "net_structure.log", maxBytes=5_000_000,
+                             backupCount=3, encoding="utf-8")
+    fh.setFormatter(fmt)
+    ch = logging.StreamHandler(sys.stdout)
+    ch.setFormatter(fmt)
+    log.handlers[:] = [fh, ch]
+
+
+# ---------------------------------------------------------------------------
+# Loading / preparation
+# ---------------------------------------------------------------------------
+
+def _load(name: str) -> pd.DataFrame | None:
+    """Load a processed panel (parquet preferred) and normalise `date` to ISO strings."""
+    for ext in (".parquet", ".csv"):
+        p = PROC / f"{name}{ext}"
+        if p.exists():
+            df = pd.read_parquet(p) if ext == ".parquet" else pd.read_csv(p)
+            if "date" in df.columns:
+                df["date"] = pd.to_datetime(df["date"], errors="coerce").dt.strftime("%Y-%m-%d")
+            return df
+    return None
+
+
+def _as_bool(s: pd.Series) -> pd.Series:
+    """Robust bool coercion: a CSV round-trip stores flags as 'True'/'False' strings."""
+    if s.dtype == bool:
+        return s
+    return s.astype(str).str.strip().str.lower().isin(("true", "1", "1.0"))
+
+
+def _prep_edges(df: pd.DataFrame, grain_col: str, name: str) -> pd.DataFrame:
+    """Validate one edge panel, drop self-loops, keep only the columns net_3 uses."""
+    need = {grain_col, "phase", "transmitter_id", "receiver_id", "total_adj",
+            "self_loop", "same_conglomerate"}
+    missing = need - set(df.columns)
+    if missing:
+        log.error("%s is missing columns %s — run net_2_build.py first.", name, sorted(missing))
+        raise SystemExit(2)
+    df = df[df["phase"].isin(BILATERAL_PHASES)].copy()
+    df[grain_col] = df[grain_col].astype(str)
+    df["self_loop"] = _as_bool(df["self_loop"])
+    df["same_conglomerate"] = _as_bool(df["same_conglomerate"])
+    df["total_adj"] = pd.to_numeric(df["total_adj"], errors="coerce")
+    n_na = int(df["total_adj"].isna().sum())
+    if n_na:
+        log.error("%s: %d NaN total_adj values — net_2 should impute success_share=1.", name, n_na)
+        raise SystemExit(2)
+    n_loops = int(df["self_loop"].sum())
+    keep = df.loc[~df["self_loop"],
+                  [grain_col, "phase", "transmitter_id", "receiver_id",
+                   "total_adj", "same_conglomerate"]].reset_index(drop=True)
+    log.info("%s: %d rows kept (%d self-loop rows excluded from all graph metrics)",
+             name, len(keep), n_loops)
+    return keep
+
+
+def _conglomerate_map(nodes: pd.DataFrame) -> dict:
+    """org_id -> 'cg:<cnpj_root>' for mapped orgs; unmapped orgs stay themselves.
+
+    The 'cg:' prefix keeps collapsed node ids from ever colliding with an org_id.
+    """
+    if "cnpj_root" not in nodes.columns:
+        log.warning("net_nodes has no cnpj_root column — collapsed variant == baseline")
+        return {}
+    out: dict = {}
+    for org, root in nodes[["org_id", "cnpj_root"]].itertuples(index=False):
+        if pd.isna(root):
+            continue
+        s = str(root).strip()
+        if s.endswith(".0"):                       # float-typed CSV round-trip
+            s = s[:-2]
+        if s and s.lower() not in ("nan", "none"):
+            out[org] = f"cg:{s}"
+    log.info("conglomerate map: %d of %d orgs carry a cnpj_root", len(out), len(nodes))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Small numeric helpers
+# ---------------------------------------------------------------------------
+
+def _window_agg(g: pd.DataFrame) -> pd.DataFrame:
+    """Collapse a window's rows to unique directed edges with summed adj weight."""
+    return g.groupby(["transmitter_id", "receiver_id"], as_index=False)["total_adj"].sum()
+
+
+def _digraph(g: pd.DataFrame) -> nx.DiGraph:
+    """DiGraph from unique (transmitter_id, receiver_id, total_adj) rows, no self-loops."""
+    G = nx.DiGraph()
+    G.add_weighted_edges_from(
+        (t, r, float(w))
+        for t, r, w in g[["transmitter_id", "receiver_id", "total_adj"]].itertuples(index=False))
+    return G
+
+
+def _gini(values: np.ndarray) -> float:
+    """Gini coefficient of a non-negative vector (zeros included)."""
+    v = np.sort(np.asarray(values, dtype=float))
+    n = v.size
+    s = float(v.sum())
+    if n == 0 or s <= 0:
+        return float("nan")
+    cum = np.cumsum(v)
+    return float((n + 1 - 2.0 * (cum.sum() / s)) / n)
+
+
+def _conc_block(strength: pd.Series, side: str) -> dict:
+    """HHI / CR4 / CR8 of one side's strength shares — all as shares in [0, 1]."""
+    tot = float(strength.sum())
+    if tot <= 0:
+        return {f"hhi_{side}": float("nan"), f"cr4_{side}": float("nan"),
+                f"cr8_{side}": float("nan")}
+    sh = np.sort(strength.to_numpy(dtype=float) / tot)[::-1]
+    return {f"hhi_{side}": float((sh ** 2).sum()),
+            f"cr4_{side}": float(sh[:4].sum()),
+            f"cr8_{side}": float(sh[:8].sum())}
+
+
+# ---------------------------------------------------------------------------
+# Global scalar metrics (weekly baseline; quarterly robustness variants)
+# ---------------------------------------------------------------------------
+
+def _global_metrics(g: pd.DataFrame) -> dict:
+    """All net_metrics_global_* metric columns for one window's unique edge frame."""
+    G = _digraph(g)
+    n, m = G.number_of_nodes(), G.number_of_edges()
+    nodes = sorted(G.nodes)
+    out_full = g.groupby("transmitter_id")["total_adj"].sum().reindex(nodes).fillna(0.0)
+    in_full = g.groupby("receiver_id")["total_adj"].sum().reindex(nodes).fillna(0.0)
+
+    # Weighted reciprocity (Squartini et al. 2013): sum over ordered pairs of
+    # min(w_ij, w_ji) / sum of w_ij — the reversed self-merge covers every ordered
+    # pair with a present edge; absent reverse edges contribute min(w, 0) = 0.
+    rev = g[["transmitter_id", "receiver_id", "total_adj"]].rename(columns={
+        "transmitter_id": "receiver_id", "receiver_id": "transmitter_id",
+        "total_adj": "w_rev"})
+    mrg = g[["transmitter_id", "receiver_id", "total_adj"]].merge(
+        rev, on=["transmitter_id", "receiver_id"], how="left")
+    w_sum = float(mrg["total_adj"].sum())
+    w_rec = (float(np.minimum(mrg["total_adj"].to_numpy(),
+                              mrg["w_rev"].fillna(0.0).to_numpy()).sum()) / w_sum
+             if w_sum > 0 else float("nan"))
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            assort = float(nx.degree_assortativity_coefficient(G, x="out", y="in"))
+        except Exception:
+            assort = float("nan")
+
+    rec = {
+        "n_nodes": n,
+        "n_edges": m,
+        "density": float(nx.density(G)),
+        "reciprocity": float(nx.overall_reciprocity(G)),
+        "w_reciprocity": w_rec,
+        "gwcc_share": len(max(nx.weakly_connected_components(G), key=len)) / n,
+        "gscc_share": len(max(nx.strongly_connected_components(G), key=len)) / n,
+        "assort_out_in": assort,
+        "clustering_w": float(nx.average_clustering(G, weight="weight")),
+        "gini_out": _gini(out_full.to_numpy()),
+        "gini_in": _gini(in_full.to_numpy()),
+    }
+    rec.update(_conc_block(out_full, "tx"))
+    rec.update(_conc_block(in_full, "rx"))
+    return rec
+
+
+def build_global_week(ew: pd.DataFrame) -> pd.DataFrame:
+    rows = []
+    for (d, ph), g in ew.groupby(["date", "phase"], sort=True):
+        rec = {"date": d, "phase": ph}
+        rec.update(_global_metrics(_window_agg(g)))
+        rows.append(rec)
+    df = pd.DataFrame(rows)[["date", "phase"] + GLOBAL_METRIC_COLS]
+    log.info("net_metrics_global_week: %d (week, phase) snapshots", len(df))
+    return df
+
+
+def _variant_edges(g: pd.DataFrame, variant: str, cg_map: dict) -> pd.DataFrame:
+    if variant == "baseline":
+        return _window_agg(g)
+    if variant == "ex_conglomerate":
+        return _window_agg(g[~g["same_conglomerate"]])
+    # collapsed: contract mapped orgs onto their cnpj_root node; unmapped orgs stay
+    # themselves; edges turned into self-loops by the contraction (intra-conglomerate
+    # traffic) are dropped, consistent with the self-loop doctrine.
+    c = g[["transmitter_id", "receiver_id", "total_adj"]].copy()
+    c["transmitter_id"] = c["transmitter_id"].map(lambda o: cg_map.get(o, o))
+    c["receiver_id"] = c["receiver_id"].map(lambda o: cg_map.get(o, o))
+    c = _window_agg(c)
+    return c[c["transmitter_id"] != c["receiver_id"]].reset_index(drop=True)
+
+
+def build_global_quarter(eq: pd.DataFrame, cg_map: dict) -> pd.DataFrame:
+    rows = []
+    for (q, ph), g in eq.groupby(["quarter", "phase"], sort=True):
+        for variant in VARIANTS:
+            gv = _variant_edges(g, variant, cg_map)
+            if gv.empty:
+                log.warning("variant %s empty for (%s, %s) — row skipped", variant, q, ph)
+                continue
+            rec = {"quarter": q, "phase": ph, "variant": variant}
+            rec.update(_global_metrics(gv))
+            rows.append(rec)
+    df = pd.DataFrame(rows)[["quarter", "phase", "variant"] + GLOBAL_METRIC_COLS]
+    log.info("net_metrics_global_quarter: %d (quarter, phase, variant) rows", len(df))
+    return df
+
+
+# ---------------------------------------------------------------------------
+# Node-level monthly metrics
+# ---------------------------------------------------------------------------
+
+def _dependency(g: pd.DataFrame, node_col: str, cpty_col: str) -> dict:
+    """Per node: HHI of its counterparty portfolio + top counterparty share and id.
+
+    node_col='receiver_id' gives the inflow portfolio across transmitters
+    (dep_hhi_in); node_col='transmitter_id' the outflow portfolio (dep_hhi_out).
+    Zero-flow portfolios (all-adj-zero edges) yield NaN shares and a null top org.
+    """
+    out: dict = {}
+    for o, sub in g.groupby(node_col):
+        tot = float(sub["total_adj"].sum())
+        if tot <= 0:
+            out[o] = (float("nan"), float("nan"), None)
+            continue
+        sub = sub.sort_values(["total_adj", cpty_col], ascending=[False, True])
+        sh = sub["total_adj"].to_numpy(dtype=float) / tot
+        out[o] = (float((sh ** 2).sum()), float(sh[0]), sub.iloc[0][cpty_col])
+    return out
+
+
+def build_node_month(em: pd.DataFrame) -> pd.DataFrame:
+    rows = []
+    for (mth, ph), g0 in em.groupby(["month", "phase"], sort=True):
+        g = _window_agg(g0)
+        G = _digraph(g)
+        pr_recv = nx.pagerank(G, alpha=0.85, weight="weight")
+        pr_send = nx.pagerank(G.reverse(copy=True), alpha=0.85, weight="weight")
+        for name, pr in (("pr_recv", pr_recv), ("pr_send", pr_send)):
+            s = sum(pr.values())
+            assert abs(s - 1.0) <= 1e-6, f"{name} sums to {s:.8f} in ({mth}, {ph})"
+        try:
+            hub, auth = nx.hits(G, max_iter=1000, tol=1e-10)
+        except Exception as exc:                    # non-convergence -> NaN columns
+            log.warning("HITS did not converge for (%s, %s): %s — hub/authority = NaN",
+                        mth, ph, exc)
+            hub, auth = {}, {}
+        indeg, outdeg = dict(G.in_degree()), dict(G.out_degree())
+        in_s = g.groupby("receiver_id")["total_adj"].sum()
+        out_s = g.groupby("transmitter_id")["total_adj"].sum()
+        dep_in = _dependency(g, "receiver_id", "transmitter_id")
+        dep_out = _dependency(g, "transmitter_id", "receiver_id")
+        nan3 = (float("nan"), float("nan"), None)
+        for o in sorted(G.nodes):
+            di, do = dep_in.get(o, nan3), dep_out.get(o, nan3)
+            rows.append({
+                "month": mth, "phase": ph, "org_id": o,
+                "in_degree": int(indeg.get(o, 0)),
+                "out_degree": int(outdeg.get(o, 0)),
+                "in_strength": float(in_s.get(o, 0.0)),
+                "out_strength": float(out_s.get(o, 0.0)),
+                "pr_recv": float(pr_recv[o]),
+                "pr_send": float(pr_send[o]),
+                "hub": float(hub.get(o, float("nan"))),
+                "authority": float(auth.get(o, float("nan"))),
+                "dep_hhi_in": di[0], "dep_hhi_out": do[0],
+                "top_in_share": di[1], "top_in_org": di[2],
+                "top_out_share": do[1], "top_out_org": do[2],
+            })
+    df = pd.DataFrame(rows)[NODE_MONTH_COLS]
+    log.info("net_metrics_node_month: %d (month, phase, org) rows", len(df))
+    return df
+
+
+# ---------------------------------------------------------------------------
+# Quarterly betweenness
+# ---------------------------------------------------------------------------
+
+def build_node_quarter(eq: pd.DataFrame) -> pd.DataFrame:
+    rows = []
+    for (q, ph), g in eq.groupby(["quarter", "phase"], sort=True):
+        G = _digraph(_window_agg(g))
+        # dist = 1/weight so heavy edges are short. Zero-adj edges (a transmitter whose
+        # whole window was HTTP 500s) must be REMOVED, not given dist = inf: infinite
+        # lengths make every unreachable pair tie at inf == inf inside Brandes, which
+        # corrupts the predecessor DAG, blows up the path counts sigma, and returns
+        # values orders of magnitude outside [0, 1] with the ranking scrambled.
+        zero_w = [(u, v) for u, v, d in G.edges(data=True) if d["weight"] <= 0]
+        if zero_w:
+            G.remove_edges_from(zero_w)
+            log.info("betweenness (%s, %s): dropped %d zero-adjusted-weight edge(s)",
+                     q, ph, len(zero_w))
+        for _, _, d in G.edges(data=True):
+            d["dist"] = 1.0 / d["weight"]
+        t0 = time.perf_counter()
+        bt = nx.betweenness_centrality(G, weight="dist")
+        log.info("betweenness (%s, %s): %d nodes / %d edges in %.1fs",
+                 q, ph, G.number_of_nodes(), G.number_of_edges(), time.perf_counter() - t0)
+        rows.extend({"quarter": q, "phase": ph, "org_id": o, "betweenness": float(b)}
+                    for o, b in sorted(bt.items()))
+    df = pd.DataFrame(rows)[["quarter", "phase", "org_id", "betweenness"]]
+    log.info("net_metrics_node_quarter: %d rows", len(df))
+    return df
+
+
+# ---------------------------------------------------------------------------
+# Meso structure: communities, core-periphery, nestedness
+# ---------------------------------------------------------------------------
+
+def _assert_louvain_directed() -> None:
+    """Runtime guard: louvain_communities must accept a DiGraph (directed modularity)."""
+    toy = nx.DiGraph()
+    toy.add_weighted_edges_from([("a", "b", 1.0), ("b", "c", 2.0), ("c", "a", 3.0)])
+    comms = nx.community.louvain_communities(toy, weight="weight", seed=SEED)
+    got = {n for c in comms for n in c}
+    assert got == {"a", "b", "c"}, "louvain_communities failed on a 3-node toy DiGraph"
+
+
+def _cp_corr(xc: np.ndarray, xss: float, core_mask: np.ndarray,
+             iu0: np.ndarray, iu1: np.ndarray) -> float:
+    """Pearson corr between observed off-diagonal ties and the ideal CP pattern.
+
+    Ideal pattern (Borgatti-Everett): pair (i, j) should be tied iff i or j is in
+    the core. Returns -inf on degenerate (zero-variance) patterns so the sweep
+    never selects them.
+    """
+    ideal = (core_mask[iu0] | core_mask[iu1]).astype(float)
+    yc = ideal - ideal.mean()
+    yss = float((yc * yc).sum())
+    if xss <= 0 or yss <= 0:
+        return float("-inf")
+    return float((xc * yc).sum() / math.sqrt(xss * yss))
+
+
+def _be_fit(As: np.ndarray, order: np.ndarray) -> tuple[np.ndarray, float]:
+    """Borgatti-Everett discrete core-periphery fit on the symmetrized binary graph.
+
+    Sweep core sizes k = 1..n-1 down the given node ordering, score each prefix by
+    the correlation with the ideal CP pattern, keep the best k, then run ONE pass
+    of single-node swaps (flip any node across the boundary when it improves the
+    correlation). Returns (core mask, best correlation).
+    """
+    n = As.shape[0]
+    if n < 3:
+        return np.zeros(n, dtype=bool), float("nan")
+    iu0, iu1 = np.triu_indices(n, k=1)
+    x = As[iu0, iu1].astype(float)
+    xc = x - x.mean()
+    xss = float((xc * xc).sum())
+    best_corr, best_mask = float("-inf"), None
+    for k in range(1, n):
+        mask = np.zeros(n, dtype=bool)
+        mask[order[:k]] = True
+        c = _cp_corr(xc, xss, mask, iu0, iu1)
+        if c > best_corr:
+            best_corr, best_mask = c, mask
+    if best_mask is None or not math.isfinite(best_corr):
+        return np.zeros(n, dtype=bool), float("nan")
+    mask = best_mask
+    for i in order:                                  # one refinement pass
+        trial = mask.copy()
+        trial[i] = not trial[i]
+        if 0 < int(trial.sum()) < n:
+            c = _cp_corr(xc, xss, trial, iu0, iu1)
+            if c > best_corr + 1e-12:
+                best_corr, mask = c, trial
+    return mask, float(best_corr)
+
+
+def _cvp_error_share(Ad: np.ndarray, core_mask: np.ndarray) -> float:
+    """Craig-von Peter error score of a CP partition on the DIRECTED binary graph.
+
+    Violations:
+      1. missing core-core links       — every ordered core pair (i != j) should link
+      2. present periphery-periphery   — no ordered periphery pair should link
+      3. core nodes with no out-link to ANY periphery node
+      4. core nodes with no in-link from ANY periphery node
+    Denominator convention: one check per ordered core-core pair (k(k-1)), one per
+    ordered periphery-periphery pair (p(p-1)), plus one out-coverage and one
+    in-coverage check per core node (2k):  denom = k(k-1) + p(p-1) + 2k.
+    Diagonals never enter (self-loops are excluded upstream).
+    """
+    k = int(core_mask.sum())
+    n = Ad.shape[0]
+    p = n - k
+    denom = k * (k - 1) + p * (p - 1) + 2 * k
+    if k == 0 or denom == 0:
+        return float("nan")
+    core = np.where(core_mask)[0]
+    peri = np.where(~core_mask)[0]
+    missing_cc = k * (k - 1) - int(Ad[np.ix_(core, core)].sum())
+    present_pp = int(Ad[np.ix_(peri, peri)].sum())
+    no_out = int((Ad[np.ix_(core, peri)].sum(axis=1) == 0).sum())
+    no_in = int((Ad[np.ix_(peri, core)].sum(axis=0) == 0).sum())
+    return (missing_cc + present_pp + no_out + no_in) / denom
+
+
+def _nodf(M: np.ndarray) -> float:
+    """NODF (Almeida-Neto et al. 2008) on the binary transmitter x receiver incidence.
+
+    Rows and columns sorted by marginal totals desc. For each ordered pair (i above
+    j) the paired overlap |N_i ∩ N_j| / |N_j| counts ONLY when the fill strictly
+    decreases (|N_j| < |N_i|), else 0. NODF = 100 * mean over all row pairs and all
+    column pairs; in [0, 100], NaN when no pairs exist.
+    """
+    if M.size == 0:
+        return float("nan")
+    B = M.astype(bool)
+    B = B[np.argsort(-B.sum(axis=1), kind="stable")]
+    B = B[:, np.argsort(-B.sum(axis=0), kind="stable")]
+
+    def _axis(bx: np.ndarray) -> tuple[float, int]:
+        fills = bx.sum(axis=1)
+        nr = bx.shape[0]
+        tot = 0.0
+        for i in range(nr - 1):
+            for j in range(i + 1, nr):
+                if 0 < fills[j] < fills[i]:
+                    tot += float((bx[i] & bx[j]).sum()) / float(fills[j])
+        return tot, nr * (nr - 1) // 2
+
+    s_r, p_r = _axis(B)
+    s_c, p_c = _axis(B.T)
+    return 100.0 * (s_r + s_c) / (p_r + p_c) if (p_r + p_c) else float("nan")
+
+
+def _meso_one(label: str, ph: str, g: pd.DataFrame) -> tuple[list[dict], dict]:
+    """Communities + CP fit + nestedness for one (quarter-or-alltime, phase) graph."""
+    nodes = sorted(set(g["transmitter_id"]) | set(g["receiver_id"]))
+    n = len(nodes)
+    idx = {o: i for i, o in enumerate(nodes)}
+    W = np.zeros((n, n))
+    Ad = np.zeros((n, n), dtype=bool)
+    for t, r, w in g[["transmitter_id", "receiver_id", "total_adj"]].itertuples(index=False):
+        W[idx[t], idx[r]] = float(w)
+        # A TIE IS PRESENCE OF THE RELATIONSHIP, not positive adjusted volume. Deriving
+        # the binary matrix as W > 0 would erase every transmitter-window whose calls
+        # were all HTTP 500s (total_adj == 0 but the relationship exists and is counted
+        # by density, reciprocity, components and Louvain in this same function), leaving
+        # such nodes isolated for the core-periphery and nestedness fits only.
+        Ad[idx[t], idx[r]] = True
+    As = Ad | Ad.T
+    G = _digraph(g)
+
+    comms = nx.community.louvain_communities(G, weight="weight", seed=SEED)
+    comms = sorted((sorted(c) for c in comms), key=lambda c: (-len(c), c[0]))
+    label_of = {o: i for i, c in enumerate(comms) for o in c}
+    modularity = float(nx.community.modularity(G, comms, weight="weight"))
+
+    order_deg = np.argsort(-As.sum(axis=1), kind="stable")       # total degree desc
+    mask_deg, corr_deg = _be_fit(As, order_deg)
+    order_str = np.argsort(-(W.sum(axis=0) + W.sum(axis=1)), kind="stable")
+    mask_str, corr_str = _be_fit(As, order_str)                  # strength robustness
+    cvp = _cvp_error_share(Ad, mask_deg) if mask_deg.any() else float("nan")
+
+    tx = np.where(Ad.sum(axis=1) > 0)[0]
+    rx = np.where(Ad.sum(axis=0) > 0)[0]
+    nodf = _nodf(Ad[np.ix_(tx, rx)])
+
+    node_rows = [{"quarter": label, "phase": ph, "org_id": o,
+                  "community": int(label_of[o]), "is_core": bool(mask_deg[idx[o]])}
+                 for o in nodes]
+    summary = {"quarter": label, "phase": ph,
+               "core_size": int(mask_deg.sum()), "be_correlation": corr_deg,
+               "cvp_error_share": cvp,
+               "core_size_strength": int(mask_str.sum()), "be_corr_strength": corr_str,
+               "n_communities": len(comms), "modularity": modularity, "nodf": nodf}
+    return node_rows, summary
+
+
+def build_meso(eq: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    _assert_louvain_directed()                       # guard BEFORE any real graph
+    node_rows: list[dict] = []
+    sum_rows: list[dict] = []
+    for (q, ph), g in eq.groupby(["quarter", "phase"], sort=True):
+        nr, sr = _meso_one(q, ph, _window_agg(g))
+        node_rows.extend(nr)
+        sum_rows.append(sr)
+    for ph, g in eq.groupby("phase", sort=True):     # whole-sample rows
+        nr, sr = _meso_one("alltime", ph, _window_agg(g))
+        node_rows.extend(nr)
+        sum_rows.append(sr)
+    node_df = pd.DataFrame(node_rows)[["quarter", "phase", "org_id", "community", "is_core"]]
+    sum_df = pd.DataFrame(sum_rows)[[
+        "quarter", "phase", "core_size", "be_correlation", "cvp_error_share",
+        "core_size_strength", "be_corr_strength", "n_communities", "modularity", "nodf"]]
+    log.info("net_meso_node_quarter: %d rows; net_meso_summary_quarter: %d rows",
+             len(node_df), len(sum_df))
+    return node_df, sum_df
+
+
+# ---------------------------------------------------------------------------
+# Edge dependency / choke points
+# ---------------------------------------------------------------------------
+
+def build_edge_dependency(eq: pd.DataFrame) -> pd.DataFrame:
+    dep = (eq.groupby(["quarter", "phase", "transmitter_id", "receiver_id"],
+                      as_index=False)["total_adj"].sum()
+           .rename(columns={"total_adj": "w_adj"}))
+    infl = dep.groupby(["quarter", "phase", "receiver_id"])["w_adj"].transform("sum")
+    outf = dep.groupby(["quarter", "phase", "transmitter_id"])["w_adj"].transform("sum")
+    dep["share_in"] = dep["w_adj"] / infl.replace(0.0, np.nan)
+    dep["share_out"] = dep["w_adj"] / outf.replace(0.0, np.nan)
+    dep["choke_flag"] = dep["share_in"] > 0.5        # NaN share -> False
+    dep = dep[["quarter", "phase", "transmitter_id", "receiver_id",
+               "w_adj", "share_in", "share_out", "choke_flag"]]
+    log.info("net_edge_dependency_quarter: %d rows (%d choke edges)",
+             len(dep), int(dep["choke_flag"].sum()))
+    return dep
+
+
+# ---------------------------------------------------------------------------
+# Temporal dynamics: turnover, densification, edge survival
+# ---------------------------------------------------------------------------
+
+def build_temporal(eq: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Quarter-over-quarter turnover + edge-cohort survival (binary presence).
+
+    TWO DIFFERENT NOTIONS, both emitted, because conflating them overstates entry by
+    roughly half (re-activations look like births):
+
+    * ``n_new_*`` / ``n_exit_*`` — adjacent-quarter CHURN: present now and absent in the
+      previous quarter, and vice versa. An institution that goes quiet for a quarter and
+      returns counts as new again. This is the right input for rewiring/turnover.
+    * ``n_entry_*`` / ``n_final_exit_*`` — true ENTRY and EXIT: the quarter is the
+      first-ever (resp. last-ever) appearance in the whole sample. Each node and edge is
+      counted at most once across all quarters. This is what the report's entry/exit
+      table uses. Last-ever appearances in the final observed quarter are right-censored,
+      not exits, so they are excluded.
+
+    The first quarter of each phase has no baseline -> nullable churn counts and NaN
+    jaccard_prev.
+    """
+    turn_rows: list[dict] = []
+    surv_rows: list[dict] = []
+    for ph, gph in eq.groupby("phase", sort=True):
+        qs = sorted(gph["quarter"].unique(), key=lambda s: pd.Period(s, freq="Q"))
+        edges_by = {q: set(zip(sub["transmitter_id"], sub["receiver_id"]))
+                    for q, sub in gph.groupby("quarter")}
+        nodes_by = {q: {o for e in edges_by[q] for o in e} for q in qs}
+        # first-ever / last-ever appearance, for true entry and exit
+        qi = {q: i for i, q in enumerate(qs)}
+        e_first, e_last, n_first, n_last = {}, {}, {}, {}
+        for q in qs:
+            for e in edges_by[q]:
+                e_first.setdefault(e, q)
+                e_last[e] = q
+            for o in nodes_by[q]:
+                n_first.setdefault(o, q)
+                n_last[o] = q
+        last_q = qs[-1]
+        entry_e, entry_n, exit_e, exit_n = {}, {}, {}, {}
+        for e, q in e_first.items():
+            entry_e[q] = entry_e.get(q, 0) + 1
+        for o, q in n_first.items():
+            entry_n[q] = entry_n.get(q, 0) + 1
+        for e, q in e_last.items():                     # right-censored final quarter
+            if q != last_q:
+                exit_e[q] = exit_e.get(q, 0) + 1
+        for o, q in n_last.items():
+            if q != last_q:
+                exit_n[q] = exit_n.get(q, 0) + 1
+
+        prev = None
+        for q in qs:
+            rec = {"quarter": q, "phase": ph,
+                   "n_nodes": len(nodes_by[q]), "n_edges": len(edges_by[q]),
+                   "n_entry_nodes": entry_n.get(q, 0), "n_entry_edges": entry_e.get(q, 0),
+                   "n_final_exit_nodes": exit_n.get(q, 0),
+                   "n_final_exit_edges": exit_e.get(q, 0)}
+            if prev is None:
+                rec.update({"n_new_nodes": None, "n_exit_nodes": None,
+                            "n_new_edges": None, "n_exit_edges": None,
+                            "jaccard_prev": float("nan")})
+            else:
+                union = edges_by[q] | edges_by[prev]
+                rec.update({
+                    "n_new_nodes": len(nodes_by[q] - nodes_by[prev]),
+                    "n_exit_nodes": len(nodes_by[prev] - nodes_by[q]),
+                    "n_new_edges": len(edges_by[q] - edges_by[prev]),
+                    "n_exit_edges": len(edges_by[prev] - edges_by[q]),
+                    "jaccard_prev": (len(edges_by[q] & edges_by[prev]) / len(union)
+                                     if union else float("nan")),
+                })
+            turn_rows.append(rec)
+            prev = q
+
+        # Edge survival by first-appearance cohort. TWO series, because they answer
+        # different questions and only one of them is a survival function:
+        #   active_share   — share of the cohort transacting in cohort_quarter + k.
+        #                    NOT monotone: an edge that goes quiet and returns comes
+        #                    back into the count, so this is period prevalence.
+        #   survival_share — share that has been present in EVERY quarter from 0..k
+        #                    (running intersection). Monotone non-increasing by
+        #                    construction; this is the actual survival function S(k).
+        # n_at_risk is the cohort size at every k. The final-quarter cohort is fully
+        # right-censored and excluded.
+        first_q: dict = {}
+        for q in qs:
+            for e in edges_by[q]:
+                first_q.setdefault(e, q)
+        cohorts: dict = {}
+        for e, q0 in first_q.items():
+            cohorts.setdefault(q0, set()).add(e)
+        last_p = pd.Period(qs[-1], freq="Q")
+        for q0 in qs:
+            p0 = pd.Period(q0, freq="Q")
+            if q0 not in cohorts or p0 == last_p:
+                continue
+            members = cohorts[q0]
+            alive = set(members)                       # running intersection for S(k)
+            for k in range((last_p - p0).n + 1):
+                present = edges_by.get(str(p0 + k), set())
+                active = len(members & present)
+                alive &= present
+                surv_rows.append({"phase": ph, "cohort_quarter": q0, "k": k,
+                                  "n_at_risk": len(members), "n_active": active,
+                                  "active_share": active / len(members),
+                                  "n_alive": len(alive),
+                                  "survival_share": len(alive) / len(members)})
+
+    turn = pd.DataFrame(turn_rows)[["quarter", "phase", "n_nodes", "n_edges",
+                                    "n_entry_nodes", "n_entry_edges",
+                                    "n_final_exit_nodes", "n_final_exit_edges",
+                                    "n_new_nodes", "n_exit_nodes", "n_new_edges",
+                                    "n_exit_edges", "jaccard_prev"]]
+    for c in ("n_new_nodes", "n_exit_nodes", "n_new_edges", "n_exit_edges"):
+        turn[c] = turn[c].astype("Int64")
+    surv = pd.DataFrame(surv_rows)[["phase", "cohort_quarter", "k", "n_at_risk",
+                                    "n_active", "active_share", "n_alive",
+                                    "survival_share"]]
+    bad = surv.groupby(["phase", "cohort_quarter"])["survival_share"].apply(
+        lambda s: bool((s.diff().dropna() > 1e-12).any())).sum()
+    assert bad == 0, f"survival_share must be non-increasing in k ({bad} cohorts violate)"
+    log.info("net_temporal_quarter: %d rows; net_edge_survival: %d rows",
+             len(turn), len(surv))
+    return turn, surv
+
+
+def build_temporal_summary(gw: pd.DataFrame) -> pd.DataFrame:
+    """Densification law per phase: OLS of log n_edges on log n_nodes, weekly snapshots."""
+    rows = []
+    for ph, g in gw.groupby("phase", sort=True):
+        x = np.log(g["n_nodes"].to_numpy(dtype=float))
+        y = np.log(g["n_edges"].to_numpy(dtype=float))
+        if len(x) >= 2 and float(np.ptp(x)) > 0:
+            slope = float(np.polyfit(x, y, 1)[0])
+            r2 = float(np.corrcoef(x, y)[0, 1] ** 2)
+        else:
+            slope, r2 = float("nan"), float("nan")
+        rows.append({"phase": ph, "densification_slope": slope, "densification_r2": r2})
+    df = pd.DataFrame(rows)[["phase", "densification_slope", "densification_r2"]]
+    log.info("net_temporal_summary: %d rows", len(df))
+    return df
+
+
+# ---------------------------------------------------------------------------
+# Sanity asserts
+# ---------------------------------------------------------------------------
+
+def _assert_in_range(df: pd.DataFrame, table: str, col: str, lo: float, hi: float,
+                     lo_open: bool = False) -> None:
+    v = pd.to_numeric(df[col], errors="coerce").dropna()
+    if v.empty:
+        return
+    eps = 1e-9
+    ok = (v >= lo - eps) & (v <= hi + eps)
+    if lo_open:
+        ok &= v > lo
+    n_bad = int((~ok).sum())
+    lo_b = "(" if lo_open else "["
+    assert n_bad == 0, f"{table}.{col}: {n_bad} values outside {lo_b}{lo}, {hi}]"
+
+
+def _sanity(gw: pd.DataFrame, gq: pd.DataFrame, nm: pd.DataFrame,
+            meso_sum: pd.DataFrame, dep: pd.DataFrame) -> None:
+    for tbl, df in (("net_metrics_global_week", gw), ("net_metrics_global_quarter", gq)):
+        _assert_in_range(df, tbl, "density", 0.0, 1.0, lo_open=True)
+        for c in ("hhi_tx", "hhi_rx", "cr4_tx", "cr4_rx", "cr8_tx", "cr8_rx",
+                  "reciprocity", "w_reciprocity", "gini_out", "gini_in",
+                  "gwcc_share", "gscc_share"):
+            _assert_in_range(df, tbl, c, 0.0, 1.0)
+    for c in ("dep_hhi_in", "dep_hhi_out", "top_in_share", "top_out_share"):
+        _assert_in_range(nm, "net_metrics_node_month", c, 0.0, 1.0)
+    _assert_in_range(meso_sum, "net_meso_summary_quarter", "nodf", 0.0, 100.0)
+    _assert_in_range(meso_sum, "net_meso_summary_quarter", "cvp_error_share", 0.0, 1.0)
+    for c in ("share_in", "share_out"):
+        _assert_in_range(dep, "net_edge_dependency_quarter", c, 0.0, 1.0)
+    log.info("sanity asserts passed (HHI/CR/shares in [0,1]; density in (0,1]; "
+             "NODF in [0,100]; PageRank sums checked per snapshot)")
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+def main() -> None:
+    argparse.ArgumentParser(
+        description="Structural metrics suite for the OF transmission network "
+                    "(reads net_edges_* + net_nodes, writes net_metrics_* / net_meso_* "
+                    "/ net_edge_* / net_temporal_* panels).").parse_args()
+    _setup_logging()
+    t0 = time.perf_counter()
+
+    raw = {name: _load(name) for name in
+           ("net_edges_week", "net_edges_month", "net_edges_quarter", "net_nodes")}
+    missing = [k for k, v in raw.items() if v is None or v.empty]
+    if missing:
+        log.error("missing inputs %s — run net_2_build.py first.", missing)
+        raise SystemExit(2)
+
+    ew = _prep_edges(raw["net_edges_week"], "date", "net_edges_week")
+    em = _prep_edges(raw["net_edges_month"], "month", "net_edges_month")
+    eq = _prep_edges(raw["net_edges_quarter"], "quarter", "net_edges_quarter")
+    cg_map = _conglomerate_map(raw["net_nodes"])
+
+    gw = build_global_week(ew)
+    gq = build_global_quarter(eq, cg_map)
+    nm = build_node_month(em)
+    nq = build_node_quarter(eq)
+    meso_node, meso_sum = build_meso(eq)
+    dep = build_edge_dependency(eq)
+    turn, surv = build_temporal(eq)
+    tsum = build_temporal_summary(gw)
+
+    _sanity(gw, gq, nm, meso_sum, dep)
+
+    atomic_write_outputs(gw, PROC, "net_metrics_global_week",
+                         sort_cols=["phase", "date"], log=log)
+    atomic_write_outputs(gq, PROC, "net_metrics_global_quarter",
+                         sort_cols=["phase", "variant", "quarter"], log=log)
+    atomic_write_outputs(nm, PROC, "net_metrics_node_month",
+                         sort_cols=["phase", "month", "org_id"], log=log)
+    atomic_write_outputs(nq, PROC, "net_metrics_node_quarter",
+                         sort_cols=["phase", "quarter", "org_id"], log=log)
+    atomic_write_outputs(meso_node, PROC, "net_meso_node_quarter",
+                         sort_cols=["phase", "quarter", "org_id"], log=log)
+    atomic_write_outputs(meso_sum, PROC, "net_meso_summary_quarter",
+                         sort_cols=["phase", "quarter"], log=log)
+    atomic_write_outputs(dep, PROC, "net_edge_dependency_quarter",
+                         sort_cols=["phase", "quarter", "transmitter_id", "receiver_id"],
+                         log=log)
+    atomic_write_outputs(turn, PROC, "net_temporal_quarter",
+                         sort_cols=["phase", "quarter"], log=log)
+    atomic_write_outputs(tsum, PROC, "net_temporal_summary",
+                         sort_cols=["phase"], log=log)
+    atomic_write_outputs(surv, PROC, "net_edge_survival",
+                         sort_cols=["phase", "cohort_quarter", "k"], log=log)
+
+    log.info("Done in %.1fs.", time.perf_counter() - t0)
+
+
+if __name__ == "__main__":
+    main()
