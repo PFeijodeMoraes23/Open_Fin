@@ -214,10 +214,13 @@ def _norm_label(s) -> str:
     the text after the last " - " is used. Null / empty labels return "" and are
     never matched.
     """
-    if s is None or (isinstance(s, float) and np.isnan(s)):
+    # `s` may be missing as None, float nan OR pd.NA depending on which dtype the
+    # panel came back with; str(pd.NA) is "<NA>", which would fold to a truthy "na"
+    # key and count as a NAME. Treat every missing flavour as unnamed.
+    if s is None or (not isinstance(s, str) and pd.isna(s)):
         return ""
     s = str(s).strip()
-    if not s or s.lower() in ("nan", "none"):
+    if not s or s.lower() in ("nan", "none", "<na>", "na"):
         return ""
     if " - " in s:
         s = s.rsplit(" - ", 1)[1]
@@ -295,6 +298,13 @@ def build_api_category_map(cat: pd.DataFrame, apis: pd.DataFrame) -> pd.DataFram
         row.update({f"cat_share_{c}": float(vec.get(c, 0.0)) for c in categories})
         rows.append(row)
 
+    if not rows:
+        # Empty only if no input row carried a bilateral phase. Slicing an empty frame
+        # by column name raises a bare KeyError; say what is actually wrong instead.
+        log.error("no API layers to map: of_pair_api_mix / of_pair_api_week contain no "
+                  "rows for phases %s (open-data has no receivers and is excluded) — "
+                  "check that scrape_23_of_pair_api.py completed", PHASES)
+        raise SystemExit(2)
     out = pd.DataFrame(rows)[
         ["phase", "api_id", "api_name", "semantic_category", "match_route",
          "cat_share_top", "n_endpoints", "catalog_alltime"]
@@ -372,12 +382,22 @@ def build_layer_edges_week(wk: pd.DataFrame, api_map: pd.DataFrame,
     # two panels compare (and print) identically. Never truncate silently.
     e["total"] = (tot.round().astype("int64")
                   if np.allclose(tot, np.round(tot)) else tot)
+    # A NaN api_id is a NaN GROUP KEY: pandas drops it from the dedupe groupby below
+    # and from every api-layer aggregation, so the volume would vanish from the `api`
+    # partition while volume_share_of_phase still renormalised to 1 (the sanity assert
+    # cannot see the loss). Give it the UNKNOWN slug so the partition stays exhaustive.
+    n_noid = int(e["api_id"].isna().sum())
+    if n_noid:
+        log.warning("%d weekly rows have no api_id — assigned to the %r layer so the api "
+                    "partition stays exhaustive", n_noid, UNKNOWN)
+        e["api_id"] = e["api_id"].astype(object).fillna(UNKNOWN)
     # NaN api_name would silently drop rows from every groupby: label the layer by
     # its slug instead (PI's payments-pix / payments-consents arrive nameless).
     n_noname = int(e["api_name"].isna().sum())
     if n_noname:
         log.warning("%d weekly rows have no api_name — labelled by api_id instead", n_noname)
-    e["api_name"] = e["api_name"].fillna(e["api_id"].astype(str))
+        e["api_name"] = e["api_name"].astype(object).fillna(
+            e["api_id"].astype(object).astype(str))
 
     keys = ["date", "phase", "api_id", "api_name", "transmitter_id", "receiver_id"]
     n_dup = int(e.duplicated(keys).sum())
@@ -413,6 +433,16 @@ def reconcile(lw: pd.DataFrame, ew: pd.DataFrame, tol: float) -> None:
     deviation. Relative deviation uses max(layer, edge) as the denominator
     (floored at 1) so it is symmetric and finite even for a zero-volume key.
     """
+    # A NaN in any RECON_KEY column (e.g. a date that failed to parse) is dropped by
+    # groupby on BOTH sides, so such a row would pass this check while being silently
+    # absent from every dated grain yet counted in the all-time one. Fail loudly instead.
+    for side, df in (("layer", lw), ("edges", ew)):
+        nulls = df[RECON_KEY].isna().any(axis=1).sum()
+        if nulls:
+            log.error("%s panel has %d row(s) with a null value in the reconciliation "
+                      "key %s — these would vanish from the dated grains without "
+                      "failing the partition check", side, int(nulls), RECON_KEY)
+            raise SystemExit(1)
     a = (lw.groupby(RECON_KEY, as_index=False)["total"].sum()
          .rename(columns={"total": "layer_total"}))
     b = (ew[ew["phase"].isin(PHASES)].groupby(RECON_KEY, as_index=False)["total"].sum()
@@ -525,14 +555,21 @@ def _layer_metrics(g: pd.DataFrame) -> dict:
     return rec
 
 
-def _grain_edges(e: pd.DataFrame, layer_col: str) -> pd.DataFrame:
-    """Unique directed edges per (phase, grain, layer_key): quarters + one alltime row."""
+def _grain_edges(e: pd.DataFrame, layer_col: str,
+                 alltime_only: bool = False) -> pd.DataFrame:
+    """Unique directed edges per (phase, grain, layer_key): quarters + one alltime row.
+
+    ``alltime_only`` is for --from-mix, where the input has no weekly resolution: the
+    quarter block would then emit a second set of rows already labelled "alltime".
+    """
     base = ["phase", layer_col, "transmitter_id", "receiver_id"]
-    q = (e.groupby(["quarter"] + base, as_index=False)["total_adj"].sum()
-         .rename(columns={"quarter": "grain", layer_col: "layer_key"}))
     a = (e.groupby(base, as_index=False)["total_adj"].sum()
          .rename(columns={layer_col: "layer_key"}))
     a["grain"] = "alltime"
+    if alltime_only:
+        return a
+    q = (e.groupby(["quarter"] + base, as_index=False)["total_adj"].sum()
+         .rename(columns={"quarter": "grain", layer_col: "layer_key"}))
     return pd.concat([q, a], ignore_index=True)
 
 
@@ -540,7 +577,70 @@ def _grain_edges(e: pd.DataFrame, layer_col: str) -> pd.DataFrame:
 # net_layer_summary
 # ---------------------------------------------------------------------------
 
-def build_layer_summary(e: pd.DataFrame) -> pd.DataFrame:
+def build_layer_edges_alltime(mix: pd.DataFrame, api_map: pd.DataFrame,
+                              ew: pd.DataFrame) -> pd.DataFrame:
+    """All-time layered edge panel from `of_pair_api_mix` alone (--from-mix).
+
+    Tier 1 of scrape_23 answers "who sends WHAT to whom" at the all-time grain; tier 2
+    adds the weekly series and costs ~68k requests. This path lets the per-layer
+    STRUCTURE (density, reciprocity, concentration, dependency by information type) be
+    measured from tier 1 only.
+
+    The adjusted weight is built the honest way round: the pair's all-time adjusted
+    total is taken EXACTLY from net_edges_week (the sum over weeks of
+    total x success_share), then split across that pair's layers by their observed
+    all-time volume shares. That is exact at the pair level and assumes only that a
+    pair's API composition does not co-vary with its weekly success rate — an
+    approximation, and the reason this panel is not a substitute for tier 2.
+    """
+    need = {"phase", "transmitter_id", "receiver_id", "api_id", "api_name",
+            "total_alltime"}
+    missing = need - set(mix.columns)
+    if missing:
+        log.error("of_pair_api_mix is missing columns %s — check "
+                  "scrape_23_of_pair_api.py", sorted(missing))
+        raise SystemExit(2)
+    e = mix[mix["phase"].isin(PHASES)].copy()
+    e["total"] = pd.to_numeric(e["total_alltime"], errors="coerce").fillna(0).astype("int64")
+
+    pair = ["phase", "transmitter_id", "receiver_id"]
+    share = e.groupby(pair)["total"].transform("sum")
+    e["_share"] = np.where(share > 0, e["total"] / share.where(share > 0), 0.0)
+
+    adj = (ew[ew["phase"].isin(PHASES)].groupby(pair, as_index=False)["total_adj"].sum()
+           .rename(columns={"total_adj": "_pair_adj"}))
+    raw = (ew[ew["phase"].isin(PHASES)].groupby(pair, as_index=False)["total"].sum()
+           .rename(columns={"total": "_pair_raw"}))
+    before = len(e)
+    e = e.merge(adj, on=pair, how="left").merge(raw, on=pair, how="left")
+    assert len(e) == before, "pair join changed the row count"
+    if e["_pair_adj"].isna().any():
+        n = int(e["_pair_adj"].isna().sum())
+        log.error("%d layer row(s) reference a pair absent from net_edges_week — the "
+                  "two panels are from different vintages; re-run net_2_build.py", n)
+        raise SystemExit(1)
+    # Pair totals must already agree (consistency check I); refuse to proceed if not.
+    bad = e.groupby(pair).agg(mix_tot=("total", "sum"), edge_tot=("_pair_raw", "first"))
+    off = bad[bad["mix_tot"] != bad["edge_tot"]]
+    if len(off):
+        log.error("%d pair(s) where of_pair_api_mix does not sum to net_edges_week "
+                  "(worst %s) — the layer split does not partition the edge",
+                  len(off), off.head(1).to_dict("records"))
+        raise SystemExit(1)
+
+    e["total_adj"] = e["_pair_adj"] * e["_share"]
+    e = e.merge(api_map[["phase", "api_id", "semantic_category"]],
+                on=["phase", "api_id"], how="left")
+    e["semantic_category"] = e["semantic_category"].fillna("unknown")
+    e["self_loop"] = e["transmitter_id"] == e["receiver_id"]
+    e["quarter"] = "alltime"
+    log.info("all-time layer panel: %d rows, %d pairs, %d layers (adjusted volume %s)",
+             len(e), e.groupby(pair).ngroups, e["api_id"].nunique(),
+             f"{e['total_adj'].sum():,.0f}")
+    return e.drop(columns=["_share", "_pair_adj", "_pair_raw", "total_alltime"])
+
+
+def build_layer_summary(e: pd.DataFrame, alltime_only: bool = False) -> pd.DataFrame:
     """Per-layer structure at both layer types, all-time and per quarter.
 
     `volume_share_of_phase` is normalised WITHIN a (phase, grain, layer_type)
@@ -548,7 +648,7 @@ def build_layer_summary(e: pd.DataFrame) -> pd.DataFrame:
     """
     rows: list[dict] = []
     for layer_type, col in (("api", "api_id"), ("category", "semantic_category")):
-        ge = _grain_edges(e, col)
+        ge = _grain_edges(e, col, alltime_only=alltime_only)
         for (ph, grain, key), g in ge.groupby(["phase", "grain", "layer_key"], sort=True):
             rec = {"phase": ph, "layer_type": layer_type, "layer_key": key, "grain": grain}
             rec.update(_layer_metrics(g))
@@ -788,24 +888,47 @@ def fig_layer_concentration(summary: pd.DataFrame, e: pd.DataFrame, dep: pd.Data
 
     s = summary[(summary["layer_type"] == "category") & (summary["phase"] == td)
                 & (summary["grain"] != "alltime")].copy()
+    # --from-mix has only the all-time grain, so the quarterly series would leave two
+    # blank panels. Fall back to an all-time bar chart of the same quantity rather than
+    # publishing an empty axis, and say which one is drawn in the title.
+    quarterly = not s.empty
+    if not quarterly:
+        s = summary[(summary["layer_type"] == "category") & (summary["phase"] == td)
+                    & (summary["grain"] == "alltime")].copy()
+        log.info("n15: no quarterly grain (--from-mix) — panels (a)/(b) show the "
+                 "all-time HHI per information type instead")
+    suffix = "by quarter" if quarterly else "all-time"
     for ax, col, lab in ((ax_a, "hhi_tx", "transmission"), (ax_b, "hhi_rx", "reception")):
         if s.empty:
             log.warning("n15: no TD category rows for the %s panel", lab)
             continue
         drawn += 1
-        for c in order:
-            sub = s[s["layer_key"] == c].sort_values("grain")
-            if sub.empty:
-                continue
-            x = pd.PeriodIndex(sub["grain"], freq="Q").to_timestamp()
-            ax.plot(x, sub[col], color=colors.get(c, "#999999"), lw=1.3, marker="o",
-                    ms=2.5, label=c)
+        if quarterly:
+            for c in order:
+                sub = s[s["layer_key"] == c].sort_values("grain")
+                if sub.empty:
+                    continue
+                x = pd.PeriodIndex(sub["grain"], freq="Q").to_timestamp()
+                ax.plot(x, sub[col], color=colors.get(c, "#999999"), lw=1.3, marker="o",
+                        ms=2.5, label=c)
+            ax.tick_params(axis="x", labelsize=7)
+        else:
+            cats = [c for c in order if (s["layer_key"] == c).any()]
+            vals = [float(s.loc[s["layer_key"] == c, col].iloc[0]) for c in cats]
+            ax.bar(range(len(cats)), vals,
+                   color=[colors.get(c, "#999999") for c in cats])
+            ax.set_xticks(range(len(cats)))
+            ax.set_xticklabels(cats, rotation=45, ha="right", fontsize=8)
+            for i, v in enumerate(vals):
+                ax.annotate(f"{v:.3f}", (i, v), textcoords="offset points",
+                            xytext=(0, 3), ha="center", fontsize=7)
+            ax.set_ylim(0, max(vals) * 1.35 if vals else 1.0)
         ax.set_ylabel("HHI (0–1)")
-        ax.set_ylim(0, 1.02)
-        ax.tick_params(axis="x", labelsize=7)
-    ax_a.set_title("(a) TD: HHI of transmission within each information type")
-    ax_b.set_title("(b) TD: HHI of reception within each information type")
-    if ax_a.get_legend_handles_labels()[0]:
+        if quarterly:
+            ax.set_ylim(0, 1.02)
+    ax_a.set_title(f"(a) TD: HHI of transmission within each information type ({suffix})")
+    ax_b.set_title(f"(b) TD: HHI of reception within each information type ({suffix})")
+    if quarterly and ax_a.get_legend_handles_labels()[0]:
         ax_a.legend(fontsize=6, ncol=2)
 
     # (c) dep_hhi_in across receivers, latest quarter, computed here so the panel is
@@ -895,8 +1018,11 @@ def _sanity(summary: pd.DataFrame, ov: pd.DataFrame, nm: pd.DataFrame,
         _assert_in_range(dep, "net_layer_dependency_alltime", c, 0.0, 1.0)
 
     # The two layer partitions must each exhaust the phase's volume in every grain.
+    # min_count=1: a block whose adjusted volume is entirely zero has an all-NaN share
+    # column, and a plain .sum() would report 0.0 for it (skipna) and fail this assert
+    # on a legitimately empty layer. NaN blocks are skipped, not treated as breaches.
     sh = (summary.groupby(["phase", "layer_type", "grain"])["volume_share_of_phase"]
-          .sum().dropna())
+          .sum(min_count=1).dropna())
     bad = sh[(sh - 1.0).abs() > 1e-6]
     assert bad.empty, f"volume_share_of_phase does not sum to 1 for {list(bad.index)[:5]}"
     log.info("sanity asserts passed (HHI/CR4/shares/Jaccard/cosine in [0,1]; density in "
@@ -917,12 +1043,23 @@ def main() -> None:
                          "net_edges_week before failing (default 1e-4 = 0.01%%)")
     ap.add_argument("--no-figures", action="store_true",
                     help="write the panels only, skip n13-n15")
+    ap.add_argument("--from-mix", action="store_true",
+                    help="ALL-TIME ONLY: build the layer panels from of_pair_api_mix "
+                         "(scrape_23 tier 1) without of_pair_api_week (tier 2). Gives "
+                         "per-layer structure and dependency but no weekly series; "
+                         "skips net_layer_edges_week and net_layer_node_month.")
     args = ap.parse_args()
     _setup_logging()
     t0 = time.perf_counter()
 
     mix = _require("of_pair_api_mix", "scrape_23_of_pair_api.py (stage 11)")
-    wk = _require("of_pair_api_week", "scrape_23_of_pair_api.py (stage 11)")
+    if args.from_mix:
+        wk = None
+        log.info("--from-mix: all-time layer structure from tier 1 only; the weekly "
+                 "layer series (net_layer_edges_week, net_layer_node_month) needs "
+                 "tier 2 and is skipped")
+    else:
+        wk = _require("of_pair_api_week", "scrape_23_of_pair_api.py (stage 11)")
     ew = _require("net_edges_week", "net_2_build.py")
     quality = _load("net_quality_success_share")
     if quality is None:
@@ -935,42 +1072,72 @@ def main() -> None:
     catalog = pd.read_csv(cat_path, encoding="latin-1")   # latin-1: project convention
     log.info("read of_endpoint_catalog.csv: %d endpoints", len(catalog))
 
-    apis = (pd.concat([wk[["phase", "api_id", "api_name"]],
-                       mix[["phase", "api_id", "api_name"]]], ignore_index=True)
-            .dropna(subset=["api_id"]).drop_duplicates(["phase", "api_id"]))
+    # Check the columns BEFORE slicing: build_layer_edges_week has a friendly missing-
+    # column message, but this slice runs first and would raise a bare KeyError.
+    sources = [("of_pair_api_mix", mix)] if args.from_mix else \
+        [("of_pair_api_week", wk), ("of_pair_api_mix", mix)]
+    for nm_, df_ in sources:
+        miss = [c for c in ("phase", "api_id", "api_name") if c not in df_.columns]
+        if miss:
+            log.error("%s is missing column(s) %s (found: %s) — check "
+                      "scrape_23_of_pair_api.py", nm_, miss, list(df_.columns))
+            raise SystemExit(2)
+    apis = (pd.concat([df_[["phase", "api_id", "api_name"]] for _, df_ in sources],
+                      ignore_index=True)
+            .dropna(subset=["api_id"]))
+    # One nameless shard row must not decide a whole family's category: the label
+    # route is the ONLY one that fires, so keep a NAMED row per (phase, api_id)
+    # whenever any shard reported one. Plain drop_duplicates keeps whichever row
+    # happens to come first, which silently sends e.g. TD `loans` to "unknown".
+    apis = (apis.assign(_named=apis["api_name"].map(_norm_label).ne(""))
+            .sort_values(["phase", "api_id", "_named"], ascending=[True, True, False],
+                         kind="stable")
+            .drop_duplicates(["phase", "api_id"])
+            .drop(columns="_named"))
     apis = apis[apis["phase"].isin(PHASES)]
     api_map = build_api_category_map(catalog, apis)
 
-    succ = build_success_lookup(ew, quality)
-    lw = build_layer_edges_week(wk, api_map, succ)
-
-    reconcile(lw, ew, args.recon_tol)
-    crosscheck_alltime(lw, mix)
+    if args.from_mix:
+        lw = build_layer_edges_alltime(mix, api_map, ew)
+    else:
+        succ = build_success_lookup(ew, quality)
+        lw = build_layer_edges_week(wk, api_map, succ)
+        reconcile(lw, ew, args.recon_tol)
+        crosscheck_alltime(lw, mix)
 
     # Every metric below runs on the self-loop-free view with a quarter grain.
     e = lw[~_as_bool(lw["self_loop"])].copy()
-    e["quarter"] = pd.PeriodIndex(pd.to_datetime(e["date"]), freq="Q").astype(str)
+    if not args.from_mix:                       # --from-mix already carries "alltime"
+        e["quarter"] = pd.PeriodIndex(pd.to_datetime(e["date"]), freq="Q").astype(str)
     log.info("metrics view: %d rows after dropping %d self-loop rows",
              len(e), len(lw) - len(e))
+    if e.empty:
+        # Downstream builders would raise a bare KeyError on the empty frame; say why.
+        log.error("every layer edge is a self-loop — there is no inter-institution "
+                  "layer to measure, so no net_layer_* panel or figure can be built. "
+                  "Check of_pair_api_week: it should hold the realized bilateral pairs.")
+        raise SystemExit(2)
 
-    summary = build_layer_summary(e)
+    summary = build_layer_summary(e, alltime_only=args.from_mix)
     overlap = build_layer_overlap(e)
-    node_month = build_layer_node_month(e)
+    node_month = pd.DataFrame() if args.from_mix else build_layer_node_month(e)
     dep = build_layer_dependency(e)
     _sanity(summary, overlap, node_month, dep)
 
-    atomic_write_outputs(lw, PROC, "net_layer_edges_week",
-                         sort_cols=["phase", "date", "api_id", "transmitter_id",
-                                    "receiver_id"], log=log)
+    if not args.from_mix:
+        atomic_write_outputs(lw, PROC, "net_layer_edges_week",
+                             sort_cols=["phase", "date", "api_id", "transmitter_id",
+                                        "receiver_id"], log=log)
     atomic_write_outputs(api_map, PROC, "net_layer_api_map",
                          sort_cols=["phase", "api_id"], log=log)
     atomic_write_outputs(summary, PROC, "net_layer_summary",
                          sort_cols=["phase", "layer_type", "grain", "layer_key"], log=log)
     atomic_write_outputs(overlap, PROC, "net_layer_overlap",
                          sort_cols=["phase", "layer_type", "layer_a", "layer_b"], log=log)
-    atomic_write_outputs(node_month, PROC, "net_layer_node_month",
-                         sort_cols=["phase", "month", "semantic_category", "org_id"],
-                         log=log)
+    if not args.from_mix:
+        atomic_write_outputs(node_month, PROC, "net_layer_node_month",
+                             sort_cols=["phase", "month", "semantic_category", "org_id"],
+                             log=log)
     atomic_write_outputs(dep, PROC, "net_layer_dependency_alltime",
                          sort_cols=["phase", "semantic_category", "transmitter_id",
                                     "receiver_id"], log=log)

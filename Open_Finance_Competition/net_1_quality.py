@@ -75,6 +75,7 @@ import pandas as pd  # noqa: E402
 import matplotlib  # noqa: E402
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
+import matplotlib.dates as mdates  # noqa: E402
 import matplotlib.transforms as mtransforms  # noqa: E402
 
 PROC = paths.PROCESSED
@@ -132,6 +133,15 @@ def _assert(cond: bool, msg: str) -> None:
         log.error("ASSERT FAILED: %s", msg)
         raise AssertionError(msg)
     log.info("assert ok: %s", msg)
+
+
+def _date_axis(ax, rotate: int = 30) -> None:
+    """Half-year ticks, rotated: the default locator collides at half-panel width."""
+    ax.xaxis.set_major_locator(mdates.MonthLocator(bymonth=(1, 7)))
+    ax.xaxis.set_major_formatter(mdates.DateFormatter("%Y-%m"))
+    for t in ax.get_xticklabels():
+        t.set_rotation(rotate)
+        t.set_ha("right")
 
 
 def _save(fig, fname: str) -> None:
@@ -443,8 +453,10 @@ def fig_coverage(pt: pd.DataFrame, recon: pd.DataFrame) -> None:
         ax.step(x, fills.values, where="post", color=PH_COLORS[ph], lw=2,
                 label=f"{PH_ABBR[ph]} ({fills.iloc[-1]:,} pairs)")
     ax.set_title("Cumulative realized pairs (fill curve)")
+    ax.set_xlabel("week of the pair's first appearance")
     ax.set_ylabel("distinct transmitter→receiver pairs")
     ax.legend(fontsize=8, loc="upper left")
+    _date_axis(ax)
 
     ax = axes[1]
     for ph in BILATERAL:
@@ -458,9 +470,23 @@ def fig_coverage(pt: pd.DataFrame, recon: pd.DataFrame) -> None:
         ax.plot(pd.to_datetime(r["date"]), r["anchor_pct"], color=PH_COLORS[ph], lw=1.2,
                 ls="--", alpha=0.8, label=f"{PH_ABBR[ph]} anchor")
     ax.axhline(100, color="0.4", lw=0.8, ls=":")
-    ax.set_title("Weekly reconciliation (%)")
+    # Everything reconciles to 100.000% bar one week, so matplotlib autoscales onto a
+    # "+1e2" offset axis whose ticks read like they are near zero. Pin the window and
+    # kill the offset: the point of the panel is that the lines sit ON the 100% line.
+    ax.set_ylim(99.9, 100.1)
+    ax.ticklabel_format(axis="y", useOffset=False, style="plain")
+    worst = recon.loc[recon["pair_coverage_pct"].idxmin()]
+    ax.annotate(f"{PH_ABBR[worst['phase']]} {worst['date']}\n"
+                f"{worst['pair_coverage_pct']:.3f}%",
+                xy=(pd.Timestamp(worst["date"]), worst["pair_coverage_pct"]),
+                xytext=(-6, 14), textcoords="offset points", fontsize=6.5,
+                color="#555555", ha="right",
+                arrowprops=dict(arrowstyle="-", color="#999999", lw=0.6))
+    ax.set_title("Weekly reconciliation (%) — note zoomed y-axis")
+    ax.set_xlabel("week")
     ax.set_ylabel("% of reference total")
-    ax.legend(fontsize=7, ncol=2, loc="lower right")
+    ax.legend(fontsize=7, ncol=2, loc="lower left")
+    _date_axis(ax)
     _save(fig, "n1_quality_coverage.png")
 
 
@@ -470,11 +496,13 @@ def fig_continuity(pt: pd.DataFrame, cov: pd.DataFrame) -> None:
     ax = axes[0]
     for ph in BILATERAL:
         tp = pt[pt["phase"] == ph]
+        # counts, not densities — but the two phases have different pair totals, so the
+        # denominator goes in the legend or the reader compares incomparable heights.
         ax.hist(tp["activity_ratio"], bins=40, histtype="step", lw=2,
-                color=PH_COLORS[ph], label=PH_ABBR[ph])
+                color=PH_COLORS[ph], label=f"{PH_ABBR[ph]} ({len(tp):,} pairs)")
     ax.set_title("Pair activity ratio (n_weeks / span_weeks)")
-    ax.set_xlabel("activity ratio")
-    ax.set_ylabel("pairs")
+    ax.set_xlabel("activity ratio (1 = active every week between first and last)")
+    ax.set_ylabel("number of pairs")
     ax.legend(fontsize=8, loc="upper left")
 
     ax = axes[1]
@@ -490,7 +518,9 @@ def fig_continuity(pt: pd.DataFrame, cov: pd.DataFrame) -> None:
         ax.bar(x + (2 * i - 0.5) * width, vshare, width * 0.92, color=PH_COLORS[ph],
                alpha=0.55, hatch="//", label=f"{PH_ABBR[ph]} volume share")
     ax.set_xticks(x, CLASSES)
-    ax.set_ylabel("% of pairs / % of volume")
+    ax.set_xlabel("continuity class (continuous ≥0.95 activity ratio; one-shot ≤2 weeks)")
+    ax.set_ylabel("% of the phase's pairs / % of its volume")
+    ax.set_ylim(0, 105)
     ax.set_title("Continuity classes: counts vs volume")
     ax.legend(fontsize=7.5)
     _save(fig, "n2_quality_continuity.png")
@@ -519,9 +549,11 @@ def fig_success(succ: pd.DataFrame, flags: pd.DataFrame) -> None:
                     color=OKABE[3], ms=9, mew=1.2, transform=trans,
                     label="mostly-failure org-week")
         ax.set_ylim(top=1.005)
+        ax.set_ylabel("success share\n(200 / (200+500))")
         ax.set_title(f"{PH_ABBR[ph]} — weekly success share (server role)", fontsize=10)
         ax.legend(fontsize=7, loc="lower left", framealpha=0.9)
     axes[-1].set_xlabel("week")
+    _date_axis(axes[-1])
     fig.suptitle("HTTP success share: national line, p10 org band, failure rug", y=1.0)
     _save(fig, "n3_quality_success.png")
 
@@ -537,12 +569,16 @@ def fig_semantic(sem: pd.DataFrame, flags: pd.DataFrame) -> None:
                                & (flags["phase"] == "transactional-data"), "date"]))
     for i, d in enumerate(bad):
         dd = pd.Timestamp(d)
+        # hatch, not a gray fill: a solid gray span both hid the data underneath and read
+        # as another stack band next to the gray "misc" category.
         ax.axvspan(dd - pd.Timedelta(days=3.5), dd + pd.Timedelta(days=3.5),
-                   color="0.55", alpha=0.45, zorder=5,
+                   facecolor="none", edgecolor="0.25", hatch="///", lw=0.7, zorder=5,
                    label="tensor incomplete" if i == 0 else None)
-    ax.set_title("TD weekly server volume by semantic category (flagged weeks shaded)")
+    ax.set_title("TD weekly server volume by semantic category (flagged weeks hatched)")
+    ax.set_xlabel("week")
     ax.set_ylabel("billions of calls / week")
     ax.legend(fontsize=7, ncol=2, loc="upper left")
+    _date_axis(ax)
     _save(fig, "n4_quality_semantic_mix.png")
 
 

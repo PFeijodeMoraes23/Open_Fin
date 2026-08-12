@@ -34,6 +34,7 @@ Stages
     10    offline consistency checks (no network)
     11    pair x API joint layer  ~5k + sparse  -> of_pair_api_mix / of_pair_api_week
     12    offline consistency checks again, now including the pair x API identities
+    13    per-layer network analysis (offline; needs stage 11's panels)
 
 Usage (from Open-Finance/Code/):
     python Open_Finance_Competition/run_of_dashboard_scrapes.py --list
@@ -84,6 +85,8 @@ STEPS = [
      "Pair x API joint layer (tier1 ~5k pairs + sparse tier2)", True),
     (12, HERE, "check_of_consistency.py", [],
      "Offline re-check incl. pair x API (I/J)", False),
+    (13, HERE, "net_5_layers.py", [],
+     "Per-layer network analysis (information-type layers)", False),
 ]
 OPT_IN = {6}                       # stages skipped unless explicitly enabled
 RESOURCE_STAGES = {1, 2, 3, 7, 8, 9, 11}   # our new scrapers accept the resource flags

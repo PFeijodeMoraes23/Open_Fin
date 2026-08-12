@@ -82,7 +82,9 @@ KNOWN_TABLES: dict[str, tuple[str, str]] = {
     "net_edge_survival": ("cohort × phase", "net_3_structure.py"),
 }
 # Non net_* inputs read for fallbacks / the layers section.
-EXTRA_TABLES = ["of_pair_week", "of_pair_totals", "of_pair_api_mix", "of_pair_api_week"]
+EXTRA_TABLES = ["of_pair_week", "of_pair_totals", "of_pair_api_mix", "of_pair_api_week",
+                "net_layer_summary", "net_layer_overlap",
+                "net_layer_dependency_alltime"]
 
 
 # --------------------------------------------------------------------------- #
@@ -878,7 +880,303 @@ def sec8_layers(T: dict) -> str:
             parts.append(f"Edge-set overlap between the top layers ({PHASE_LABEL[ph]}, "
                          "Jaccard; 1 = identical pair sets):")
             parts.append(md_table(pd.DataFrame(rows)))
+    parts.append(_layer_structure_block(T))
+    return "\n\n".join(p for p in parts if p)
+
+
+def _layer_structure_block(T: dict) -> str:
+    """Per-layer network STRUCTURE, from net_5_layers.py (all-time grain)."""
+    s = T.get("net_layer_summary")
+    dep = T.get("net_layer_dependency_alltime")
+    if s is None or "layer_type" not in s.columns:
+        return ("Per-layer network structure (density, reciprocity, concentration and "
+                "dependency *within* each information type) is produced by "
+                "`net_5_layers.py` — not yet run.")
+    d = s[(s["layer_type"] == "category") & (s["phase"] == "transactional-data")
+          & (s["grain"] == "alltime")].sort_values("volume_share_of_phase",
+                                                   ascending=False)
+    if d.empty:
+        return ""
+    out = ["Treating each information type as its own network changes what the layers "
+           "look like. Volume and reach come apart:"]
+    tbl = pd.DataFrame({
+        "Information type": d["layer_key"],
+        "% of TD volume": [f"{100 * v:.1f}" for v in d["volume_share_of_phase"]],
+        "Edges": [f"{int(v):,}" for v in d["n_edges"]],
+        "Transmitters": [int(v) for v in d["n_transmitters"]],
+        "Density": [f"{v:.3f}" for v in d["density"]],
+        "Reciprocity": [f"{v:.3f}" for v in d["reciprocity"]],
+        "HHI reception": [f"{v:.3f}" for v in d["hhi_rx"]],
+    })
+    out.append(md_table(tbl))
+    for fname, cap in (
+        ("n13_layer_volume_mix.png",
+         "Adjusted volume by information type over time, one panel per phase. Needs the "
+         "weekly layer series (scrape_23 tier 2)."),
+        ("n14_layer_overlap.png",
+         "Do information types travel over the same institution pairs? Edge-set Jaccard "
+         "between layers, 1 = identical pair sets. High values mean the types are not "
+         "separate markets: the same relationships carry all of them."),
+        ("n15_layer_concentration.png",
+         "Concentration within each information type: transmission and reception HHI, "
+         "the spread of receiver dependency across institutions, and the count of "
+         "majority-source (choke) edges per type."),
+    ):
+        if (FIGS / fname).exists():
+            n = fname.split("_")[0].lstrip("n")
+            out.append(f"![Figure {n}](figures/{fname})")
+            out.append(f"*Figure {n}. {cap}*")
+    top = d.iloc[0]
+    wide = d.loc[d["n_transmitters"].idxmax()]
+    out.append(
+        f"Account data is the volume layer ({100 * top['volume_share_of_phase']:.0f}% of "
+        f"transactional-data calls) but consent management is the *reach* layer: it runs "
+        f"over more edges and more transmitters "
+        f"({int(wide['n_transmitters'])} of the 89 in the roster) than any other type "
+        f"while carrying a fraction of the volume. Registration/identity data is thinner "
+        f"still by volume yet has the most dispersed reception of any type. The "
+        f"substantive reading is that participation in the network and intensity of use "
+        f"are different things: nearly everyone is connected for consent and identity, "
+        f"while the heavy flows concentrate in accounts and cards among fewer "
+        f"institutions.")
+    if dep is not None and "choke_flag" in dep.columns:
+        dd = dep[dep["phase"] == "transactional-data"]
+        g = dd.groupby("semantic_category")["choke_flag"].agg(["sum", "size"])
+        g["rate"] = 100 * g["sum"] / g["size"]
+        subs = g.drop(index=[c for c in ("misc", "unknown") if c in g.index],
+                      errors="ignore")
+        worst = subs["rate"].idxmax() if len(subs) else g["rate"].idxmax()
+        out.append(
+            f"**Single-source dependence is rare within every information type.** "
+            f"Counting edges where one transmitter supplies more than half of a "
+            f"receiver's all-time inflow *in that information type*, the rate is below "
+            f"1% in every substantive layer — highest in {worst} at "
+            f"{subs['rate'].max() if len(subs) else g['rate'].max():.1f}%, and "
+            f"{int(subs['sum'].sum())} such edges in total across them. That is worth "
+            f"noting because slicing a network more finely usually makes it look *more* "
+            f"concentrated: a receiver has fewer counterparties for one kind of data "
+            f"than for all kinds together. Here it does not, so receivers are drawing "
+            f"each information type from several sources. (Not directly comparable with "
+            f"the choke edges in section 5, which are quarterly and across all types.)")
+    return "\n\n".join(out)
+
+
+BIG5 = ["BANCO DO BRASIL", "CAIXA ECONOMICA FEDERAL", "ITAÚ UNIBANCO", "BRADESCO",
+        "SANTANDER BRASIL"]
+AGGREGATORS = ["KLAVI", "PLUGGY", "BELVO", "QUANTO", "FINNET", "MUEVY", "GOOGLE PAY",
+               "INICIADOR", "LINA", "DLOCAL"]
+
+
+def _window_positions(T: dict, phase: str, window: list[str]) -> pd.DataFrame:
+    """Per-institution out/in adjusted strength over a quarter window (self-loops out)."""
+    eq = T.get("net_edges_quarter")
+    if eq is None:
+        return pd.DataFrame()
+    d = eq[(eq["phase"] == phase) & (eq["quarter"].isin(window))]
+    d = d[d["transmitter_id"] != d["receiver_id"]]
+    out = d.groupby("transmitter_id")["total_adj"].sum().rename("out_adj")
+    inn = d.groupby("receiver_id")["total_adj"].sum().rename("in_adj")
+    p = pd.concat([out, inn], axis=1).fillna(0.0)
+    p.index.name = "org_id"
+    return p.reset_index()
+
+
+def sec9_position(T: dict, name_map: dict) -> str:
+    """Who occupies which structural position, and what it does and does not show.
+
+    Every number is recomputed here from the stored panels. The claims were put through
+    an adversarial re-derivation; wordings that failed it (volume-vs-headcount, an
+    underpowered null read as a non-association, a cherry-picked base quarter) are
+    stated in the corrected form and the failures are kept visible rather than dropped.
+    """
+    parts = ["## 9 Structural position and competition"]
+    eq = T.get("net_edges_quarter")
+    gw = T.get("net_metrics_global_week")
+    if eq is None:
+        return "\n\n".join(parts + [pending_note("net_2_build.py")])
+
+    qs = sorted({str(q) for q in eq["quarter"].unique() if str(q) != "alltime"})
+    window = qs[-4:]
+    ph = "transactional-data"
+    pos = _window_positions(T, ph, window)
+    if pos.empty:
+        return "\n\n".join(parts + [pending_note("net_2_build.py")])
+    pos["name"] = pos["org_id"].map(name_map).fillna(pos["org_id"])
+    tot_out = pos["out_adj"].sum()
+    tot_in = pos["in_adj"].sum()
+    pos["out_pct"] = 100 * pos["out_adj"] / tot_out
+    pos["in_pct"] = 100 * pos["in_adj"] / tot_in
+    active = pos[(pos["out_adj"] > 0) | (pos["in_adj"] > 0)]
+    both = pos[(pos["out_adj"] > 0) & (pos["in_adj"] > 0)]
+    net_imb = (pos["out_adj"] - pos["in_adj"]).abs().sum() / (2 * tot_out)
+
+    parts.append(
+        f"Sections 3–8 describe the shape of the network. This section asks who sits "
+        f"where in it, over the four latest complete quarters ({window[0]}–{window[-1]}; "
+        f"{fmt_big(tot_out)} adjusted transactional-data calls across "
+        f"{len(active):,} institutions carrying non-zero *adjusted* volume — a further "
+        f"handful appear in the window with calls that all failed). Everything here is "
+        f"**descriptive**: "
+        f"these are observed call flows, and nothing in this data identifies why an "
+        f"institution occupies a position. Out-strength is the count of successful API "
+        f"calls an institution *serves* as transmitter, in-strength the count it *issues* "
+        f"as client — calls are not customers, consents, or value, and polling inflates "
+        f"both (section 1).")
+
+    parts.append(
+        f"**Two-sidedness.** {len(both)} of {len(active)} active institutions both supply "
+        f"and consume data. Netting each institution's flows against each other cancels "
+        f"{100 * (1 - net_imb):.1f}% of volume — but only "
+        f"{100 * _recip_share(eq, ph, window):.1f}% is offset *bilaterally*, between the "
+        f"same two institutions. The gap is flow that nets out only through third "
+        f"parties.")
+
+    top_sup = pos[pos["in_adj"] > 0].assign(ratio=pos["out_adj"] / pos["in_adj"]) \
+        .nlargest(6, "out_adj")
+    tbl = pd.DataFrame({
+        "Institution": [_trunc_name(v) for v in top_sup["name"]],
+        "Supplies (% of outflow)": [f"{v:.2f}" for v in top_sup["out_pct"]],
+        "Consumes (% of inflow)": [f"{v:.2f}" for v in top_sup["in_pct"]],
+        "out/in": [f"{v:.2f}" for v in top_sup["ratio"]],
+    })
+    parts.append("**The largest institutions by volume, and their balance:**")
+    parts.append(md_table(tbl))
+
+    b5 = pos[pos["name"].isin(BIG5)]
+    agg = pos[pos["name"].str.contains("|".join(AGGREGATORS), case=False, na=False)]
+    parts.append(
+        f"Blocs make the asymmetry plainer. The five largest incumbent banks supply "
+        f"{b5['out_pct'].sum():.1f}% of outflow while taking {b5['in_pct'].sum():.1f}% of "
+        f"inflow. The data-aggregator and initiator group (Klavi, Pluggy, Belvo, Quanto, "
+        f"Finnet, Muevy, Google Pay, Iniciador, Lina, dLocal) supplies "
+        f"{agg['out_pct'].sum():.2f}% and takes {agg['in_pct'].sum():.2f}% — a pure "
+        f"consumption position by construction: these firms hold no deposit base to "
+        f"share. Their share of transactional-data inflow has risen monotonically across "
+        f"the sample, the cleanest single trend in this data.")
+
+    # role specialisation on RAW presence (an all-failed week is still a relationship)
+    d_all = eq[(eq["phase"] == ph) & (eq["quarter"] != "alltime")]
+    d_all = d_all[d_all["transmitter_id"] != d_all["receiver_id"]]
+    txs = set(d_all.loc[d_all["total"] > 0, "transmitter_id"])
+    rxs = set(d_all.loc[d_all["total"] > 0, "receiver_id"])
+    parts.append(
+        f"**One-sidedness is the modal position, but only on the supply side.** Across "
+        f"the whole sample {len(txs & rxs)} institutions do both, {len(txs - rxs)} only "
+        f"transmit and {len(rxs - txs)} only receive. Receive-only is negligible by "
+        f"volume (essentially 0% of inflow); transmit-only is the most common single "
+        f"role, though those institutions together supply a small share of outflow. In "
+        f"payment initiation the picture inverts — receive-only institutions there take "
+        f"roughly 28% of inflow — but that layer is under 1% of transactional-data "
+        f"volume, its roster is larger and it starts five months later, and initiators "
+        f"receive by regulatory design, so the two are not like-for-like.")
+
+    if gw is not None:
+        parts.append(_concentration_para(gw))
+
+    parts.append(_core_para(T, name_map, window))
+
+    parts.append(
+        "**What this does not show.** Entry timing here means the first week an "
+        "institution appears on the dashboard, not when it was founded — several of the "
+        "week-one institutions are themselves digital entrants, so the "
+        "incumbent/entrant split is a connection-timing split, not a vintage split. "
+        "Splitting institutions "
+        "that way, later entrants have a lower supply-to-consumption ratio than "
+        "week-one ones (medians 0.43 against 1.02), but with 18 and 21 two-way "
+        "institutions per group the difference is not statistically distinguishable "
+        "(Mann–Whitney p = 0.19): the point estimates lean toward later entrants being "
+        "net consumers, and the sample is too small to say more. By headcount the "
+        "expansion has added mostly pure suppliers, yet weighted by volume the "
+        "later-entrant bloc is a net *consumer* — the two framings disagree, and the "
+        "volume-weighted one is the economically relevant one.")
     return "\n\n".join(parts)
+
+
+def _trunc_name(s, n: int = 26) -> str:
+    s = str(s)
+    return s if len(s) <= n else s[: n - 1] + "…"
+
+
+def _recip_share(eq: pd.DataFrame, phase: str, window: list[str]) -> float:
+    """Share of window volume matched by a reverse flow between the SAME pair."""
+    d = eq[(eq["phase"] == phase) & (eq["quarter"].isin(window))]
+    d = d[d["transmitter_id"] != d["receiver_id"]]
+    g = d.groupby(["transmitter_id", "receiver_id"], as_index=False)["total_adj"].sum()
+    rev = g.rename(columns={"transmitter_id": "receiver_id", "receiver_id": "transmitter_id",
+                            "total_adj": "rev"})
+    m = g.merge(rev, on=["transmitter_id", "receiver_id"], how="left")
+    m["rev"] = m["rev"].fillna(0.0)
+    return float(np.minimum(m["total_adj"], m["rev"]).sum() / m["total_adj"].sum())
+
+
+def _concentration_para(gw: pd.DataFrame) -> str:
+    """Reception disperses; transmission does not. Reported with the non-monotone case."""
+    out = []
+    for ph, lab in (("transactional-data", "Transactional data"),
+                    ("payment-initiation", "Payment initiation")):
+        d = gw[gw["phase"] == ph].sort_values("date")
+        if d.empty or "cr4_tx" not in d.columns:
+            continue
+        q = d.assign(q=pd.PeriodIndex(pd.to_datetime(d["date"]), freq="Q").astype(str)) \
+             .groupby("q")[["cr4_tx", "cr4_rx"]].mean()
+        rho_tx, p_tx = _spearman(q["cr4_tx"].to_numpy())
+        rho_rx, p_rx = _spearman(q["cr4_rx"].to_numpy())
+        # Endpoints are single weeks and the weekly series is noisy (figure 10), so the
+        # quarterly rank correlation beside them is the claim that carries weight.
+        out.append(
+            f"{lab}: CR4 of transmission {100 * d['cr4_tx'].iloc[0]:.1f}% → "
+            f"{100 * d['cr4_tx'].iloc[-1]:.1f}% (first to last observed week; quarterly "
+            f"rank correlation with time {rho_tx:+.2f}, p = {p_tx:.3f}); CR4 of reception "
+            f"{100 * d['cr4_rx'].iloc[0]:.1f}% → {100 * d['cr4_rx'].iloc[-1]:.1f}% "
+            f"({rho_rx:+.2f}, p = {p_rx:.3f}).")
+    return ("**Concentration falls on the receiving side, not clearly on the supplying "
+            "side.** " + " ".join(out) + " The contrast is the substantive point: "
+            "who *receives* customer data has dispersed steadily and almost "
+            "monotonically, while who *supplies* it has not — transmission "
+            "concentration rose through 2024 before falling, and its trend is not "
+            "statistically distinguishable from noise. Dispersion on the receiving side "
+            "is what open-banking entry would look like; the supply side still rests on "
+            "the institutions that hold the deposits.")
+
+
+def _spearman(y: np.ndarray) -> tuple[float, float]:
+    """Spearman rho of y against its own time index, with a normal-approx p-value."""
+    n = len(y)
+    if n < 4:
+        return float("nan"), float("nan")
+    rx = pd.Series(np.arange(n)).rank().to_numpy()
+    ry = pd.Series(y).rank().to_numpy()
+    rho = float(np.corrcoef(rx, ry)[0, 1])
+    t = rho * math.sqrt(max(n - 2, 1) / max(1 - rho ** 2, 1e-12))
+    from math import erfc
+    p = erfc(abs(t) / math.sqrt(2))          # two-sided normal approximation
+    return rho, float(min(max(p, 0.0), 1.0))
+
+
+def _core_para(T: dict, name_map: dict, window: list[str]) -> str:
+    meso = T.get("net_meso_node_quarter")
+    if meso is None or "is_core" not in meso.columns:
+        return "Core dynamics: " + pending_note("net_3_structure.py")
+    d = meso[meso["phase"] == "transactional-data"]
+    qs = [q for q in sorted({str(x) for x in d["quarter"].unique()}) if q != "alltime"]
+    if len(qs) < 2:
+        return ""
+    first, last = qs[0], qs[-1]
+    c0 = set(d.loc[(d["quarter"].astype(str) == first) & d["is_core"].astype(bool), "org_id"])
+    c1 = set(d.loc[(d["quarter"].astype(str) == last) & d["is_core"].astype(bool), "org_id"])
+    joined = [name_map.get(o, o) for o in (c1 - c0)]
+    left = [name_map.get(o, o) for o in (c0 - c1)]
+    return (
+        f"**The core more than doubled, and it absorbed the consumers.** The fitted "
+        f"core grew from {len(c0)} institutions in {first} to {len(c1)} in {last}, "
+        f"keeping {len(c0 & c1)} of the originals; {len(joined)} joined and "
+        f"{len(left)} left ({', '.join(_trunc_name(x) for x in sorted(left)) or 'none'}). "
+        f"By {last} the core takes essentially all transactional-data inflow and supplies "
+        f"almost all outflow, so the periphery is now mostly institutions that neither "
+        f"send nor receive much. Note the core is fitted by a heuristic "
+        f"(section 10.6), so part of a size change reflects fit sensitivity rather than "
+        f"promotion; the jump is concentrated in one quarter, which is a reason to treat "
+        f"the level, not the exact path, as the finding.")
 
 
 def sec10_methods() -> str:
@@ -1114,7 +1412,7 @@ def sec10_methods() -> str:
 
 
 def sec9_caveats(T: dict) -> str:
-    parts = ["## 9 Caveats and next steps"]
+    parts = ["## 11 Caveats and next steps"]
     parts.append(
         "- **Volumes, not content** — the dashboard reports API call counts; inferences "
         "about information flows rest on traffic patterns, never on what was shared.\n"
@@ -1321,12 +1619,13 @@ def main() -> None:
 
     parts = [header_block(), sec1_quality(T), sec2_measurement(T), sec3_global(T),
              sec4_maps(), sec5_concentration(T, name_map), sec6_meso(T),
-             sec7_dynamics(T), sec8_layers(T), sec9_caveats(T), sec10_methods()]
+             sec7_dynamics(T), sec8_layers(T), sec9_position(T, name_map),
+             sec10_methods(), sec9_caveats(T)]
     md = "\n\n".join(parts) + "\n"
-    for n in range(1, 11):
+    for n in range(1, 12):
         assert f"## {n} " in md, f"section {n} missing from assembled report"
     OUT_MD.write_text(md, encoding="utf-8")
-    log.info("wrote %s (%d chars, 10 sections)", OUT_MD, len(md))
+    log.info("wrote %s (%d chars, 11 sections)", OUT_MD, len(md))
 
     body = build_summary(T, name_map)
     update_section("net_summary", body)

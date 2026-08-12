@@ -58,10 +58,13 @@ import pandas as pd      # noqa: E402
 import matplotlib        # noqa: E402
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt          # noqa: E402
+import matplotlib.dates as mdates        # noqa: E402
 import matplotlib.patheffects as pe      # noqa: E402
+from matplotlib.lines import Line2D      # noqa: E402
 from matplotlib.cm import ScalarMappable  # noqa: E402
 from matplotlib.colors import Normalize   # noqa: E402
 from matplotlib.patches import Rectangle  # noqa: E402
+from matplotlib.transforms import Bbox    # noqa: E402
 import networkx as nx    # noqa: E402
 from pyvis.network import Network  # noqa: E402
 
@@ -289,6 +292,66 @@ def borgatti_everett_core(G: nx.DiGraph) -> tuple[set, float]:
     return core, best_r
 
 
+def _place_labels(fig, ax, pos: dict, order: list, labels: dict,
+                  sizes: dict | None = None, fontsize: float = 7.0) -> int:
+    """Draw node labels greedily, skipping candidate offsets that would collide.
+
+    The hubs sit on top of each other in the middle of the layout, so a fixed offset
+    overplots names ("MERCADO PAGO" written through "BANCO INTER") and buries markers
+    under text. Labels are placed in strength order — the biggest node gets its preferred
+    slot — and each takes the first of sixteen ring positions whose rendered bounding box
+    misses every marker and every label already placed. If all sixteen collide the label
+    is dropped rather than written over something else.
+    """
+    fig.canvas.draw()                      # positions/extents need a renderer
+    renderer = fig.canvas.get_renderer()
+    xs = [p[0] for p in pos.values()]
+    ys = [p[1] for p in pos.values()]
+    sx = max(float(np.ptp(xs)), 1e-9)
+    sy = max(float(np.ptp(ys)), 1e-9)
+    # markers are obstacles: node_size is in points^2, so radius_px = sqrt(s)/2 * dpi/72
+    blocked: list = []
+    if sizes:
+        px_per_pt = fig.dpi / 72.0
+        for v, s in sizes.items():
+            if v not in pos:
+                continue
+            cx, cy = ax.transData.transform(pos[v])
+            r = 0.5 * math.sqrt(max(float(s), 1.0)) * px_per_pt
+            blocked.append(Bbox.from_extents(cx - r, cy - r, cx + r, cy + r))
+    cands = []
+    for ring in (0.026, 0.055, 0.100):
+        cands += [(0.0, ring, "center", "bottom", ring), (0.0, -ring, "center", "top", ring),
+                  (ring, 0.35 * ring, "left", "center", ring),
+                  (-ring, 0.35 * ring, "right", "center", ring),
+                  (0.75 * ring, 0.75 * ring, "left", "bottom", ring),
+                  (-0.75 * ring, 0.75 * ring, "right", "bottom", ring),
+                  (0.75 * ring, -0.75 * ring, "left", "top", ring),
+                  (-0.75 * ring, -0.75 * ring, "right", "top", ring)]
+    n_drop = 0
+    for v in order:
+        if v not in pos:
+            continue
+        x0, y0 = pos[v]
+        for dx, dy, ha, va, ring in cands:
+            tx, ty = x0 + dx * sx, y0 + dy * sy
+            t = ax.text(tx, ty, labels[v], fontsize=fontsize, ha=ha, va=va, zorder=6)
+            t.set_path_effects([pe.withStroke(linewidth=2.2, foreground="white")])
+            bb = t.get_window_extent(renderer=renderer).expanded(1.03, 1.20)
+            if not any(bb.overlaps(b) for b in blocked):
+                blocked.append(bb)
+                if ring > 0.06:   # far slot: a leader line keeps the name attributable
+                    ax.plot([x0, tx], [y0, ty], color="#999999", lw=0.5, zorder=5)
+                break
+            t.remove()
+        else:
+            n_drop += 1
+    if n_drop:
+        log.info("label placement: %d of %d labels dropped (no free slot)",
+                 n_drop, len(order))
+    return n_drop
+
+
 def _layout(H: nx.DiGraph) -> dict:
     """Node positions for a backbone graph.
 
@@ -349,7 +412,7 @@ def fig_network_map(qe: pd.DataFrame, names: dict, phase: str, window: list[str]
     ax.grid(False)
     nx.draw_networkx_edges(
         B, pos, ax=ax, edgelist=[edges[i][:2] for i in base],
-        width=[widths[i] for i in base], edge_color="#888888", alpha=0.15, arrows=False)
+        width=[widths[i] for i in base], edge_color="#777777", alpha=0.25, arrows=False)
     if top:
         nx.draw_networkx_edges(
             B, pos, ax=ax, edgelist=[edges[i][:2] for i in top],
@@ -358,23 +421,22 @@ def fig_network_map(qe: pd.DataFrame, names: dict, phase: str, window: list[str]
             nodelist=nodelist, node_size=sizes)
     nx.draw_networkx_nodes(B, pos, ax=ax, nodelist=nodelist, node_size=sizes,
                            node_color=node_colors, edgecolors="white", linewidths=0.4)
-    # Offset labels above their node so the marker stays visible, and nudge alternate
-    # labels further out: the hubs sit close together and unoffset text overplots.
+    # Labels are offset off their marker and de-overlapped (see _place_labels); drawn in
+    # strength order so the hubs a reader looks for first are the ones that get named.
     top15 = sorted(nodelist, key=lambda v: -strength.get(v, 0.0))[:15]
-    span = max(np.ptp([p[1] for p in pos.values()]), 1e-9)
-    lab_pos = {v: (pos[v][0], pos[v][1] + span * (0.030 if i % 2 == 0 else 0.055))
-               for i, v in enumerate(top15)}
-    texts = nx.draw_networkx_labels(
-        B, lab_pos, ax=ax, labels={v: _trunc(names.get(v, str(v)), 24) for v in top15},
-        font_size=7)
-    for t in texts.values():
-        t.set_path_effects([pe.withStroke(linewidth=2.2, foreground="white")])
+    n_unlabelled = _place_labels(fig, ax, pos, top15,
+                                 {v: _trunc(names.get(v, str(v)), 22) for v in top15},
+                                 sizes=dict(zip(nodelist, sizes)))
     ax.set_title(f"{PHASE_SHORT[phase]} information-transmission backbone, "
                  f"{window[0]}–{window[-1]}\n"
                  f"disparity filter α={alpha:g}: {B.number_of_edges()} of "
                  f"{G.number_of_edges()} edges, {n} of {G.number_of_nodes()} nodes")
-    note = ("node = org (size ∝ √strength, color = Louvain community, seed 42);\n"
-            "edge width ∝ log volume; arrows = top decile")
+    note = ("node = org (size ∝ √strength over the window, colour = Louvain community, "
+            "seed 42);\nedge width ∝ log adjusted volume, arrowheads on the top decile "
+            "of edges; self-loops excluded\n"
+            f"labelled: the {len(top15)} orgs with the largest strength"
+            + (f" ({n_unlabelled} left unlabelled for want of space)"
+               if n_unlabelled else ""))
     if dropped_c:
         note += (f"\ngiant component shown; {dropped_n} node(s) in {dropped_c} detached "
                  f"component(s) omitted")
@@ -615,8 +677,19 @@ def fig_temporal_maps(qe: pd.DataFrame, names: dict, alpha: float) -> None:
         ax.set_title(f"{q} — {B.number_of_nodes()} nodes / "
                      f"{B.number_of_edges()} edges", fontsize=10)
         ax.set_axis_off()
-    fig.suptitle("TD disparity backbones, frozen union layout (seed 42) — "
-                 "growth reads as fill-in", y=1.0, fontsize=13)
+    fig.suptitle(f"TD disparity backbones (α={alpha:g}) by quarter, frozen union layout "
+                 "(seed 42) — growth reads as fill-in", y=1.0, fontsize=13)
+    # Panels carry no axes, so the encoding has to be stated somewhere: without this the
+    # reader cannot tell what the two node colours or the node sizes mean.
+    n_comm = len(set(color_of.values()))
+    fig.text(0.5, -0.005,
+             "Same node position in every panel. Node colour = one of the "
+             f"{n_comm} Louvain communities of the union backbone, ranked by community "
+             "strength (blue heaviest, then orange);\nnode size ∝ √(adjusted-call "
+             "strength) on a scale shared by all panels; edge width ∝ log volume. "
+             "Self-loops excluded; a node is absent from a panel if it has no "
+             "backbone edge that quarter.",
+             ha="center", va="top", fontsize=8.5, color="#555555", linespacing=1.5)
     _save(fig, "n9_temporal_maps.png")
 
 
@@ -702,15 +775,17 @@ def fig_degree_distributions(qe: pd.DataFrame, window: list[str]) -> None:
         _ccdf(ax_deg, [d for _, d in G.in_degree()], OKABE[0], "in-degree")
         _ccdf(ax_deg, [d for _, d in G.out_degree()], OKABE[3], "out-degree")
         ax_deg.set_title(f"{PHASE_SHORT[phase]} degree CCDF, {window[0]}–{window[-1]}")
-        ax_deg.set_xlabel("degree")
-        ax_deg.set_ylabel("P(X ≥ x)")
+        ax_deg.set_xlabel("degree (distinct counterparties)")
+        ax_deg.set_ylabel("P(X ≥ x), share of orgs")
         ax_deg.legend(fontsize=8)
         _ccdf(ax_str, [s for _, s in G.in_degree(weight="w")], OKABE[0], "in-strength")
         _ccdf(ax_str, [s for _, s in G.out_degree(weight="w")], OKABE[3], "out-strength")
-        ax_str.set_title(f"{PHASE_SHORT[phase]} strength CCDF (adjusted volume)")
-        ax_str.set_xlabel("strength")
-        ax_str.set_ylabel("P(X ≥ x)")
+        ax_str.set_title(f"{PHASE_SHORT[phase]} strength CCDF, {window[0]}–{window[-1]}")
+        ax_str.set_xlabel("strength (adjusted calls over the window)")
+        ax_str.set_ylabel("P(X ≥ x), share of orgs")
         ax_str.legend(fontsize=8)
+    fig.suptitle("Complementary CDFs over organisations, self-loops excluded "
+                 "(both axes log)", y=1.0, fontsize=12)
     _save(fig, "n11_degree_distributions.png")
 
 
@@ -718,12 +793,18 @@ def fig_degree_distributions(qe: pd.DataFrame, window: list[str]) -> None:
 def fig_edge_survival(es: pd.DataFrame, tq: pd.DataFrame) -> None:
     cohort_c = _pick(es, ["cohort", "cohort_quarter", "first_quarter", "entry_quarter"],
                      "net_edge_survival")
+    # survival_share = running intersection (an edge that goes dark once is dead, so the
+    # curve is monotone); active_share = period prevalence (an edge can come back, so it
+    # is not). They answer different questions and differ by ~10pp here, so plot the
+    # survival curve as the headline and the prevalence curve as a dotted companion.
     surv_c = None
-    for c in ["survival", "survival_share", "surviving_share", "share_alive",
+    for c in ["survival_share", "survival", "surviving_share", "share_alive",
               "alive_share", "share_surviving", "retention"]:
         if c in es.columns:
             surv_c = c
             break
+    act_c = next((c for c in ["active_share", "prevalence_share"] if c in es.columns),
+                 None)
     es = es.copy()
     if surv_c is None:
         for num, den in [("n_alive", "n_cohort"), ("n_alive", "cohort_size"),
@@ -759,16 +840,45 @@ def fig_edge_survival(es: pd.DataFrame, tq: pd.DataFrame) -> None:
     norm = Normalize(vmin=0, vmax=max(len(cohorts) - 1, 1))
     for i, coh in enumerate(cohorts):
         sub = td[td[cohort_c].astype(str) == coh].sort_values(age_c)
-        ax1.plot(sub[age_c], sub[surv_c], color=cmap(norm(i)), lw=1.2)
+        ax1.plot(sub[age_c], sub[surv_c], color=cmap(norm(i)), lw=1.3)
+    # One pooled pair on top instead of a second dotted line per cohort: 12 more curves
+    # would be spaghetti, and the survival-vs-prevalence gap is the only thing the second
+    # series is there to show. Pooled = Σ n_alive / Σ n_at_risk over the plotted cohorts.
+    pooled = None
+    if act_c is not None and {"n_at_risk", "n_alive", "n_active"} <= set(td.columns):
+        # Pool on a BALANCED sub-panel: same cohorts at every horizon. Pooling over
+        # whoever is still observed makes the aggregate rise at long horizons (only the
+        # sturdy 2023Q1 cohort survives to k=13), which would read as edges resurrecting.
+        # Horizon K chosen to maximise cohorts x K.
+        kmax = td.groupby(td[cohort_c].astype(str))[age_c].max()
+        kmax = kmax[kmax.index.isin(cohorts)]
+        K = max(range(1, int(kmax.max()) + 1), key=lambda k: k * int((kmax >= k).sum()))
+        keep = kmax[kmax >= K].index
+        p = (td[td[cohort_c].astype(str).isin(keep) & (td[age_c] <= K)]
+             .groupby(age_c, as_index=False)[["n_at_risk", "n_alive", "n_active"]].sum())
+        ax1.plot(p[age_c], p["n_alive"] / p["n_at_risk"], color="#222222", lw=2.2,
+                 zorder=5, label=f"pooled survival, {len(keep)} cohorts balanced to "
+                                 f"k={K}: active every quarter since entry")
+        ax1.plot(p[age_c], p["n_active"] / p["n_at_risk"], color="#222222", lw=1.6,
+                 ls=":", zorder=5,
+                 label="pooled prevalence, same cohorts: active in that quarter "
+                       "(re-entry allowed)")
+        pooled = p
     sm = ScalarMappable(norm=norm, cmap=cmap)
-    ticks = [0, (len(cohorts) - 1) / 2, len(cohorts) - 1]
+    mid = len(cohorts) // 2
+    ticks = [0, mid, len(cohorts) - 1]
     cbar = fig.colorbar(sm, ax=ax1, ticks=ticks)
-    cbar.ax.set_yticklabels([cohorts[0], cohorts[len(cohorts) // 2], cohorts[-1]])
+    cbar.ax.set_yticklabels([cohorts[0], cohorts[mid], cohorts[-1]])
     cbar.set_label("entry cohort")
+    if pooled is not None:
+        h, lab = ax1.get_legend_handles_labels()
+        h.append(Line2D([], [], color=cmap(norm(len(cohorts) // 2)), lw=1.3))
+        lab.append("one cohort (colour = entry quarter)")
+        ax1.legend(h, lab, fontsize=7, loc="lower left")
     ax1.set_title("TD edge survival by first-appearance cohort\n"
                   "(last cohort dropped: right-censored)")
     ax1.set_xlabel("quarters since first appearance")
-    ax1.set_ylabel("share of cohort edges still active")
+    ax1.set_ylabel("share of the cohort's edges still present")
     ax1.set_ylim(0, 1.02)
 
     tq = tq[tq["quarter"] != "alltime"].copy()
@@ -781,10 +891,15 @@ def fig_edge_survival(es: pd.DataFrame, tq: pd.DataFrame) -> None:
         x = pd.PeriodIndex(sub["quarter"], freq="Q").to_timestamp()
         ax2.plot(x, sub[jac_c], color=PHASE_COLOR[phase], lw=1.4, marker="o",
                  ms=3, label=PHASE_SHORT[phase])
-    ax2.set_title("quarter-on-quarter edge-set Jaccard similarity")
+    ax2.set_title("Quarter-on-quarter edge-set Jaccard similarity")
     ax2.set_xlabel("quarter")
-    ax2.set_ylabel("Jaccard vs previous quarter")
+    ax2.set_ylabel("|E_t ∩ E_{t-1}| / |E_t ∪ E_{t-1}|")
     ax2.set_ylim(0, 1.02)
+    ax2.xaxis.set_major_locator(mdates.MonthLocator(bymonth=(1, 7)))
+    ax2.xaxis.set_major_formatter(mdates.DateFormatter("%Y-%m"))
+    for t in ax2.get_xticklabels():          # default locator ran the labels together
+        t.set_rotation(30)
+        t.set_ha("right")
     ax2.legend(fontsize=8)
     _save(fig, "n12_edge_survival.png")
 
@@ -879,13 +994,37 @@ def make_explorer(qe: pd.DataFrame, names: dict, window: list[str], alpha: float
 
     html = net.generate_html(notebook=False)
     # vis-network inserts string titles as text: preserve our newlines
-    html = html.replace("</head>",
-                        "<style>div.vis-tooltip{white-space:pre-line;}</style></head>")
+    html = html.replace(
+        "</head>",
+        "<title>Open Finance transmission network — interactive explorer</title>"
+        "<style>div.vis-tooltip{white-space:pre-line;}</style></head>")
     # cdn_resources="in_line" inlines vis-network but still emits Bootstrap CDN tags for
     # the (unused) filter menu. Drop them so the file renders identically with no network.
     html = re.sub(r'\s*<(link|script)[^>]*cdn\.jsdelivr\.net[^>]*>(\s*</script>)?', "", html)
-    if "cdn.jsdelivr.net" in html or "http://" in html.split("<body")[0]:
-        log.warning("explorer still references an external host — not fully offline")
+    # pyvis leaves an empty <h1> above the canvas; use it for a title and the key, since
+    # a bare force-graph tells the reader nothing about what size or colour encode.
+    header = (
+        '<div style="font-family:Helvetica,Arial,sans-serif;max-width:1150px;'
+        'margin:14px auto 4px;color:#222">'
+        f'<h2 style="margin:0 0 4px;font-size:19px">Open Finance information-transmission '
+        f'network — {window[0]}–{window[-1]}</h2>'
+        f'<p style="margin:0;font-size:12.5px;line-height:1.45;color:#555">'
+        f'Disparity-filter backbone (α={alpha:g}) of both bilateral phases. '
+        'Node size ∝ √(in+out adjusted calls, both phases); node colour = Louvain '
+        'community (seed 42). Edge colour = phase: '
+        '<b style="color:#0072B2">blue = transactional data</b>, '
+        '<b style="color:#E69F00">orange = payment initiation</b>; width ∝ log volume; '
+        'arrow points transmitter → receiver. Hover a node for its roles, in/out volume, '
+        'top counterparties and inflow dependency HHI; hover an edge for its volume. '
+        'Click a node to isolate its neighbourhood. Self-loops excluded.</p></div>')
+    empty_h1 = r'<center>\s*<h1></h1>\s*</center>'
+    html = re.sub(empty_h1, header, html, count=1)
+    html = re.sub(empty_h1, "", html)          # pyvis emits the placeholder twice
+    ext = re.findall(r'<(?:script|link|img)[^>]+(?:src|href)\s*=\s*["\']https?://[^"\']+',
+                     html)
+    if ext:
+        log.warning("explorer still references an external host — not fully offline: %s",
+                    ext[:3])
     out = HTML_DIR / "net_explorer.html"
     out.write_text(html, encoding="utf-8")
     log.info("explorer written: %s (%d nodes, %d edges)", out, len(drawn_nodes),
