@@ -16,10 +16,12 @@ Design
 * Outcome grain. `deposits_panel` is conglomerate x municipality x quarter,
   2013Q1-2025Q4, in two tiers (`Source=ESTBAN` branch banks, `Source=IFDATA`
   digital banks and payment institutions) that never overlap inside a
-  conglomerate-quarter (verified). Municipality rows collapse to one
-  conglomerate-quarter row, then conglomerates sharing a CNPJ-lider root
-  collapse to one root-quarter row (10 roots carry two prudential conglomerate
-  codes). One pooled panel with an `src_ifdata` flag; entity FE absorb the tier.
+  CONGLOMERATE-quarter (verified at that grain — see the check below). At the
+  ROOT grain they do overlap: 3 CNPJ roots carry two prudential codes at once,
+  one per tier, reporting the SAME balance sheet (75 root-quarters). Stage 2
+  therefore takes `total_deposits` from the dominant code rather than summing —
+  summing double-counted those roots. One pooled panel with an `src_ifdata`
+  flag; entity FE absorb the tier.
 * `total_deposits` is CONSTANT within a conglomerate-quarter — it is the
   conglomerate total already, replicated across the municipality rows (verified:
   nunique == 1 on all 19,481 conglomerate-quarters, and the municipality columns
@@ -116,8 +118,21 @@ NET_Q1 = _qidx(202606)     # 2026Q2 — network measurement window end
 ES_Q0 = _qidx(201803)      # 2018Q1 — event-study window start
 ES_Q1 = _qidx(202512)      # 2025Q4 — event-study window end (outcome panel ends here)
 ES_REF = _qidx(202106)     # 2021Q2 — reference (omitted) quarter
+ES_PEAK = _qidx(202303)    # 2023Q1 — the coefficient the report quotes (bootstrapped)
 N17_PRE = (_qidx(201803), _qidx(202106))   # 2018Q1-2021Q2
 N17_POST = (_qidx(202203), _qidx(202512))  # 2022Q1-2025Q4
+# Wild cluster bootstrap. 999 reps separates p~0.02-0.05 from p<0.001, which is the only
+# question here, and keeps a full run to a few minutes.
+BOOT_REPS = 999
+BOOT_SEED = 42
+# Stored schema of net_outcome_results — a contract with make_network_report.py.
+RESULT_COLS = ["block", "spec", "outcome", "sample", "term", "quarter", "beta", "se",
+               "pvalue", "p_boot", "nobs", "n_entities", "n_clusters", "n_exposed",
+               "n_treated_eff", "top1_share", "g_star"]
+# Brazil's five largest banks. With only 13 brick-and-mortar roots identifying the B
+# gradient — five of them these — a big5 x post dummy is nearly collinear with exposure
+# (FWL-residual corr -0.83), which is why the B/D result cannot be read as a dose.
+BIG5_ROOTS = ("00000000", "00360305", "60872504", "60746948", "90400888")
 
 FOUND_BINS = [(0, 2000, "pre-2000"), (2000, 2014, "2000-2013"),
               (2014, 2021, "2014-2020"), (2021, 9999, "2021+")]
@@ -257,14 +272,27 @@ def build_outcomes() -> pd.DataFrame:
     g1["cnpj_root"] = g1["cnpj_root"].astype(str)
     zero_root = g1.loc[g1["cnpj_root"] == "00000000", "CodConglomeradoPrudencial"].unique()
     if len(zero_root):
-        log.warning("CNPJ_Lider is literally 0 for conglomerate(s) %s -> root '00000000'; "
-                    "kept as an unmatchable comparison entity", list(zero_root))
+        # NOT an unmatchable bucket: 00.000.000/0001-91 is Banco do Brasil's real CNPJ,
+        # so this root is a single genuine institution (and an exposed one).
+        log.info("root '00000000' = Banco do Brasil (genuine CNPJ), conglomerate(s) %s",
+                 list(zero_root))
 
     g1["q"] = g1["Year"] * 4 + g1["Quarter"]
     n_multi = int((g1.groupby(["cnpj_root", "q"])["CodConglomeradoPrudencial"]
                    .nunique() > 1).sum())
     log.info("stage 2: %d root-quarters carry >1 prudential conglomerate code — collapsed "
-             "(deposits summed, rates from the largest-deposit conglomerate)", n_multi)
+             "(deposits AND rates from the largest-deposit code; the codes report the "
+             "same balance sheet once per Source tier, so summing would double count)",
+             n_multi)
+    # Root-grain tier check (the conglomerate-grain check above cannot see this).
+    multi = g1[g1.groupby(["cnpj_root", "q"])["CodConglomeradoPrudencial"]
+               .transform("nunique") > 1]
+    if len(multi):
+        rel = (multi.groupby(["cnpj_root", "q"])["total_deposits"]
+               .agg(lambda s: (s.max() - s.min()) / abs(s.max()) if s.max() else 0.0))
+        log.info("  dual-code roots: %s; median relative gap between the two codes' "
+                 "total_deposits %.4f (≈0 confirms they are the same balance sheet)",
+                 sorted(multi["cnpj_root"].unique()), float(rel.median()))
 
     # Stage 2: conglomerates -> CNPJ-lider root. Sorting by total_deposits makes
     # first() == "the dominant conglomerate of the root" and == the only one when 1:1.
@@ -273,7 +301,7 @@ def build_outcomes() -> pd.DataFrame:
     g2 = (g1.groupby(["cnpj_root", "q"], as_index=False)
           .agg(cod_conglom_prud=("CodConglomeradoPrudencial", "first"),
                year=("Year", "first"), quarter=("Quarter", "first"),
-               total_deposits=("total_deposits", "sum"),
+               total_deposits=("total_deposits", "first"),
                dep_a1=("dep_a1", "sum"), dep_a4=("dep_a4", "sum"),
                rate_a1=("rate_a1", "first"), rate_a4=("rate_a4", "first"),
                spread_ann_a1=("spread_ann_a1", "first"),
@@ -283,6 +311,10 @@ def build_outcomes() -> pd.DataFrame:
     g2 = g2.drop(columns=["source"])
 
     g2["log_dep"] = np.log(g2["total_deposits"].where(g2["total_deposits"] > 0))
+    # Deposit-taker flag: log_dep is NaN exactly where deposits are 0, so the deposit and
+    # spread ladders otherwise run on different populations (52% of rows). This makes the
+    # split explicit and lets the spread specs be reported on both samples.
+    g2["has_deposits"] = (g2["total_deposits"] > 0).astype(int)
     g2 = g2.sort_values(["cnpj_root", "q"]).reset_index(drop=True)
     prev_q = g2.groupby("cnpj_root")["q"].shift(1)
     prev_y = g2.groupby("cnpj_root")["log_dep"].shift(1)
@@ -405,7 +437,8 @@ def build_exposure(pos: pd.DataFrame) -> pd.DataFrame:
 # --------------------------------------------------------------------------- panel
 # Stored schema of net_outcome_panel (contract with make_network_report).
 PANEL_COLS = ["cnpj_root", "cod_conglom_prud", "year", "quarter", "q", "src_ifdata",
-              "n_munis", "total_deposits", "log_dep", "dep_growth", "rate_a1", "rate_a4",
+              "n_munis", "total_deposits", "has_deposits", "log_dep", "dep_growth",
+              "rate_a1", "rate_a4",
               "spread_ann_a1", "spread_ann_a4", "net_in_share", "net_out_share",
               "dep_hhi_in", "is_core", "pr_recv", "expo_in", "expo_in_z",
               "expo_in_first4_z", "bank_type", "has_of", "n_orgs", "log_total_assets",
@@ -512,36 +545,191 @@ def did(d: pd.DataFrame, ycol: str, tp_cols: list[str]):
     flat = dd.reset_index(drop=True)
     dd = flat.set_index(["cnpj_root", "q"])
     clus = pd.DataFrame({"_clus": pd.factorize(flat["cnpj_root"])[0]}, index=dd.index)
+    # An OUTCOME with no variation left after the FE is not identified: the fit returns
+    # machine noise (~1e-19) that reads like a null. did() already guards all-zero
+    # REGRESSORS; this guards the dependent variable. (spread_ann_a1 was exactly this:
+    # rate_a1 is identically 0 upstream, so the outcome IS the risk-free rate, constant
+    # within every quarter.) Test the residual variance of y after absorbing the FE —
+    # NOT the model's within-R2, which is legitimately ~0 whenever the regressor is weak.
+    yv = flat[ycol].to_numpy(float)
+    raw_ss = float(((yv - yv.mean()) ** 2).sum())
+    if raw_ss > 0:
+        yd = _demean(yv.reshape(-1, 1),
+                     pd.factorize(flat["cnpj_root"])[0],
+                     pd.factorize(flat["q"])[0])[:, 0]
+        if float((yd ** 2).sum()) / raw_ss < 1e-10:
+            raise ValueError(f"{ycol} is absorbed by the fixed effects (no residual "
+                             f"variance) — not identified; any coefficient is noise")
     res = PanelOLS(dd[ycol], dd[keep], entity_effects=True, time_effects=True,
                    drop_absorbed=True).fit(cov_type="clustered", clusters=clus)
     return res, flat
 
 
+# --------------------------------------------------------- inference diagnostics
+# Why these live here rather than coming from a library: pyfixest's Feols.wildboottest()
+# routes into numba and fails with `non-precise type array(pyobject)` on a string cluster
+# id, after ~445s per call. This is the textbook wild cluster restricted bootstrap and it
+# runs in ~3s. Validated against known cases (true effect -> hits the 1/(B+1) floor;
+# no effect -> reproduces the analytic p to 3 decimals).
+
+def _demean(X: np.ndarray, g1: np.ndarray, g2: np.ndarray,
+            tol: float = 1e-11, maxit: int = 5000) -> np.ndarray:
+    """Absorb two-way FE by alternating projections."""
+    X = X.astype(float).copy()
+    n1, n2 = int(g1.max()) + 1, int(g2.max()) + 1
+    c1, c2 = np.bincount(g1, minlength=n1), np.bincount(g2, minlength=n2)
+    for _ in range(maxit):
+        prev = X.copy()
+        for j in range(X.shape[1]):
+            X[:, j] -= (np.bincount(g1, weights=X[:, j], minlength=n1) / c1)[g1]
+            X[:, j] -= (np.bincount(g2, weights=X[:, j], minlength=n2) / c2)[g2]
+        if np.max(np.abs(X - prev)) < tol:
+            break
+    return X
+
+
+def _ols_cluster(y: np.ndarray, X: np.ndarray, gc: np.ndarray):
+    """OLS with CRV1 cluster-robust SEs; cluster scores vectorized via bincount."""
+    XtX_inv = np.linalg.pinv(X.T @ X)
+    b = XtX_inv @ (X.T @ y)
+    u = y - X @ b
+    G = int(gc.max()) + 1
+    S = np.empty((G, X.shape[1]))
+    for j in range(X.shape[1]):
+        S[:, j] = np.bincount(gc, weights=X[:, j] * u, minlength=G)
+    V = XtX_inv @ (S.T @ S) @ XtX_inv * (G / max(G - 1, 1))
+    return b, np.sqrt(np.maximum(np.diag(V), 0.0))
+
+
+def _prep(frame: pd.DataFrame, ycol: str, keep: list[str]):
+    g1 = pd.factorize(frame["cnpj_root"])[0]
+    g2 = pd.factorize(frame["q"])[0]
+    M = _demean(frame[[ycol] + keep].to_numpy(float), g1, g2)
+    return M[:, 0], M[:, 1:], g1
+
+
+def boot_p(frame: pd.DataFrame, ycol: str, keep: list[str], param: str,
+           reps: int = BOOT_REPS, seed: int = BOOT_SEED) -> float:
+    """Wild cluster bootstrap p (Rademacher, null imposed) for one coefficient."""
+    if param not in keep:
+        return float("nan")
+    try:
+        y, X, gc = _prep(frame, ycol, keep)
+        k = keep.index(param)
+        b, se = _ols_cluster(y, X, gc)
+        if not np.isfinite(se[k]) or se[k] <= 0:
+            return float("nan")
+        t_obs = b[k] / se[k]
+        rest = [j for j in range(X.shape[1]) if j != k]
+        if rest:
+            Xr = X[:, rest]
+            br = np.linalg.pinv(Xr.T @ Xr) @ (Xr.T @ y)
+            fit_r, u_r = Xr @ br, y - Xr @ br
+        else:
+            fit_r, u_r = np.zeros_like(y), y.copy()
+        rng = np.random.default_rng(seed)
+        G = int(gc.max()) + 1
+        hits = 0
+        for _ in range(reps):
+            w = rng.choice(np.array([-1.0, 1.0]), size=G)[gc]
+            bs, ses = _ols_cluster(fit_r + w * u_r, X, gc)
+            if ses[k] > 0 and np.isfinite(ses[k]) and abs(bs[k] / ses[k]) >= abs(t_obs) - 1e-12:
+                hits += 1
+        return (hits + 1) / (reps + 1)
+    except Exception as exc:                                   # never kill a run for this
+        log.warning("bootstrap failed for %s/%s: %s", ycol, param, exc)
+        return float("nan")
+
+
+def eff_stats(frame: pd.DataFrame, ycol: str, keep: list[str], param: str) -> dict:
+    """Effective-sample diagnostics for the identifying regressor.
+
+    n_exposed      entities with any positive exposure in the estimation sample
+    n_treated_eff  exposed entities whose regressor actually varies within entity
+                   (an exposed root with no pre-period is absorbed by its own FE)
+    top1_share     largest cluster's share of the FWL-residualized regressor's SS
+    g_star         Carter-Schnepel-Steigerwald effective number of clusters
+    """
+    out = {"n_exposed": np.nan, "n_treated_eff": np.nan,
+           "top1_share": np.nan, "g_star": np.nan}
+    try:
+        if param not in keep or "expo_in_z" not in frame.columns:
+            return out
+        out["n_exposed"] = int((frame.drop_duplicates("cnpj_root")["expo_in_z"] > 0).sum())
+        expo = frame[frame["expo_in_z"] > 0]
+        out["n_treated_eff"] = int(expo.groupby("cnpj_root")[param].nunique().gt(1).sum())
+        y, X, gc = _prep(frame, ycol, keep)
+        k = keep.index(param)
+        rest = [j for j in range(X.shape[1]) if j != k]
+        r = X[:, k]
+        if rest:
+            Xr = X[:, rest]
+            r = r - Xr @ (np.linalg.pinv(Xr.T @ Xr) @ (Xr.T @ r))
+        w = np.bincount(gc, weights=r ** 2, minlength=int(gc.max()) + 1)
+        tot = float(w.sum())
+        if tot > 0:
+            out["top1_share"] = float(w.max() / tot)
+            out["g_star"] = float(w.sum() ** 2 / (w ** 2).sum())
+    except Exception as exc:                                   # diagnostics are optional
+        log.warning("eff_stats failed for %s/%s: %s", ycol, param, exc)
+    return out
+
+
 def _rows(res, frame: pd.DataFrame, block: str, spec: str, outcome: str,
           terms: dict[str, str] | None = None,
-          quarters: dict[str, float] | None = None) -> list[dict]:
-    """Flatten a PanelOLS result into net_outcome_results rows."""
+          quarters: dict[str, float] | None = None,
+          sample: str = "full", boot_params: list[str] | None = None,
+          ycol: str | None = None) -> list[dict]:
+    """Flatten a PanelOLS result into net_outcome_results rows.
+
+    `boot_params` names the coefficients worth bootstrapping (the identifying ones);
+    everything else stores NaN rather than paying for 999 refits per term.
+    """
     n_ent = int(frame["cnpj_root"].nunique())
+    keep = [str(x) for x in res.params.index]
     out = []
     for name in res.params.index:
+        want_boot = boot_params is not None and name in boot_params and ycol
+        pb = boot_p(frame, ycol, keep, str(name)) if want_boot else np.nan
+        st = eff_stats(frame, ycol, keep, str(name)) if want_boot else {}
         out.append({
-            "block": block, "spec": spec, "outcome": outcome,
+            "block": block, "spec": spec, "outcome": outcome, "sample": sample,
             "term": (terms or {}).get(name, name),
             "quarter": (quarters or {}).get(name, np.nan),
             "beta": float(res.params[name]), "se": float(res.std_errors[name]),
-            "pvalue": float(res.pvalues[name]), "nobs": int(res.nobs),
+            "pvalue": float(res.pvalues[name]), "p_boot": pb, "nobs": int(res.nobs),
             "n_entities": n_ent, "n_clusters": n_ent,
+            "n_exposed": st.get("n_exposed", np.nan),
+            "n_treated_eff": st.get("n_treated_eff", np.nan),
+            "top1_share": st.get("top1_share", np.nan),
+            "g_star": st.get("g_star", np.nan),
         })
     return out
 
 
 # --------------------------------------------------------------------------- ladders
 LADDER_OUTCOMES = [("log_dep", "deposits"), ("spread_ann_a4", "spreads")]
-SECONDARY = [("dep_growth", "deposits"), ("spread_ann_a1", "spreads")]
+# spread_ann_a1 is NOT here: rate_a1 is identically 0 in the source panel, so
+# spread_ann_a1 IS the risk-free rate replicated across every conglomerate — zero
+# cross-sectional variation in all 52 quarters, perfectly absorbed by the quarter FE.
+# It used to store a -2e-19 "null" that carried no information. did() now also guards
+# against absorbed outcomes generally.
+SECONDARY = [("dep_growth", "deposits")]
 
 
 def spec_ladder(p: pd.DataFrame) -> list[dict]:
-    """Six-rung ladder for each headline outcome + a cut21 rung for the secondaries."""
+    """Spec ladder for the two headline outcomes (+ a cut21 rung for dep_growth).
+
+    Three things differ from the first version, all forced by the audit:
+      * `bd_triple` now includes the lower-order `D x post` term. D is time-invariant so
+        entity FE absorb D itself, but NOT D x post; omitting it loaded any digital-bank
+        post-2021 level shift onto the interaction terms.
+      * spread specs run on TWO samples — the full panel and deposit-takers — because
+        log_dep is missing exactly where deposits are zero (52% of rows), so the deposit
+        and spread ladders otherwise describe different populations.
+      * a `big5` rung stores the horse race that decides whether the B/D gradient can be
+        read as an exposure dose. It cannot: see BIG5_ROOTS.
+    """
     rows: list[dict] = []
     d = p.copy()
     d["post21"] = (d["q"] >= CUT21).astype(float)
@@ -551,35 +739,88 @@ def spec_ladder(p: pd.DataFrame) -> list[dict]:
     d["tp23"] = d["expo_in_z"] * d["post23"]
     d["tp21_f4"] = d["expo_in_first4_z"] * d["post21"]
     d["tpD"] = d["tp21"] * d["D"]
+    d["dpost"] = d["D"] * d["post21"]
+    d["big5_post"] = d["cnpj_root"].isin(BIG5_ROOTS).astype(float) * d["post21"]
+
+    dep = d[d["has_deposits"] == 1]
+    zero_tol = 1e-6
+    meas_share = (d.assign(_m=(d["spread_ann_a4"].abs() > zero_tol).astype(float))
+                  .groupby("cnpj_root")["_m"].mean())
+    meas_roots = set(meas_share[meas_share > 0.95].index)
 
     for ycol, block in LADDER_OUTCOMES + SECONDARY:
-        specs = [("cut21", d, ["tp21"], {"tp21": "expo_in_z x post2021Q3"})]
+        pl = d[d["q"] < CUT21].copy()
+        pl["tp_pl"] = pl["expo_in_z"] * (pl["q"] >= PLACEBO18).astype(float)
+        wl = d[d["q"] >= CUT23]
+        bdD = d.dropna(subset=["D"])
+        # (spec, sample-label, frame, regressors, labels, params to bootstrap)
+        specs = [("cut21", "full", d, ["tp21"], {"tp21": "expo_in_z x post2021Q3"},
+                  ["tp21"])]
         if (ycol, block) in LADDER_OUTCOMES:
-            pl = d[d["q"] < CUT21].copy()
-            pl["tp_pl"] = pl["expo_in_z"] * (pl["q"] >= PLACEBO18).astype(float)
-            wl = d[d["q"] >= CUT23].copy()
             specs += [
-                ("cut23", d, ["tp23"], {"tp23": "expo_in_z x post2023Q1"}),
-                ("placebo18", pl, ["tp_pl"], {"tp_pl": "expo_in_z x post2018Q3 (pre-only)"}),
-                ("bd_triple", d.dropna(subset=["D"]), ["tp21", "tpD"],
+                ("cut23", "full", d, ["tp23"], {"tp23": "expo_in_z x post2023Q1"},
+                 ["tp23"]),
+                ("placebo18", "full", pl, ["tp_pl"],
+                 {"tp_pl": "expo_in_z x post2018Q3 (pre-only)"}, ["tp_pl"]),
+                ("bd_triple", "full", bdD, ["tp21", "tpD", "dpost"],
                  {"tp21": "expo_in_z x post2021Q3 (B baseline)",
-                  "tpD": "expo_in_z x post2021Q3 x D (extra, digital)"}),
-                ("within_lag", wl, ["net_in_share_z_l1"],
-                 {"net_in_share_z_l1": "net_in_share_z (t-1), q>=2023Q1"}),
-                ("expo_first4", d, ["tp21_f4"],
-                 {"tp21_f4": "expo_in_first4_z x post2021Q3"}),
+                  "tpD": "expo_in_z x post2021Q3 x D (extra, digital)",
+                  "dpost": "D x post2021Q3 (digital level shift)"}, ["tp21", "tpD"]),
+                ("big5", "full", bdD, ["tp21", "tpD", "dpost", "big5_post"],
+                 {"tp21": "expo_in_z x post2021Q3 (B baseline)",
+                  "tpD": "expo_in_z x post2021Q3 x D (extra, digital)",
+                  "dpost": "D x post2021Q3 (digital level shift)",
+                  "big5_post": "big-five x post2021Q3"}, ["tp21", "big5_post"]),
+                ("within_lag", "full", wl, ["net_in_share_z_l1"],
+                 {"net_in_share_z_l1": "net_in_share_z (t-1), q>=2023Q1"},
+                 ["net_in_share_z_l1"]),
+                ("expo_first4", "full", d, ["tp21_f4"],
+                 {"tp21_f4": "expo_in_first4_z x post2021Q3"}, ["tp21_f4"]),
+                ("drop_root00", "full", d[d["cnpj_root"] != "00000000"], ["tp21"],
+                 {"tp21": "expo_in_z x post2021Q3 (excl. Banco do Brasil)"}, ["tp21"]),
             ]
-        for spec, sub, terms, labels in specs:
+        if ycol == "spread_ann_a4":
+            # user decision: report both samples; plus the two fragility boundaries
+            specs += [
+                ("cut21", "dep_takers", dep, ["tp21"],
+                 {"tp21": "expo_in_z x post2021Q3"}, ["tp21"]),
+                ("bd_triple", "dep_takers", dep.dropna(subset=["D"]),
+                 ["tp21", "tpD", "dpost"],
+                 {"tp21": "expo_in_z x post2021Q3 (B baseline)",
+                  "tpD": "expo_in_z x post2021Q3 x D (extra, digital)",
+                  "dpost": "D x post2021Q3 (digital level shift)"}, ["tp21", "tpD"]),
+                ("cut21", "spread_gt_1e6", d[d["spread_ann_a4"].abs() > zero_tol],
+                 ["tp21"], {"tp21": "expo_in_z x post2021Q3"}, ["tp21"]),
+                ("cut21", "measured_ge95", d[d["cnpj_root"].isin(meas_roots)], ["tp21"],
+                 {"tp21": "expo_in_z x post2021Q3"}, ["tp21"]),
+            ]
+        if ycol == "log_dep":
+            # outcome-balanced ES window: makes the composition sensitivity citable
+            wq = d[(d["q"] >= ES_Q0) & (d["q"] <= ES_Q1)]
+            nq = wq["q"].nunique()
+            cnt = wq.dropna(subset=["log_dep"]).groupby("cnpj_root")["q"].nunique()
+            bal = set(cnt[cnt == nq].index)
+            specs += [
+                ("cut21_esbal", "es_balanced32", wq[wq["cnpj_root"].isin(bal)], ["tp21"],
+                 {"tp21": "expo_in_z x post2021Q3 (roots complete in all 32 quarters)"},
+                 ["tp21"]),
+                ("cut21_eswin", "es_window", wq, ["tp21"],
+                 {"tp21": "expo_in_z x post2021Q3 (2018Q1-2025Q4 window)"}, ["tp21"]),
+            ]
+        for spec, sample, sub, terms, labels, bootp in specs:
             try:
                 res, frame = did(sub, ycol, terms)
             except Exception as exc:
-                log.warning("spec %s / %s skipped: %s", spec, ycol, exc)
+                log.warning("spec %s/%s / %s skipped: %s", spec, sample, ycol, exc)
                 continue
-            rows += _rows(res, frame, block, spec, ycol, terms=labels)
-            log.info("%-12s %-14s beta=%+.4f se=%.4f p=%.3f n=%d entities=%d",
-                     spec, ycol, float(res.params.iloc[0]), float(res.std_errors.iloc[0]),
-                     float(res.pvalues.iloc[0]), int(res.nobs),
-                     int(frame["cnpj_root"].nunique()))
+            rows += _rows(res, frame, block, spec, ycol, terms=labels, sample=sample,
+                          boot_params=bootp, ycol=ycol)
+            got = [r for r in rows[-len(res.params):] if r["term"] in labels.values()]
+            pb = next((r["p_boot"] for r in got if np.isfinite(r["p_boot"])), np.nan)
+            log.info("%-12s %-13s %-14s beta=%+.4f se=%.4f p=%.4f p_boot=%.3f n=%d ent=%d",
+                     spec, sample, ycol, float(res.params.iloc[0]),
+                     float(res.std_errors.iloc[0]), float(res.pvalues.iloc[0]), pb,
+                     int(res.nobs), int(frame["cnpj_root"].nunique()))
     return rows
 
 
@@ -618,8 +859,12 @@ def event_study(p: pd.DataFrame) -> list[dict]:
             except Exception as exc:
                 log.warning("event study %s / %s skipped: %s", spec, ycol, exc)
                 continue
+            # Bootstrap only the 2023Q1 peak: 124 coefficients x 999 refits would cost
+            # minutes for nothing, and the peak is the only one the report quotes.
+            peak = f"es_{ES_PEAK}"
             rows += _rows(res, frame, "eventstudy", spec, ycol,
-                          terms=labels, quarters=quarters)
+                          terms=labels, quarters=quarters, sample=spec,
+                          boot_params=[peak] if peak in cols else None, ycol=ycol)
             log.info("event study %-14s %-14s %d coefficients, n=%d, entities=%d",
                      spec, ycol, len(res.params), int(res.nobs),
                      int(frame["cnpj_root"].nunique()))
@@ -677,12 +922,27 @@ def run_checks(p: pd.DataFrame, res: pd.DataFrame, min_exposed: int) -> None:
     assert dup == 0, f"net_outcome_panel has {dup} duplicated (cnpj_root, q) keys"
     log.info("check OK: (cnpj_root, q) unique over %d rows", len(p))
 
+    # Schema is a contract with make_network_report.py — drift breaks the tables silently.
+    assert list(res.columns) == RESULT_COLS, \
+        f"net_outcome_results schema drifted: {list(res.columns)}"
+    assert not (res["outcome"] == "spread_ann_a1").any(), \
+        "spread_ann_a1 is absorbed by the quarter FE and must not be stored as a result"
+    bd = res[(res.spec == "bd_triple") & (res.outcome == "spread_ann_a4") &
+             (res["sample"] == "full")]
+    assert len(bd) == 3, f"bd_triple must carry 3 terms (incl. D x post), got {len(bd)}"
+    lad = res[(res.block.isin(["deposits", "spreads"])) & (res["sample"] == "full")]
+    missing = lad[lad["p_boot"].isna()]["spec"].unique()
+    if len(missing):
+        log.warning("no bootstrap p for full-sample spec(s): %s", list(missing))
+    log.info("check OK: schema, no absorbed outcome, bd_triple has the D x post term")
+
     # The CEILING here is the roster, not the crosswalk: transactional-data has only 46
     # receiver institutions in total, of which 39 conglomerate roots reach the deposits
     # panel (98.0% of TD inflow volume). So a floor above ~40 is unsatisfiable by
     # construction; this check exists to catch a BROKEN root mapping (which would drop
     # the count to single digits), not to certify statistical power. The small treated
-    # group is a real limitation and is stated in the report, not asserted away.
+    # group is a real limitation: it is carried into the report through the stored
+    # n_exposed / n_treated_eff / top1_share / g_star columns, which section 10 prints.
     n_exposed = int((p.drop_duplicates("cnpj_root")["expo_in"] > 0).sum())
     log.info("check: %d exposed conglomerates (expo_in > 0) of %d in the panel "
              "(ceiling: 46 TD receivers exist network-wide)",
@@ -729,8 +989,20 @@ def fig_event_study(res: pd.DataFrame) -> None:
                     transform=ax.transAxes)
             continue
         x = s["quarter"].to_numpy(dtype=float)
-        ax.errorbar(x, s["beta"], yerr=1.96 * s["se"], fmt="o", ms=4, lw=1.1,
-                    capsize=2, color=col, ecolor=col, alpha=0.9)
+        scale = 100.0 if ycol.startswith("spread") else 1.0   # decimals -> pp
+        ax.errorbar(x, s["beta"] * scale, yerr=1.96 * s["se"] * scale, fmt="o", ms=4,
+                    lw=1.1, capsize=2, color=col, ecolor=col, alpha=0.9,
+                    label="unbalanced (headline)")
+        # Overlay the balanced variant: the deposit path is composition-sensitive, and
+        # showing only the unbalanced series invites reading entry as an effect.
+        b = res[(res["block"] == "eventstudy") & (res["spec"] == "ge4pre_ge4post")
+                & (res["outcome"] == ycol)].sort_values("quarter")
+        if not b.empty:
+            ax.errorbar(b["quarter"].to_numpy(dtype=float) + 0.18, b["beta"] * scale,
+                        yerr=1.96 * b["se"] * scale, fmt="o", ms=4, lw=1.0, capsize=2,
+                        mfc="white", color="0.35", ecolor="0.55", alpha=0.85,
+                        label=">=4 pre & >=4 post quarters")
+        ax.legend(fontsize=7.5, loc="upper left", framealpha=0.9)
         ax.axhline(0, color="0.3", lw=0.9)
         ax.axvline(CUT21 - 0.5, color=OKABE[1], lw=1.4, ls="--")
         ax.annotate("2021Q3 rollout", (CUT21 - 0.5, ax.get_ylim()[1]), fontsize=8,
@@ -740,14 +1012,17 @@ def fig_event_study(res: pd.DataFrame) -> None:
         ax.annotate(f"reference {_qlabel(ES_REF)}", (ES_REF, 0.0), fontsize=8,
                     color="0.25", ha="right", xytext=(-8, 9),
                     textcoords="offset points")
-        ax.set_ylabel(f"beta_k, {lab}")
+        unit = " (pp)" if ycol.startswith("spread") else ""
+        ax.set_ylabel(f"beta_k, {lab}{unit}")
         ax.set_title(f"{lab} — coefficient on exposure x quarter (entity + quarter FE)")
     ticks = [q for q in range(ES_Q0, ES_Q1 + 1) if (q - ES_Q0) % 4 == 0]
     axes[-1].set_xticks(ticks)
     axes[-1].set_xticklabels([_qlabel(q) for q in ticks], rotation=45, ha="right")
     axes[-1].set_xlabel("quarter")
-    fig.suptitle("n16 — network in-share exposure and deposit outcomes, quarter by quarter\n"
-                 "descriptive: exposure is measured from 2023 onward", fontsize=11)
+    fig.suptitle("n16 — network in-share exposure and deposit outcomes, quarter by "
+                 "quarter\ndescriptive: exposure is measured from 2023 onward; bands are "
+                 "asymptotic +/-1.96 cluster SE, which over-reject at this cluster count",
+                 fontsize=11)
     fig.tight_layout()
     fig.savefig(FIG / "n16_event_study.png", bbox_inches="tight")
     plt.close(fig)
@@ -794,10 +1069,17 @@ def fig_position_outcomes(p: pd.DataFrame) -> None:
     if len(g) >= 3 and g["expo_in_z"].nunique() > 1:
         b, a = np.polyfit(g["expo_in_z"], g["delta"], 1)
         xs = np.linspace(g["expo_in_z"].min(), g["expo_in_z"].max(), 20)
+        # The slope is leverage-dominated — one institution sits at ~5.7 SD while almost
+        # every other point is at 0 — so it is drawn as an orientation guide with its
+        # drop-the-top-unit counterpart, never as an estimate.
+        top = g["expo_in_z"].idxmax()
+        g2 = g.drop(top)
+        b2 = np.polyfit(g2["expo_in_z"], g2["delta"], 1)[0] if len(g2) >= 3 else np.nan
         ax.plot(xs, a + b * xs, color="0.35", lw=1.4, ls="--",
-                label=f"OLS guide: slope {b:+.3f} log pts / SD")
-        log.info("n17 OLS guide slope %+.4f log pts per SD of exposure (n=%d roots)",
-                 b, len(g))
+                label=f"OLS guide (leverage check): {b:+.2f} all points, "
+                      f"{b2:+.2f} excl. most-exposed")
+        log.info("n17 guide slope %+.4f (all, n=%d) vs %+.4f (excl. most-exposed root) "
+                 "— leverage-dominated, not an estimate", b, len(g), b2)
     ax.axhline(0, color="0.3", lw=0.8)
     ax.set_xlabel("expo_in_z — mean 2023Q1-2026Q2 in-share, SD of exposed units")
     ax.set_ylabel("change in log deposits\n(mean 2022Q1-2025Q4 - mean 2018Q1-2021Q2)")
@@ -831,14 +1113,13 @@ def main() -> None:
     rows = spec_ladder(panel) + event_study(panel)
     entry = entry_crosstab(attrs)
     rows += [{"block": "entry", "spec": "cohort_crosstab", "outcome": "n_orgs",
+              "sample": "full",
               "term": f"{r.founding_cohort} | {r.of_cohort}", "quarter": np.nan,
               "beta": float(r.n), "se": np.nan, "pvalue": np.nan,
               "nobs": int(entry["n"].sum()), "n_entities": int(entry["n"].sum()),
               "n_clusters": np.nan} for r in entry.itertuples(index=False)]
 
-    res = pd.DataFrame(rows, columns=["block", "spec", "outcome", "term", "quarter",
-                                      "beta", "se", "pvalue", "nobs", "n_entities",
-                                      "n_clusters"])
+    res = pd.DataFrame(rows, columns=RESULT_COLS)
     run_checks(panel, res, args.min_exposed)
     cross_library_check(panel)
 
@@ -849,7 +1130,8 @@ def main() -> None:
     atomic_write_outputs(panel[PANEL_COLS], PROC, "net_outcome_panel",
                          sort_cols=["cnpj_root", "q"], log=log)
     atomic_write_outputs(res, PROC, "net_outcome_results",
-                         sort_cols=["block", "spec", "outcome", "quarter", "term"], log=log)
+                         sort_cols=["block", "spec", "outcome", "sample", "quarter",
+                                    "term"], log=log)
     atomic_write_outputs(entry, PROC, "net_outcome_entry",
                          sort_cols=["founding_cohort", "of_cohort"], log=log)
     log.info("done: net_outcome_panel %d | net_outcome_results %d | net_outcome_entry %d",

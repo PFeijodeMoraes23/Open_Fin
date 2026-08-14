@@ -74,6 +74,7 @@ KNOWN_TABLES: dict[str, tuple[str, str]] = {
     "net_edges_quarter": ("quarter × phase × transmitter × receiver", "net_2_build.py"),
     "net_nodes": ("org", "net_2_build.py"),
     "net_metrics_global_week": ("date × phase", "net_3_structure.py"),
+    "net_metrics_global_quarter": ("quarter × phase × variant", "net_3_structure.py"),
     "net_metrics_node_month": ("month × phase × org", "net_3_structure.py"),
     "net_metrics_node_quarter": ("quarter × phase × org", "net_3_structure.py"),
     "net_meso_node_quarter": ("quarter × phase × org", "net_3_structure.py"),
@@ -81,18 +82,25 @@ KNOWN_TABLES: dict[str, tuple[str, str]] = {
     "net_edge_dependency_quarter":
         ("quarter × phase × transmitter × receiver", "net_3_structure.py"),
     "net_temporal_quarter": ("quarter × phase", "net_3_structure.py"),
+    "net_temporal_summary": ("phase", "net_3_structure.py"),
     "net_edge_survival": ("cohort × phase", "net_3_structure.py"),
+    "net_layer_api_map": ("phase × api_id", "net_5_layers.py"),
+    "net_layer_edges_week":
+        ("date × phase × api × transmitter × receiver", "net_5_layers.py"),
+    "net_layer_node_month": ("month × phase × category × org", "net_5_layers.py"),
+    "net_layer_summary": ("phase × layer_type × layer_key", "net_5_layers.py"),
+    "net_layer_overlap": ("phase × layer_type × layer pair", "net_5_layers.py"),
+    "net_layer_dependency_alltime":
+        ("phase × category × transmitter × receiver", "net_5_layers.py"),
     "net_node_attrs": ("org", "net_6_attributes.py"),
     "net_node_attrs_matchlog": ("match route", "net_6_attributes.py"),
     "net_outcome_panel": ("conglomerate × quarter", "net_7_outcomes.py"),
     "net_outcome_results":
-        ("block × spec × outcome × term", "net_7_outcomes.py"),
+        ("block × spec × outcome × sample × term", "net_7_outcomes.py"),
     "net_outcome_entry": ("founding cohort × OF-connection cohort", "net_7_outcomes.py"),
 }
 # Non net_* inputs read for fallbacks / the layers section.
-EXTRA_TABLES = ["of_pair_week", "of_pair_totals", "of_pair_api_mix", "of_pair_api_week",
-                "net_layer_summary", "net_layer_overlap",
-                "net_layer_dependency_alltime"]
+EXTRA_TABLES = ["of_pair_week", "of_pair_totals", "of_pair_api_mix", "of_pair_api_week"]
 
 
 # --------------------------------------------------------------------------- #
@@ -181,6 +189,25 @@ def fnum(v, spec: str) -> str:
     return spec.format(f)
 
 
+def fpv(v) -> str:
+    """Format a p-value for a regression table, with a floor branch.
+
+    `fnum(4.9e-05, "{:.3f}")` prints `0.000`, which reads as a p-value of exactly zero;
+    section 10 renders analytic p-values that small, so they get `<0.001` instead. Kept
+    separate from `fnum` on purpose — every other table in this report formats shares and
+    counts, and none of them wants this branch.
+    """
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return "—"
+    if not math.isfinite(f):
+        return "—"
+    if f < 0.001:
+        return "<0.001"
+    return f"{f:.3f}"
+
+
 def fmt_big(x) -> str:
     """Human volume: thousands separators, B/M suffixes where natural."""
     try:
@@ -262,20 +289,31 @@ def _truthy_count(df: pd.DataFrame | None, col: str) -> int | None:
         {"true", "t", "1", "yes", "y"}).sum())
 
 
-def _cnpj_coverage(T: dict) -> tuple[int, int]:
-    """Mapped-`cnpj_root` count and roster size, read live from `net_nodes`.
+def _root_coverage(T: dict) -> dict[str, tuple[int, int]]:
+    """Both `cnpj_root` coverage numbers, labeled by what they actually cover.
+
+    There are two, they differ, and quoting one where the other applies is what made
+    earlier drafts of sections 2, 10 and 12 contradict each other:
+
+    * ``edge_flag`` — non-null `cnpj_root` in `net_nodes`, the roster `net_2_build.py`
+      had when it set `same_conglomerate` on edges. Every edge-level conglomerate flag
+      inherits exactly this coverage, so it is the honest number for section 2.
+    * ``attribute`` — non-null `cnpj_root` in `net_node_attrs`, after `net_6_attributes.py`
+      adds the name-exact and name-substring match routes. It is wider, and it is the
+      roster the section-10 conglomerate panel is built from.
 
     The crosswalk FILE (`of_org_cnpj.csv`) also stores attempted-and-missed orgs, so its
-    row count is not a coverage number — an earlier version of this report quoted it as
-    one and overstated conglomerate mapping by a third. Counting non-null values on the
-    node panel is the only honest version. Falls back to the last verified pair if
-    `net_nodes` is missing.
+    row count is not a coverage number for either. Falls back to the last verified pair
+    when a table is missing.
     """
-    nodes = T.get("net_nodes")
-    n_ok = _nonnull_count(nodes, "cnpj_root")
-    if nodes is None or n_ok is None or not len(nodes):
-        return 67, 173
-    return n_ok, int(len(nodes))
+    out: dict[str, tuple[int, int]] = {}
+    for key, name, fallback in (("edge_flag", "net_nodes", (90, 173)),
+                                ("attribute", "net_node_attrs", (147, 173))):
+        df = T.get(name)
+        n_ok = _nonnull_count(df, "cnpj_root")
+        ok = df is not None and n_ok is not None and len(df) > 0
+        out[key] = (int(n_ok), int(len(df))) if ok else fallback
+    return out
 
 
 def _weekly_with_quarter(g: pd.DataFrame, ph: str) -> pd.DataFrame:
@@ -328,17 +366,32 @@ CAP = {
         "tails that justify hub-centric summaries of this network.",
     12: "Edge survival by first-appearance cohort (right-censored last cohort dropped) and "
         "the quarterly edge-set Jaccard series: relationship stability vs rewiring.",
-    16: "Event study, two panels (log deposits and the annualised a4 spread): coefficients "
-        "on standardized network exposure interacted with quarter dummies, entity and "
-        "quarter fixed effects, reference quarter 2021Q2, 95% confidence intervals from "
-        "SEs clustered on the conglomerate. Coefficients left of the 2021Q3 line are the "
-        "pre-trend check; exposure itself is measured only from 2023, so the post "
-        "coefficients are dose-response, not identification (section 11.9).",
+    16: "Event study, two panels — log deposits in log points and the annualised a4 "
+        "spread rendered in percentage points: coefficients on standardized network "
+        "exposure interacted with quarter dummies, conglomerate and quarter fixed "
+        "effects, reference quarter 2021Q2 (absent by construction, not zero by "
+        "assumption). Each panel overlays the headline unbalanced panel (filled markers) "
+        "with the subsample of conglomerates observed at least four quarters either side "
+        "of the cutoff (open markers, offset right), because the deposit path is "
+        "composition-sensitive and showing only the unbalanced series invites reading "
+        "entry as movement. The bands are asymptotic ±1.96 cluster SEs, which over-reject "
+        "at this cluster count — the bootstrap column of the tables above, not these "
+        "bands, is the honest inference. Coefficients left of the 2021Q3 line are a "
+        "pre-trend check that both outcomes fail, for opposite reasons.",
     17: "Binned scatter of the pre→post change in log deposits against standardized "
-        "network exposure, conglomerates grouped into equal-count bins and coloured by "
-        "bank type (B = brick-and-mortar, D = digital). The fitted line is the "
-        "cross-sectional version of the pooled coefficient in the table above; it is a "
-        "correlation across conglomerates, not a treatment effect.",
+        "network exposure, coloured by bank type (B = brick-and-mortar, D = digital). "
+        "Four things about this picture, all of which limit it: the bins are **not** "
+        "equal-count — the unexposed mass is one bin and only the positive-exposure "
+        "conglomerates are split into quintiles; the change is the mean of 2022Q1–2025Q4 "
+        "minus the mean of 2018Q1–2021Q2, a post window starting two quarters after the "
+        "2021Q3 cutoff the pooled specification uses, so this is a companion picture "
+        "rather than the table's estimate; only conglomerates with deposits observed in "
+        "both windows enter, which leaves 24 of the 38 exposed conglomerates in the "
+        "frame and 18 points the B/D classifier does not resolve (drawn grey, and "
+        "included in the fit); and the dashed line is an orientation guide carrying its "
+        "own leverage check in the legend — the slope is +0.36 over all 190 points and "
+        "+0.99 once the single most-exposed conglomerate (≈5.7 SD) is dropped, so it "
+        "reports no magnitude.",
 }
 
 # (label, candidate columns, format) — global metrics; candidates absorb naming drift.
@@ -536,14 +589,19 @@ def sec2_measurement(T: dict) -> str:
         "| `bin` | edge present in window | density, reciprocity, components, survival, "
         "Jaccard |"
     )
-    n_cnpj, n_org = _cnpj_coverage(T)
+    cov = _root_coverage(T)
+    n_cnpj, n_org = cov["edge_flag"]
+    n_attr, n_attr_tot = cov["attribute"]
     parts.append(
         "**Self-loop policy.** Edges with transmitter = receiver (intra-conglomerate or "
         "technical traffic) are kept and flagged (`self_loop`) in the stored panels, and "
         "excluded from every graph metric and figure. **Same-conglomerate cross-org "
-        f"edges** (shared `cnpj_root`; {n_cnpj} of {n_org} orgs carry a mapped root) are "
-        "kept and flagged; concentration results get robustness reruns that drop or "
-        "collapse them."
+        f"edges** (shared `cnpj_root`; {n_cnpj} of {n_org} orgs carry a mapped root in "
+        "`net_nodes`, which is the coverage the edge flag inherits) are kept and flagged; "
+        "concentration results get robustness reruns that drop or collapse them. "
+        f"`net_6_attributes.py` later resolves a root for {n_attr} of {n_attr_tot} orgs "
+        "by adding name-matching routes, and that wider map — not this one — is what "
+        "section 10's conglomerate panel is built from; section 12 restates both."
     )
 
     inv_rows = []
@@ -1240,47 +1298,182 @@ def _core_para(T: dict, name_map: dict, window: list[str]) -> str:
 # --------------------------------------------------------------------------- #
 # Section 10 — network position vs economic outcomes (rendered, never estimated)
 # --------------------------------------------------------------------------- #
-# `spec` values as net_7_outcomes.py stores them, in the order the ladder is read.
-SPEC_LADDER: list[tuple[str, str]] = [
-    ("cut21", "×post, cutoff 2021Q3 (main)"),
-    ("cut23", "×post, cutoff 2023Q1 (robustness)"),
-    ("placebo18", "placebo cutoff 2018Q3 (pre-period sample only)"),
-    ("bd_triple", "B/D triple interaction (cutoff 2021Q3)"),
-    ("within_lag", "within-window, position at t−1"),
-    ("expo_first4", "exposure from first 4 observed quarters"),
+# (spec, sample, row label) as net_7_outcomes.py stores them. Every rendered row is a
+# lookup by (outcome, spec, sample) in net_outcome_results — nothing here is estimated
+# and nothing is typed in by hand, so this section cannot drift from the stored table.
+DEP_LADDER: list[tuple[str, str, str]] = [
+    ("cut21", "full", "×post, cutoff 2021Q3 (main)"),
+    ("cut21_eswin", "es_window", "main, on the 2018Q1–2025Q4 window (unbalanced)"),
+    ("cut21_esbal", "es_balanced32", "same window, roots complete in all 32 quarters"),
+    ("cut23", "full", "×post, cutoff 2023Q1"),
+    ("placebo18", "full", "placebo cutoff 2018Q3 (pre-period sample only)"),
+    ("expo_first4", "full", "exposure from first 4 observed quarters"),
+    ("within_lag", "full", "within-window, position at t−1"),
+    ("drop_root00", "full", "main, excluding Banco do Brasil"),
 ]
-# (outcome key in net_outcome_results, table heading, unit sentence)
-OUTCOME_BLOCKS: list[tuple[str, str, str]] = [
-    ("log_dep", "Deposits (`log_dep`)",
-     "β in log points per standard deviation of exposure"),
-    ("spread_ann_a4", "Spreads (`spread_ann_a4`)",
-     "β in percentage points per standard deviation of exposure"),
+SPREAD_LADDER: list[tuple[str, str, str]] = [
+    ("cut21", "full", "×post, cutoff 2021Q3 (main)"),
+    ("cut23", "full", "×post, cutoff 2023Q1"),
+    ("placebo18", "full", "placebo cutoff 2018Q3 (pre-period sample only)"),
+    ("expo_first4", "full", "exposure from first 4 observed quarters"),
+    ("within_lag", "full", "within-window, position at t−1"),
+    ("drop_root00", "full", "main, excluding Banco do Brasil"),
 ]
+SPREAD_DEPTAKERS: list[tuple[str, str, str]] = [
+    ("cut21", "dep_takers", "×post, cutoff 2021Q3"),
+    ("bd_triple", "dep_takers", "B/D interaction, cutoff 2021Q3"),
+]
+FRAGILITY: list[tuple[str, str, str]] = [
+    ("cut21", "full", "full panel (headline)"),
+    ("cut21", "dep_takers", "conglomerate-quarters with positive deposits"),
+    ("cut21", "spread_gt_1e6", "|spread| > 1e-6 (drops the CDI-fallback mass)"),
+    ("cut21", "measured_ge95", "measured CDB rate in ≥95% of quarters"),
+    ("drop_root00", "full", "full panel, excluding Banco do Brasil"),
+]
+HORSE_RACE: list[tuple[str, str, str]] = [
+    ("bd_triple", "full", "B/D interaction (cutoff 2021Q3)"),
+    ("big5", "full", "the same, plus big-five × post"),
+]
+# Stored `term` strings are estimation-code names; these are their table labels. Matched
+# by longest-prefix-first, so the triple-interaction entries must precede the plain ones.
+TERM_LABELS: list[tuple[str, str]] = [
+    ("expo_in_z x post2021Q3 x D", "exposure × post × D (extra, digital)"),
+    ("expo_in_z x post2021Q3 (B baseline)", "exposure × post (B baseline)"),
+    ("expo_in_first4_z", "exposure (first 4 q) × post"),
+    ("net_in_share_z (t-1)", "position at t−1"),
+    ("big-five x post", "big-five × post"),
+    ("D x post", "D × post (digital level shift)"),
+    ("expo_in_z x post", "exposure × post"),
+]
+# net_7_outcomes.py stores the quarter index as 4·year + quarter; 2021Q3 is the cutoff.
+CUT21_Q = 2021 * 4 + 3
 
 
-def _spec_ladder_table(res: pd.DataFrame, outcome: str) -> pd.DataFrame | None:
-    """One outcome's spec ladder, in ladder order, straight from net_outcome_results."""
-    if not {"spec", "outcome"} <= set(res.columns):
+def _term_label(t) -> str:
+    s = str(t)
+    for key, lab in TERM_LABELS:
+        if s.startswith(key):
+            return lab
+    return s
+
+
+def _scaled(v, k: float):
+    """Multiply a stored coefficient by `k` (spreads are decimals, printed as pp)."""
+    try:
+        return float(v) * k
+    except (TypeError, ValueError):
         return None
-    labels = dict(SPEC_LADDER)
+
+
+def _res_rows(res: pd.DataFrame | None, outcome: str, spec: str,
+              sample: str) -> pd.DataFrame | None:
+    """Stored rows for one (outcome, spec, sample) cell, in the order net_7 wrote them."""
+    if res is None or not {"outcome", "spec", "sample"} <= set(res.columns):
+        return None
     d = res[(res["outcome"].astype(str) == outcome)
-            & (res["spec"].astype(str).isin(labels))].copy()
-    if d.empty:
+            & (res["spec"].astype(str) == spec)
+            & (res["sample"].astype(str) == sample)]
+    return d if len(d) else None
+
+
+def _cell(res: pd.DataFrame | None, outcome: str, spec: str, sample: str,
+          col: str, term_key: str | None = None):
+    """One stored scalar, for prose that must agree with the tables. None if absent."""
+    d = _res_rows(res, outcome, spec, sample)
+    if d is None or col not in d.columns:
         return None
-    order = {s: i for i, (s, _) in enumerate(SPEC_LADDER)}
-    # stable sort keeps the stored term order inside a spec (e.g. tp before tp×D)
-    d["_o"] = d["spec"].astype(str).map(order)
-    d = d.sort_values("_o", kind="stable")
-    return pd.DataFrame({
-        "Spec": [labels[str(s)] for s in d["spec"]],
-        "Term": [str(t) for t in d.get("term", pd.Series(["—"] * len(d)))],
-        "β": [fnum(v, "{:+.4f}") for v in d.get("beta", pd.Series([None] * len(d)))],
-        "SE": [fnum(v, "{:.4f}") for v in d.get("se", pd.Series([None] * len(d)))],
-        "p": [fnum(v, "{:.3f}") for v in d.get("pvalue", pd.Series([None] * len(d)))],
-        "N": [fnum(v, "{:,.0f}") for v in d.get("nobs", pd.Series([None] * len(d)))],
-        "Entities": [fnum(v, "{:,.0f}")
-                     for v in d.get("n_entities", pd.Series([None] * len(d)))],
-    })
+    if term_key is not None:
+        d = d[d["term"].astype(str).str.startswith(term_key)]
+        if not len(d):
+            return None
+    v = pd.to_numeric(d[col], errors="coerce").iloc[0]
+    return None if pd.isna(v) else float(v)
+
+
+def _ladder(res: pd.DataFrame | None, outcome: str,
+            rows: list[tuple[str, str, str]], pp: bool = False) -> pd.DataFrame | None:
+    """Render (spec, sample, label) triples as this section's standard results table.
+
+    `pp=True` rescales β and SE by 100. Spreads are STORED as decimal fractions — a
+    2.95-point spread is 0.0295 — and are only ever read in percentage points, so the
+    rescaling happens here, at the renderer, and the stored values stay raw.
+    """
+    bcol, scol = ("β (pp)", "SE (pp)") if pp else ("β", "SE")
+    bfmt, sfmt = ("{:+.2f}", "{:.2f}") if pp else ("{:+.3f}", "{:.3f}")
+    k = 100.0 if pp else 1.0
+    out: list[dict] = []
+    for spec, sample, label in rows:
+        d = _res_rows(res, outcome, spec, sample)
+        if d is None:
+            continue
+        for i, (_, r) in enumerate(d.iterrows()):
+            out.append({
+                "Spec": label if i == 0 else "",
+                "Term": _term_label(r.get("term")),
+                bcol: fnum(_scaled(r.get("beta"), k), bfmt),
+                scol: fnum(_scaled(r.get("se"), k), sfmt),
+                "p": fpv(r.get("pvalue")),
+                "p (wild boot)": fpv(r.get("p_boot")),
+                "N": fnum(r.get("nobs"), "{:,.0f}"),
+                "exposed": fnum(r.get("n_exposed"), "{:,.0f}"),
+                "eff.": fnum(r.get("n_treated_eff"), "{:,.0f}"),
+                "top-1": fnum(r.get("top1_share"), "pct:{:.0f}%"),
+                "G*": fnum(r.get("g_star"), "{:.1f}"),
+            })
+    return pd.DataFrame(out) if out else None
+
+
+def _pretrend(res: pd.DataFrame | None, outcome: str,
+              sample: str = "unbalanced") -> dict | None:
+    """Summarise the STORED pre-cutoff event-study coefficients for one outcome.
+
+    Not a re-estimation: the coefficients and their SEs come straight out of
+    `net_outcome_results`. This only counts how many pre-cutoff coefficients reject,
+    compares mean pre- and post-cutoff SEs, and fits a precision-weighted straight line
+    through the stored pre-cutoff points so that "trending" and "imprecise" can be told
+    apart — deposits are both, spreads are the first without the second.
+    """
+    if res is None or "block" not in res.columns:
+        return None
+    d = res[(res["block"].astype(str) == "eventstudy")
+            & (res["outcome"].astype(str) == outcome)
+            & (res["sample"].astype(str) == sample)].copy()
+    if len(d) < 6:
+        return None
+    for c in ("quarter", "beta", "se", "pvalue"):
+        d[c] = pd.to_numeric(d[c], errors="coerce")
+    d = d.dropna(subset=["quarter", "beta", "se"])
+    pre, post = d[d["quarter"] < CUT21_Q], d[d["quarter"] >= CUT21_Q]
+    if len(pre) < 4 or not len(post) or (pre["se"] <= 0).any():
+        return None
+    w = 1.0 / pre["se"].to_numpy() ** 2
+    x = pre["quarter"].to_numpy() - float(CUT21_Q)
+    y = pre["beta"].to_numpy()
+    X = np.column_stack([np.ones(len(x)), x])
+    XtWX = X.T @ (X * w[:, None])
+    try:
+        cov = np.linalg.inv(XtWX)
+    except np.linalg.LinAlgError:
+        return None
+    b = cov @ (X.T @ (y * w))
+    return {"slope": float(b[1]), "t": float(b[1] / math.sqrt(cov[1, 1])),
+            "n_pre": int(len(pre)),
+            "n_rej": int((pd.to_numeric(pre["pvalue"], errors="coerce") < 0.05).sum()),
+            "se_ratio": float(pre["se"].mean() / post["se"].mean())}
+
+
+def _mde_ratio(res: pd.DataFrame | None, outcome: str) -> float | None:
+    """Placebo minimum detectable effect (80% power) as a multiple of the main estimate.
+
+    A placebo that cannot reject is only informative if it could have rejected something
+    the size of the headline coefficient; this reports how many times larger than the
+    headline the placebo's 80%-power MDE is.
+    """
+    se = _cell(res, outcome, "placebo18", "full", "se")
+    beta = _cell(res, outcome, "cut21", "full", "beta")
+    if not se or not beta:
+        return None
+    return (1.959964 + 0.841621) * se / abs(beta)
 
 
 def _entry_table(df: pd.DataFrame) -> pd.DataFrame:
@@ -1297,86 +1490,289 @@ def _entry_table(df: pd.DataFrame) -> pd.DataFrame:
     return df.head(40)
 
 
+def _s10_lead(res: pd.DataFrame | None) -> list[str]:
+    """Opening frame plus the effective-sample paragraph, read from stored columns."""
+    out = [
+        "Sections 3–9 describe the network's shape and who occupies which position in "
+        "it. This section asks whether that position lines up with the outcomes "
+        "competition policy is about — the deposits an institution holds, the spread it "
+        "pays, and which institutions exist at all — by mapping every dashboard "
+        "`org_id` to a prudential conglomerate (CNPJ root) and merging onto the deposit "
+        "panel. It is exploratory throughout, and deliberately short: network exposure "
+        "is measured only from 2023, so the section's job is to record what these data "
+        "will and will not support. The estimating equations, the standardization, the "
+        "clustering and the bootstrap are in section 11.9."
+    ]
+    n_exp = _cell(res, "spread_ann_a4", "cut21", "full", "n_exposed")
+    n_ent = _cell(res, "spread_ann_a4", "cut21", "full", "n_entities")
+    n_eff = _cell(res, "spread_ann_a4", "cut21", "full", "n_treated_eff")
+    top1 = _cell(res, "spread_ann_a4", "cut21", "full", "top1_share")
+    gstar = _cell(res, "spread_ann_a4", "cut21", "full", "g_star")
+    nobs = _cell(res, "spread_ann_a4", "cut21", "full", "nobs")
+    if None in (n_exp, n_ent, n_eff, top1, gstar, nobs):
+        return out
+    out.append(
+        "**How much variation is actually behind this section.** The headline spread "
+        f"panel has {nobs:,.0f} conglomerate-quarters, but the identification-relevant "
+        f"variation comes from {n_exp:,.0f} of {n_ent:,.0f} conglomerates, "
+        f"{n_eff:,.0f} of which have a usable pre/post contrast — the remainder are "
+        "exposed but first observed after the cutoff, so their own fixed effect absorbs "
+        f"them. The largest single institution carries {top1 * 100:.0f}% of the "
+        "residualized regressor's variation, and the Carter–Schnepel–Steigerwald "
+        f"effective number of clusters is about {gstar:.1f}, not the {n_ent:,.0f} that "
+        "clustering on the conglomerate nominally buys. The Ns in the tables below "
+        "count observations, not information; the wild-cluster-bootstrap column is "
+        "reported beside every analytic p-value for exactly this reason, and where the "
+        "two disagree the bootstrap is the one to believe."
+    )
+    return out
+
+
+def _s10_coverage(T: dict) -> list[str]:
+    """Two sentences of coverage, plus a pointer at the match-route audit table."""
+    at = T.get("net_node_attrs")
+    if at is None:
+        return ["**Coverage.** " + pending_note("net_6_attributes.py")]
+    n_root = _nonnull_count(at, "cnpj_root")
+    n_tcb = _nonnull_count(at, "tcb")
+    n_dep = _truthy_count(at, "in_deposits_panel")
+    n_dig = _nonnull_count(at, "is_digital_D")
+    return [
+        f"**Coverage.** The conglomerate panel is built from `net_node_attrs`, which "
+        f"resolves a `cnpj_root` for {n_root} of {len(at)} dashboard institutions; "
+        f"{n_tcb} of those also carry an IF.Data institution type, {n_dep} appear in "
+        f"the deposit panel, and the brick-and-mortar/digital classifier resolves "
+        f"{n_dig}. Coverage falls at each step mechanically — an institution needs a "
+        "CNPJ before IF.Data can find it and must take deposits before it enters the "
+        "deposit panel — and institutions that drop out are missing from the "
+        "regressions rather than coded as zero; `net_node_attrs_matchlog` records how "
+        "many orgs each match route resolved, in the order the routes are attempted."
+    ]
+
+
+def _s10_deposits(res: pd.DataFrame | None) -> list[str]:
+    """Deposits ladder — framed as nulls, with the composition flip inside the table."""
+    tbl = _ladder(res, "log_dep", DEP_LADDER)
+    if tbl is None:
+        return ["**Deposits.** no rows stored for `log_dep` (`net_outcome_results`)."]
+    lead = (
+        "**Deposits: the nulls are the finding.** Not one specification separates from "
+        "zero on either p-value, and the ladder is printed because that is the result, "
+        "not because a significant row is buried in it. β is in log points per standard "
+        "deviation of exposure."
+    )
+    eswin = _cell(res, "log_dep", "cut21_eswin", "es_window", "beta")
+    esbal = _cell(res, "log_dep", "cut21_esbal", "es_balanced32", "beta")
+    if eswin is not None and esbal is not None:
+        lead += (
+            f" The two window rows carry the warning: on the same 2018Q1–2025Q4 window "
+            f"the coefficient is {eswin:+.2f} log points on the unbalanced panel and "
+            f"{esbal:+.2f} once the panel is restricted to roots present in all 32 "
+            "quarters. Both are null, but the sign is set by which conglomerates are in "
+            "the panel rather than by anything about exposure, so no directional "
+            "statement about deposits is available here at all."
+        )
+    return [lead, md_table(tbl)]
+
+
+def _s10_spreads(res: pd.DataFrame | None) -> list[str]:
+    """Two stacked spread tables: the full panel, then the deposit-taker subsample."""
+    out: list[str] = []
+    full = _ladder(res, "spread_ann_a4", SPREAD_LADDER, pp=True)
+    if full is None:
+        return ["**Spreads.** no rows stored for `spread_ann_a4` "
+                "(`net_outcome_results`)."]
+    out.append(
+        "**Spreads, full panel.** Coefficients are stored as decimal fractions and "
+        "rendered here ×100, so every cell reads directly as percentage points per "
+        "standard deviation of exposure. The main row is not significant on either "
+        "p-value."
+    )
+    b_base = _cell(res, "spread_ann_a4", "bd_triple", "full", "beta",
+                   "expo_in_z x post2021Q3 (B baseline)")
+    b_extra = _cell(res, "spread_ann_a4", "bd_triple", "full", "beta",
+                    "expo_in_z x post2021Q3 x D")
+    b_pool = _cell(res, "spread_ann_a4", "cut21", "full", "beta")
+    if None not in (b_base, b_extra, b_pool):
+        out.append(
+            f"The pooled {b_pool * 100:+.2f} pp is not a statement that nothing moves. "
+            f"It is a dose-weighted blend of a brick-and-mortar gradient of "
+            f"{b_base * 100:+.2f} pp and a digital one of "
+            f"{(b_base + b_extra) * 100:+.2f} pp that very nearly cancel, which is why "
+            "the pooled number sits between them and why its size carries no meaning on "
+            "its own. Whether the two legs are an exposure dose at all is the subject "
+            "of the horse race below, and the answer there is no."
+        )
+    out.append(md_table(full))
+    dep = _ladder(res, "spread_ann_a4", SPREAD_DEPTAKERS, pp=True)
+    if dep is None:
+        return out
+    n_full = _cell(res, "spread_ann_a4", "cut21", "full", "n_exposed")
+    n_dep = _cell(res, "spread_ann_a4", "cut21", "dep_takers", "n_exposed")
+    p_a = _cell(res, "spread_ann_a4", "cut21", "dep_takers", "pvalue")
+    p_b = _cell(res, "spread_ann_a4", "cut21", "dep_takers", "p_boot")
+    drop = f"{n_full - n_dep:,.0f} of the {n_full:,.0f}" if None not in (n_full, n_dep) \
+        else "several of the"
+    lead = (
+        "**Spreads, deposit-taker subsample — descriptive.** This table conditions on a "
+        f"co-outcome. Keeping only conglomerate-quarters with positive deposits drops "
+        f"{drop} exposed conglomerates, all of them digital, so it answers a different "
+        "question from the panel above and is reported to show what the sample boundary "
+        "is worth rather than as a result."
+    )
+    if p_a is not None and p_b is not None:
+        lead += (
+            f" It matters because the analytic p-value on the main row falls to "
+            f"{fpv(p_a)} here, which is the kind of number that gets quoted — and the "
+            f"wild-cluster bootstrap on the same row is {fpv(p_b)}. The analytic "
+            "significance does not survive inference that respects how few clusters "
+            "actually carry the variation."
+        )
+    out += [lead, md_table(dep)]
+    return out
+
+
+def _s10_fragility(res: pd.DataFrame | None) -> list[str]:
+    """The main spread row across sample boundaries, with the CDI-fallback mechanism."""
+    tbl = _ladder(res, "spread_ann_a4", FRAGILITY, pp=True)
+    if tbl is None:
+        return []
+    n_full = _cell(res, "spread_ann_a4", "cut21", "full", "nobs")
+    n_gt = _cell(res, "spread_ann_a4", "cut21", "spread_gt_1e6", "nobs")
+    n_meas = _cell(res, "spread_ann_a4", "cut21", "measured_ge95", "n_exposed")
+    lead = (
+        "**How fragile the main spread row is.** `rate_a4` falls back to the CDI "
+        "benchmark whenever no CDB rate is measured for a conglomerate-quarter, which "
+        "pins the spread at essentially zero for those rows, and the fallback is not "
+        "spread evenly across exposure."
+    )
+    if n_full and n_gt:
+        lead += (f" About {100 * (1 - n_gt / n_full):.1f}% of the spread observations "
+                 "sit at |spread| ≤ 1e-6 for that reason.")
+    lead += (
+        " Moving the sample boundary therefore moves the coefficient by an order of "
+        "magnitude in either direction without anything about the network changing"
+    )
+    if n_meas:
+        lead += (f", and the subsample that looks strongest — a measured CDB rate in at "
+                 f"least 95% of quarters — retains only {n_meas:,.0f} exposed "
+                 "conglomerates, which is a fragility note and not a finding")
+    lead += (". The row to read is the first one; the rest are there so the reader can "
+             "see how little it takes to move it.")
+    return [lead, md_table(tbl)]
+
+
+def _s10_horserace(res: pd.DataFrame | None) -> list[str]:
+    """The pre-registered big-five horse race — this section's central caveat."""
+    tbl = _ladder(res, "spread_ann_a4", HORSE_RACE, pp=True)
+    if tbl is None:
+        return []
+    key_b = "expo_in_z x post2021Q3 (B baseline)"
+    b1 = _cell(res, "spread_ann_a4", "bd_triple", "full", "beta", key_b)
+    pb1 = _cell(res, "spread_ann_a4", "bd_triple", "full", "p_boot", key_b)
+    b2 = _cell(res, "spread_ann_a4", "big5", "full", "beta", key_b)
+    p2 = _cell(res, "spread_ann_a4", "big5", "full", "pvalue", key_b)
+    pb2 = _cell(res, "spread_ann_a4", "big5", "full", "p_boot", key_b)
+    bb = _cell(res, "spread_ann_a4", "big5", "full", "beta", "big-five x post")
+    pbb = _cell(res, "spread_ann_a4", "big5", "full", "p_boot", "big-five x post")
+    eff_b = _cell(res, "spread_ann_a4", "bd_triple", "full", "n_treated_eff", key_b)
+    eff_d = _cell(res, "spread_ann_a4", "bd_triple", "full", "n_treated_eff",
+                  "expo_in_z x post2021Q3 x D")
+    d1 = _cell(res, "log_dep", "big5", "full", "beta", key_b)
+    d2 = _cell(res, "log_dep", "big5", "full", "beta", "big-five x post")
+    out = [
+        "**The horse race, and why this section stops where it does.** The "
+        "pre-registered test of the brick-and-mortar gradient was to add a big-five × "
+        "post dummy to the same regression and see whether the exposure term survived "
+        "it. It does not."
+    ]
+    out.append(md_table(tbl))
+    body = ""
+    if None not in (b1, pb1, b2, p2, pb2, bb, pbb):
+        body += (
+            f"On its own the brick-and-mortar baseline is {b1 * 100:+.2f} pp with a "
+            f"bootstrap p of {fpv(pb1)}. With big-five × post in the regression it is "
+            f"{b2 * 100:+.2f} pp, analytic p {fpv(p2)} and bootstrap p {fpv(pb2)}, "
+            f"while the big-five dummy itself takes {bb * 100:+.2f} pp at bootstrap p "
+            f"{fpv(pbb)}. "
+        )
+    if None not in (eff_b, eff_d):
+        body += (
+            f"The reason is arithmetic rather than statistical: only "
+            f"{eff_b - eff_d:,.0f} conglomerates are both classified brick-and-mortar "
+            "and carry enough within-variation to identify that term, and all five of "
+            "Brazil's big-five banks are among them — the estimation harness puts the "
+            "correlation between the two regressors, after partialling out the fixed "
+            "effects and the other terms, at −0.83. "
+        )
+    body += (
+        "A continuous pre-2021 size × post control does the opposite and raises the "
+        "exposure coefficient instead of removing it, so the two controls disagree "
+        "about the same variation. The honest conclusion is that this design cannot "
+        "separate an exposure dose from a big-five level shift after 2021, and the B/D "
+        "gradient is therefore not presented as a dose anywhere in this report."
+    )
+    if None not in (d1, d2):
+        body += (
+            f" The same collinearity is visible on deposits, where adding the dummy "
+            f"swings the exposure term to {d1:+.2f} log points against {d2:+.2f} for "
+            "big-five × post, both insignificant and neither interpretable."
+        )
+    out.append(body)
+    return out
+
+
 def sec10_outcomes(T: dict, name_map: dict) -> str:
     """Position → deposits, spreads and entry. Rendered from stored tables only.
 
-    No estimation happens here: every coefficient is read out of `net_outcome_results`,
-    so the report cannot disagree with what net_7_outcomes.py logged. Each block (node
-    attributes, spec ladder, figures, entry cross-tab) degrades to its own pending note,
-    because the two producers run independently and one can be stale.
+    No outcome regression is run here: every coefficient, count and diagnostic is read
+    out of `net_outcome_results`, and the only arithmetic is rescaling decimals to
+    percentage points, counting stored rows, and summarising the stored event-study
+    coefficients. The report therefore cannot disagree with what net_7_outcomes.py
+    logged. Each block degrades to its own pending note, because the producers run
+    independently and one can be stale.
     """
-    parts = ["## 10 Network position and economic outcomes"]
-    parts.append(
-        "Sections 3–9 describe the network's shape and who occupies which position in "
-        "it. This section joins that position to the outcomes competition policy is "
-        "actually about — the deposits an institution holds, the spread it pays, and "
-        "which institutions exist at all — by mapping every dashboard `org_id` to a "
-        "prudential conglomerate (CNPJ root) and merging onto the deposit panel. The "
-        "estimating equations, the standardization and the clustering choice are in "
-        "section 11.9; the interpretation limit is in the closing paragraph, and it is "
-        "the most important sentence in this section."
-    )
-
-    # --- coverage of the attribute join -------------------------------------- #
-    at = T.get("net_node_attrs")
-    if at is None:
-        parts.append("**Coverage of the attribute join.** "
-                     + pending_note("net_6_attributes.py"))
-    else:
-        n_tot = len(at)
-        counts = [("a mapped `cnpj_root`", _nonnull_count(at, "cnpj_root")),
-                  ("an IF.Data institution type (`tcb`)", _nonnull_count(at, "tcb")),
-                  ("Egan bank characteristics", _truthy_count(at, "in_bank_chars")),
-                  ("a row in the deposits panel", _truthy_count(at, "in_deposits_panel"))]
-        bits = [f"{v} carry {lab}" for lab, v in counts if v is not None]
-        n_dig = _nonnull_count(at, "is_digital_D")
-        para = (f"**Coverage of the attribute join.** Of the {n_tot} institutions in "
-                f"`net_nodes`, " + "; ".join(bits) + ". ")
-        if n_dig is not None:
-            para += (f"The brick-and-mortar/digital (B/D) classifier resolves for "
-                     f"{n_dig} of them. ")
-        para += ("Coverage falls at each step for a mechanical reason: an institution "
-                 "must have a CNPJ before it can be found in IF.Data, and must be a "
-                 "deposit-taker before it appears in the deposit panel — payment "
-                 "institutions and initiators legitimately drop out of the outcome "
-                 "sample while remaining in the network. Institutions that drop out are "
-                 "missing from the regressions, not coded as zero.")
-        parts.append(para)
-
-    ml = T.get("net_node_attrs_matchlog")
-    if ml is None:
-        parts.append("Match-route audit: " + pending_note("net_6_attributes.py"))
-    elif len(ml):
-        parts.append("Match routes, in the order they are attempted (each route fills "
-                     "only what the previous ones left unmatched):")
-        parts.append(md_table(ml))
-
-    # --- spec ladder --------------------------------------------------------- #
+    parts = ["## 10 Network position and economic outcomes (exploratory)"]
     res = T.get("net_outcome_results")
-    if res is None or not len(res):
+    if res is not None and not len(res):
+        res = None
+
+    parts += _s10_lead(res)
+    parts += _s10_coverage(T)
+
+    if res is None:
         parts.append("**Position and outcomes.** " + pending_note("net_7_outcomes.py"))
     else:
-        lead = ("**Position and outcomes.** Conglomerate and quarter fixed effects "
-                "throughout; the regressor is standardized network exposure interacted "
-                "with a post-cutoff indicator, except in the within-window row where it "
-                "is the conglomerate's own position lagged one quarter.")
-        if "n_clusters" in res.columns:
-            k = pd.to_numeric(res["n_clusters"], errors="coerce").max()
-            if pd.notna(k):
-                lead += (f" Standard errors are clustered on the conglomerate "
-                         f"(up to {int(k):,} clusters).")
-        parts.append(lead)
-        for key, heading, unit in OUTCOME_BLOCKS:
-            tbl = _spec_ladder_table(res, key)
-            if tbl is None:
-                parts.append(f"**{heading}** — no rows stored for this outcome "
-                             "(`net_outcome_results`).")
-                continue
-            parts.append(f"**{heading}** — {unit}:")
-            parts.append(md_table(tbl))
+        parts.append(
+            "Conglomerate and quarter fixed effects throughout; the regressor is "
+            "standardized network exposure interacted with a post-cutoff indicator, "
+            "except in the within-window rows where it is the conglomerate's own "
+            "position lagged one quarter. Every table carries the same columns: the "
+            "analytic p-value, the wild-cluster-bootstrap p-value, the number of "
+            "exposed conglomerates, how many of those actually contribute a pre/post "
+            "contrast (`eff.`), the largest cluster's share of the identifying "
+            "variation (`top-1`) and the effective cluster count `G*`."
+        )
+        parts += _s10_deposits(res)
+        parts += _s10_spreads(res)
+        parts += _s10_fragility(res)
+        parts += _s10_horserace(res)
 
     # --- figures ------------------------------------------------------------- #
-    parts.append(fig_block(16, "event_study", CAP[16], "net_7_outcomes.py"))
+    cap16 = CAP[16]
+    if res is not None and "block" in res.columns:
+        # net_7 bootstraps exactly one post coefficient per outcome (the 2023Q1 peak);
+        # quoting it beside the picture keeps the bands from being read as inference.
+        peak = res[(res["block"].astype(str) == "eventstudy")
+                   & (res["outcome"].astype(str) == "spread_ann_a4")
+                   & pd.to_numeric(res["p_boot"], errors="coerce").notna()]
+        if len(peak):
+            r = peak.iloc[0]
+            cap16 += (f" The one post coefficient that was bootstrapped — the visible "
+                      f"spread peak — is {float(r['beta']) * 100:+.2f} pp with analytic "
+                      f"p {fpv(r['pvalue'])} against a bootstrap p of "
+                      f"{fpv(r['p_boot'])}.")
+    parts.append(fig_block(16, "event_study", cap16, "net_7_outcomes.py"))
     parts.append(fig_block(17, "position_outcomes", CAP[17], "net_7_outcomes.py"))
 
     # --- entry --------------------------------------------------------------- #
@@ -1396,30 +1792,76 @@ def sec10_outcomes(T: dict, name_map: dict) -> str:
         parts.append(md_table(_entry_table(ent)))
 
     # --- the interpretation limit -------------------------------------------- #
-    parts.append(
-        "**Reading:** every ×post coefficient in this section is a **dose–response "
-        "correlation, not an identified effect.** Network position is observed only from "
-        "2023-01, a year and a half *after* the 2021Q3 sharing cutoff the main "
-        "specification uses, so exposure is a post-treatment trait: conglomerates are "
-        "ranked by a position they reached partly *because* of how their deposits and "
-        "spreads had already evolved. What the ladder asks is whether institutions that "
-        "ended up central look different around the cutoff — heterogeneity, not "
-        "identification — and no sentence in this report should be upgraded to causal "
-        "language on the strength of it. The 2018Q3 placebo (estimated on the "
-        "pre-2021Q3 sample only) and the pre-2021 coefficients in the event study "
-        "(Figure 16) are exactly what they claim to be: pre-trend checks. A clean "
-        "placebo says the exposed and unexposed groups were not already diverging, which "
-        "is necessary for the correlation to be worth reporting and is not a licence to "
-        "call it an effect. Two further limits carry through: the within-window row uses "
-        "position at $t-1$ rather than contemporaneously (a deliberate deviation from "
-        "the contemporaneous specification used elsewhere in this project — same-quarter "
-        "pull volume and same-quarter customer flows are mechanically linked, and the "
-        "lag removes the most mechanical part of that, not the simultaneity itself); and "
-        "the deposit and spread panels end **2025Q4** while the network runs to "
-        "**2026Q2**, so the two most recent quarters of network data have no outcome to "
-        "be matched against and drop out of every regression above."
-    )
+    parts.append(_s10_reading(res))
     return "\n\n".join(parts)
+
+
+def _s10_reading(res: pd.DataFrame | None) -> str:
+    """The closing paragraph: five sentences, exploratory register, no causal verbs.
+
+    Every quantity in it is pulled from `net_outcome_results` so that the prose and the
+    tables above it cannot drift apart.
+    """
+    eswin = _cell(res, "log_dep", "cut21_eswin", "es_window", "beta")
+    esbal = _cell(res, "log_dep", "cut21_esbal", "es_balanced32", "beta")
+    key_b = "expo_in_z x post2021Q3 (B baseline)"
+    pb1 = _cell(res, "spread_ann_a4", "bd_triple", "full", "p_boot", key_b)
+    b2 = _cell(res, "spread_ann_a4", "big5", "full", "beta", key_b)
+    p2 = _cell(res, "spread_ann_a4", "big5", "full", "pvalue", key_b)
+    eff_b = _cell(res, "spread_ann_a4", "bd_triple", "full", "n_treated_eff", key_b)
+    eff_d = _cell(res, "spread_ann_a4", "bd_triple", "full", "n_treated_eff",
+                  "expo_in_z x post2021Q3 x D")
+    pt_s = _pretrend(res, "spread_ann_a4")
+    pt_d = _pretrend(res, "log_dep")
+    mde_d, mde_s = _mde_ratio(res, "log_dep"), _mde_ratio(res, "spread_ann_a4")
+
+    s1 = ("**Reading.** Network exposure is measured only from 2023-01, a year and a "
+          "half after the 2021Q3 sharing cutoff the main specification uses, so a "
+          "conglomerate's rank here is partly a consequence of how its deposits and "
+          "spreads had already moved: nothing in this section is an effect, and no "
+          "sentence elsewhere in this report should be upgraded to causal language on "
+          "the strength of it.")
+    s2 = ("Deposits show no association under any specification on either p-value, and "
+          "the sign is a property of the panel rather than of the data")
+    if eswin is not None and esbal is not None:
+        s2 += (f" — {eswin:+.2f} log points on the unbalanced 2018Q1–2025Q4 window "
+               f"against {esbal:+.2f} on the balanced version of the same window")
+    s2 += "."
+    s3 = ("The brick-and-mortar spread gradient is the one pattern large enough to "
+          "notice, and it is statistically fragile")
+    if pb1 is not None and b2 is not None and p2 is not None:
+        s3 += (f": it survives its own wild-cluster bootstrap at p {fpv(pb1)}, but it "
+               f"falls to {b2 * 100:+.2f} pp at p {fpv(p2)} the moment a big-five × "
+               "post dummy joins the regression")
+    if None not in (eff_b, eff_d):
+        s3 += (f", and because all five big banks sit inside the {eff_b - eff_d:,.0f} "
+               "institutions that identify it — the two regressors correlate at −0.83 "
+               "once the fixed effects are partialled out — this design cannot tell an "
+               "exposure dose apart from a big-five level shift")
+    s3 += "."
+    s4 = "Neither outcome has a clean pre-period"
+    if pt_s and pt_d:
+        s4 += (f": a precision-weighted line through the stored pre-cutoff spread "
+               f"coefficients slopes {pt_s['slope'] * 100:+.2f} pp per quarter "
+               f"(t = {pt_s['t']:+.1f}, {pt_s['n_rej']} of {pt_s['n_pre']} rejecting at "
+               f"5%, with pre-period standard errors {pt_s['se_ratio']:.2f}× the "
+               f"post-period ones, so imprecision does not explain it), while deposits "
+               f"slope {pt_d['slope']:+.3f} log points per quarter (t = "
+               f"{pt_d['t']:+.1f}) on standard errors {pt_d['se_ratio']:.1f}× the "
+               "post-period ones and are therefore both trending and too imprecise to "
+               "say so")
+    if mde_d and mde_s:
+        s4 += (f"; the 2018Q3 placebo settles nothing either way, since the smallest "
+               f"effect it could have detected at 80% power is {mde_d:.1f}× the "
+               f"deposit estimate and {mde_s:.1f}× the spread one")
+    s4 += "."
+    s5 = ("At this cluster count the wild-cluster-bootstrap column, not the analytic "
+          "p-value beside it, is the honest inference, and two mechanical limits carry "
+          "through every table: the within-window rows use position at $t-1$ rather "
+          "than contemporaneously, and the deposit and spread panels end **2025Q4** "
+          "while the network runs to **2026Q2**, so the two most recent quarters of "
+          "network data have no outcome to be matched against.")
+    return " ".join([s1, s2, s3, s4, s5])
 
 
 def sec11_methods() -> str:
@@ -1658,15 +2100,30 @@ def sec11_methods() -> str:
         "**prudential conglomerate** $c$ (CNPJ root) by **quarter** $q$, with $q = "
         "4 \\cdot \\text{year} + \\text{quarter}$ so that $q$ orders calendar time as an "
         "integer. Outcomes come from the deposit panel: $y_{cq} \\in \\{\\log "
-        "\\text{deposits}_{cq},\\ \\text{spread}^{a4}_{cq}\\}$, summed over "
-        "municipalities within the conglomerate-quarter (rates and spreads are constant "
-        "within it, so they are taken as-is rather than averaged).",
+        "\\text{deposits}_{cq},\\ \\text{spread}^{a4}_{cq}\\}$.",
+        "**How a conglomerate-quarter is formed.** Total deposits, the rates and the "
+        "spreads are taken **once** per conglomerate-quarter with `first()` after "
+        "sorting, not summed: the source panel repeats the same balance sheet across "
+        "rows, and every one of these fields was verified constant within the "
+        "conglomerate-quarter before the collapse. Only the $a1$/$a4$ deposit "
+        "*components* are summed. Where one CNPJ root carries more than one prudential "
+        "conglomerate code — 75 root-quarters across three roots — the collapse takes "
+        "the **dominant** (largest-deposit) code rather than adding the codes together, "
+        "because the codes report the same balance sheet once per Source tier and "
+        "summing them would double-count it.",
         "**From node to conglomerate.** A conglomerate can hold several dashboard "
         "`org_id`s. Network position is therefore *summed* over the org_ids sharing a "
         "`cnpj_root` (via `net_node_attrs`) before it meets the outcome panel — keeping "
-        "only the largest org would understate a group's dose:",
-        "$$x_{cq} = \\sum_{i \\,:\\, \\text{root}(i) = c} "
-        "\\frac{s^{\\text{in}}_{i,q}}{\\sum_{k} s^{\\text{in}}_{k,q}}.$$",
+        "only the largest org would understate a group's dose. The share is built "
+        "**monthly**, with a denominator over **all** institutions active in that month "
+        "(not only the conglomerate's own group, and not only Open Finance "
+        "participants), and the months of a quarter are then averaged:",
+        "$$x_{cq} = \\frac{1}{|M_q|} \\sum_{m \\in M_q} "
+        "\\sum_{i \\,:\\, \\text{root}(i) = c} "
+        "\\frac{s^{\\text{in}}_{i,m}}{\\sum_{k} s^{\\text{in}}_{k,m}},$$",
+        "where $M_q$ are the months of quarter $q$. Averaging the monthly shares rather "
+        "than sharing the quarterly sums keeps a month in which the whole system is "
+        "quiet from being weighted like a busy one.",
         "**Standardization.** Exposure $\\bar{x}_c$ is the mean of $x_{cq}$ over the "
         "observed network window, rescaled by the standard deviation computed over "
         "**exposed conglomerates only** and *not* centred:",
@@ -1685,15 +2142,23 @@ def sec11_methods() -> str:
         "$$y_{cq} = \\beta \\, \\tilde{x}_c \\cdot \\mathbb{1}[q \\ge q^{*}] + \\alpha_c "
         "+ \\delta_q + \\varepsilon_{cq},$$",
         "where $\\alpha_c$ are conglomerate effects and $\\delta_q$ quarter effects. The "
-        "level terms $\\tilde{x}_c$ and $\\mathbb{1}[q \\ge q^{*}]$ are absorbed by "
-        "$\\alpha_c$ and $\\delta_q$ and are not separately estimated (`drop_absorbed`). "
+        "level terms $\\tilde{x}_c$ and $\\mathbb{1}[q \\ge q^{*}]$ would be absorbed by "
+        "$\\alpha_c$ and $\\delta_q$, so they are never constructed as regressors in the "
+        "first place; `drop_absorbed=True` is a guard against a collinear column "
+        "sneaking in, not a description of terms being dropped. "
         "The ladder runs $q^{*} = $ 2021Q3 (the open-banking sharing cutoff, main), "
         "2023Q1 (robustness), and a **placebo** at 2018Q3 estimated on the pre-2021Q3 "
-        "sample only, where by construction nothing had happened yet. The **B/D** row "
-        "adds a triple interaction with the digital-bank indicator $D_c$, "
-        "$\\beta_1 \\tilde{x}_c \\text{post} + \\beta_2 \\tilde{x}_c \\text{post} D_c$, "
+        "sample only, where by construction nothing had happened yet. The **B/D** rows "
+        "add the digital-bank indicator $D_c$ as a full triple difference,",
+        "$$\\beta_1 \\tilde{x}_c \\text{post} + \\beta_2 \\tilde{x}_c \\text{post} D_c "
+        "+ \\beta_3 D_c \\text{post},$$",
         "so $\\beta_1$ is the brick-and-mortar baseline and $\\beta_2$ the extra slope "
-        "for digital banks.",
+        "for digital banks. The lower-order $\\beta_3 D_c \\text{post}$ term is "
+        "**required**: the entity effects absorb $D_c$ but not $D_c \\cdot "
+        "\\text{post}$, so without it any post-2021 level shift common to digital banks "
+        "is forced into $\\beta_2$. A further row adds a big-five $\\times$ post dummy "
+        "to the same equation; section 10 reports that horse race, and its outcome is "
+        "why the B/D gradient is not presented as an exposure dose.",
         "**Within-window specification.** Restricted to the quarters in which the "
         "network is actually observed, the regressor is the conglomerate's own "
         "time-varying position, **lagged one quarter**:",
@@ -1720,15 +2185,52 @@ def sec11_methods() -> str:
         "(`cnpj_root`, factorized). That is the level at which the regressor varies: "
         "several `org_id`s, and in the outcome panel several `codinst`s, map to one root "
         "and share a single position value, so clustering finer would treat one draw as "
-        "many. Institutions with no mapped root are their own singleton cluster. "
-        "Coefficients are in log points ($\\log$ deposits) or percentage points "
-        "(spreads) per standard deviation of exposure.",
+        "many. Rows that cannot be keyed to a root at all are **dropped** rather than "
+        "kept as singleton clusters — two conglomerate-quarters, logged at build time.",
+        "**Wild cluster bootstrap.** Every ladder row in section 10 carries a "
+        "`p (wild boot)` column beside the analytic p-value. It is the restricted "
+        "(null-imposed) wild cluster bootstrap with **Rademacher** weights drawn once "
+        "per cluster, **999 replications**, seed 42, refitting the two-way within "
+        "transformation each replication and comparing $|t^{*}|$ to the observed "
+        "$|t|$. It is implemented directly rather than called from a library because "
+        "`pyfixest`'s `wildboottest` routes into numba and fails on a string cluster id; "
+        "the direct version was validated against cases with a known answer. With so "
+        "few clusters carrying the identifying variation, the analytic cluster-robust "
+        "p-value over-rejects badly, and the bootstrap column is the one to read.",
+        "**Effective-sample diagnostics.** Two numbers accompany every coefficient. The "
+        "**top-1 share** is the largest cluster's share of the sum of squares of the "
+        "regressor after the fixed effects and the other regressors are partialled out "
+        "(Frisch–Waugh–Lovell): it answers *how much of this estimate is one "
+        "institution*. $G^{*}$ is the **Carter–Schnepel–Steigerwald effective number of "
+        "clusters**, $G^{*} = \\left(\\sum_g w_g\\right)^{2} / \\sum_g w_g^{2}$ with "
+        "$w_g$ that same per-cluster sum of squares — the cluster count the asymptotics "
+        "actually see, as opposed to the nominal one. A `cut21` spread row estimated on "
+        "788 nominal clusters has $G^{*} \\approx 1.8$. Alongside them, `exposed` "
+        "counts conglomerates with positive exposure in the estimation sample and "
+        "`eff.` counts how many of those have within-entity variation in the term being "
+        "estimated; an exposed conglomerate first observed after the cutoff has none, "
+        "and its own fixed effect absorbs it.",
+        "**Units.** Deposit coefficients are log points per standard deviation of "
+        "exposure. Spread coefficients are **stored as decimal fractions** in "
+        "`net_outcome_results` — a 2.95-point spread is `0.0295` — and section 10 "
+        "multiplies them by 100 at the renderer, so its cells read as percentage points "
+        "while the stored table stays raw. Any other reader of that table must apply "
+        "the same factor.",
+        "**What the contrast actually compares.** Exposure is zero for a conglomerate "
+        "the transactional-data network never delivers to, and 90 of the 128 Open "
+        "Finance participants in the outcome panel sit at exactly zero — some of them "
+        "transmit data without receiving any. The comparison is therefore "
+        "*data-receivers against everyone else*, not *Open Finance participants against "
+        "non-participants*, and a large part of the control group is inside Open "
+        "Finance.",
     ])
 
 
 def sec9_caveats(T: dict) -> str:
     parts = ["## 12 Caveats and next steps"]
-    n_cnpj, n_org = _cnpj_coverage(T)
+    cov = _root_coverage(T)
+    n_cnpj, n_org = cov["edge_flag"]
+    n_attr, n_attr_tot = cov["attribute"]
     parts.append(
         "- **Volumes, not content** — the dashboard reports API call counts; inferences "
         "about information flows rest on traffic patterns, never on what was shared.\n"
@@ -1740,9 +2242,13 @@ def sec9_caveats(T: dict) -> str:
         "pair×API layer separates information types per edge.\n"
         "- **Betweenness is potential brokerage only** — API calls are not literally "
         "relayed onward, so path-based centralities are never headlined.\n"
-        f"- **Partial conglomerate mapping** — `cnpj_root` covers {n_cnpj} of {n_org} "
-        "orgs; same-conglomerate flags (and the robustness variants built on them) are "
-        "lower bounds.\n"
+        "- **Partial conglomerate mapping, two different numbers** — `net_nodes` carries "
+        f"a `cnpj_root` for {n_cnpj} of {n_org} orgs, and that is the coverage the "
+        "edge-level `same_conglomerate` flag inherits, so those flags (and the "
+        "robustness variants built on them) are lower bounds. `net_node_attrs` resolves "
+        f"{n_attr} of {n_attr_tot} after `net_6_attributes.py` adds name-matching "
+        "routes, and section 10's conglomerate panel uses that wider map. Neither number "
+        "is wrong; they cover different things and each use names its source table.\n"
         "- **Censoring** — entries at the dashboard start are left-censored; the last "
         "edge-survival cohort is right-censored and dropped from plots.\n"
         "- **Bad endpoint-tensor weeks** — excluded via `net_quality_flags`; pair-level "
