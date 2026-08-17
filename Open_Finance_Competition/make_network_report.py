@@ -252,7 +252,10 @@ def _tex_escape(s) -> str:
                  ("#", r"\#"), ("_", r"\_"), ("{", r"\{"), ("}", r"\}"),
                  ("~", r"\textasciitilde{}"), ("^", r"\textasciicircum{}")):
         s = s.replace(a, b)
-    for a, b in (("→", r"$\rightarrow$"), ("×", r"$\times$"), ("−", "-"), ("–", "--"),
+    # Bare < and > are text-mode traps: under OT1 they render as inverted punctuation,
+    # so "<0.001" silently becomes "¡0.001" in a paper compiled without T1.
+    for a, b in (("<", r"$<$"), (">", r"$>$"),
+                 ("→", r"$\rightarrow$"), ("×", r"$\times$"), ("−", "-"), ("–", "--"),
                  ("—", "---"), ("≥", r"$\geq$"), ("≤", r"$\leq$"), ("≈", r"$\approx$"),
                  ("α", r"$\alpha$"), ("β", r"$\beta$"), ("Δ", r"$\Delta$"),
                  ("·", r"$\cdot$"), ("…", r"\ldots"), ("’", "'"), ("“", "``"),
@@ -1773,7 +1776,9 @@ def _s10_horserace(res: pd.DataFrame | None) -> list[str]:
         "post dummy to the same regression and see whether the exposure term survived "
         "it. It does not."
     ]
-    out.append(md_table_fixed(tbl))
+    out.append(md_table_fixed(tbl, tex=("net_outcomes_horserace",
+               "Exposure versus a big-five indicator: why the gradient is not "
+               "identified as a dose")))
     body = ""
     if None not in (b1, pb1, b2, p2, pb2, bb, pbb):
         body += (
@@ -2551,6 +2556,8 @@ def main() -> None:
     log.info("net_summary splice %s (target %s)",
              "applied" if target.exists() else "skipped — target missing", target)
 
+    if args.tex:
+        write_tex_tables(OUT_DIR / "tables")
     if args.pdf:
         render_pdf(OUT_MD)
     log.info("Done.")
