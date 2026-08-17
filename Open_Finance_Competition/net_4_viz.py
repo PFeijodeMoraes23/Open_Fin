@@ -918,6 +918,37 @@ def _top_counterparties(G: nx.DiGraph, v, names: dict, direction: str, k: int = 
                      for u, w in edges[:k])
 
 
+def load_node_context() -> tuple[pd.DataFrame, dict]:
+    """Institution attributes (net_6) + exposure (net_7), for the explorer only.
+
+    Both are optional: the explorer predates them and must still build if either is
+    missing. Exposure is carried as SHARE OF IDENTIFYING VARIATION, never as a result —
+    section 10 concludes this design cannot read it as an effect, and an interactive
+    tool must not imply otherwise.
+    """
+    attrs = pd.DataFrame()
+    p = PROC / "net_node_attrs.parquet"
+    if p.exists():
+        attrs = pd.read_parquet(p)
+        log.info("explorer: node attributes for %d orgs (%d with bank type)",
+                 len(attrs), int(attrs["is_digital_D"].notna().sum())
+                 if "is_digital_D" in attrs.columns else 0)
+    expo: dict[str, float] = {}
+    q = PROC / "net_outcome_panel.parquet"
+    if q.exists() and not attrs.empty and "cnpj_root" in attrs.columns:
+        pan = pd.read_parquet(q)
+        if {"cnpj_root", "expo_in_z"} <= set(pan.columns):
+            by_root = pan.groupby("cnpj_root")["expo_in_z"].max()
+            key = attrs["lider_root"].fillna(attrs["cnpj_root"]) \
+                if "lider_root" in attrs.columns else attrs["cnpj_root"]
+            for org, k in zip(attrs["org_id"], key):
+                v = by_root.get(k)
+                if v is not None and np.isfinite(v) and v > 0:
+                    expo[str(org)] = float(v)
+            log.info("explorer: exposure attached to %d orgs", len(expo))
+    return attrs, expo
+
+
 def make_explorer(qe: pd.DataFrame, names: dict, window: list[str], alpha: float) -> None:
     full: dict[str, nx.DiGraph] = {}
     backbone: dict[str, nx.DiGraph] = {}
@@ -939,6 +970,13 @@ def make_explorer(qe: pd.DataFrame, names: dict, window: list[str], alpha: float
     color_of = louvain_color_map(Gall)
     in_s = dict(Gall.in_degree(weight="w"))
     out_s = dict(Gall.out_degree(weight="w"))
+
+    attrs, expo = load_node_context()
+    A = attrs.set_index("org_id").to_dict("index") if not attrs.empty else {}
+    # Bank-type palette: the economically meaningful split the static maps cannot show
+    # (n5 colours by Louvain community, which is topological, not institutional).
+    BD_COLOR = {"B": "#D55E00", "D": "#0072B2"}      # brick-and-mortar / digital
+    emax = max(expo.values()) if expo else 0.0
 
     drawn_nodes = set(backbone["transactional-data"]) | set(backbone["payment-initiation"])
     if not drawn_nodes:
@@ -967,17 +1005,50 @@ def make_explorer(qe: pd.DataFrame, names: dict, window: list[str], alpha: float
         inflow = [d["w"] for _, _, d in Gall.in_edges(v, data=True)] if v in Gall else []
         tot_in = sum(inflow)
         dep = f"{sum((w / tot_in) ** 2 for w in inflow):.3f}" if tot_in > 0 else "n/a"
-        title = "\n".join([
-            name,
+        a = A.get(v, {})
+        bd = a.get("is_digital_D")
+        bd = str(bd) if bd in ("B", "D") else None
+        lines = [name]
+        # institution identity first: the attribute layer added in net_6
+        ident = []
+        if a.get("segmento_tb"):
+            ident.append(str(a["segmento_tb"]))
+        if a.get("tcb"):
+            ident.append(f"tcb {a['tcb']}")
+        if bd:
+            ident.append("digital" if bd == "D" else "brick-and-mortar")
+        if ident:
+            lines.append(" · ".join(ident))
+        extra = []
+        if a.get("sr"):
+            extra.append(f"prudential {a['sr']}")
+        if a.get("log_total_assets") is not None and np.isfinite(
+                pd.to_numeric(a.get("log_total_assets"), errors="coerce") or np.nan):
+            extra.append(f"log assets {float(a['log_total_assets']):.1f}")
+        for flag, lab in (("is_coop", "cooperative"), ("has_ip", "payment institution"),
+                          ("is_state_owned", "state-owned")):
+            if a.get(flag) is True:
+                extra.append(lab)
+        if a.get("situacao") and str(a["situacao"]) != "A":
+            extra.append(f"situacao {a['situacao']}")
+        if extra:
+            lines.append(" · ".join(extra))
+        lines += [
             f"Roles — {' | '.join(roles)}",
             f"Out: {_human(out_s.get(v, 0.0))}   In: {_human(in_s.get(v, 0.0))}"
             f"   (adj calls, {window[0]}–{window[-1]}, both phases)",
             f"Top in: {_top_counterparties(Gall, v, names, 'in')}",
             f"Top out: {_top_counterparties(Gall, v, names, 'out')}",
             f"Dependency HHI (in): {dep}",
-        ])
+        ]
+        if str(v) in expo:
+            lines.append(
+                f"Deposit-panel exposure: {expo[str(v)]:.2f} SD — one of the {len(expo)} "
+                f"conglomerates carrying the identifying variation in section 10 "
+                f"(a sample property, NOT an estimated effect)")
+        title = "\n".join(lines)
         net.add_node(str(v), label=_trunc(name, 20), title=title, size=size,
-                     color=color_of.get(v, GRAY), shape="dot")
+                     color=(BD_COLOR.get(bd) or GRAY), shape="dot")
 
     all_lw = [np.log1p(d["w"]) for phase in PHASES
               for _, _, d in backbone[phase].edges(data=True)]
@@ -992,12 +1063,68 @@ def make_explorer(qe: pd.DataFrame, names: dict, window: list[str], alpha: float
             net.add_edge(str(u), str(v), width=float(width),
                          color=edge_rgba[phase], title=title)
 
+    # Three colour schemes the viewer can switch between. Bank type is the default
+    # because it is the split the paper is about; community is topological; exposure
+    # shows where section 10's identifying variation actually sits (one unit dominates).
+    import json as _json
+    cols_bd = {str(v): (BD_COLOR.get(str(A.get(v, {}).get("is_digital_D")) )or GRAY)
+               for v in drawn_nodes}
+    cols_comm = {str(v): color_of.get(v, GRAY) for v in drawn_nodes}
+
+    def _heat(x: float) -> str:
+        t = 0.0 if emax <= 0 else min(max(x / emax, 0.0), 1.0)
+        r = int(240 - 200 * t)
+        g = int(240 - 210 * t)
+        b = int(245 - 60 * t)
+        return f"rgb({r},{g},{b})"
+
+    cols_expo = {str(v): (_heat(expo.get(str(v), 0.0)) if str(v) in expo else "#eeeeee")
+                 for v in drawn_nodes}
+    n_bd = sum(1 for v in drawn_nodes if str(A.get(v, {}).get("is_digital_D")) in ("B", "D"))
+
     html = net.generate_html(notebook=False)
     # vis-network inserts string titles as text: preserve our newlines
     html = html.replace(
         "</head>",
         "<title>Open Finance transmission network — interactive explorer</title>"
-        "<style>div.vis-tooltip{white-space:pre-line;}</style></head>")
+        "<style>div.vis-tooltip{white-space:pre-line;}"
+        "#ofctl{font:13px system-ui,sans-serif;padding:8px 10px;border:1px solid #ddd;"
+        "border-radius:6px;margin:8px 0;background:#fafafa;}"
+        "#ofctl button{font:12px system-ui;margin-right:6px;padding:3px 9px;cursor:pointer;}"
+        "#ofctl .sw{display:inline-block;width:11px;height:11px;border-radius:2px;"
+        "margin:0 4px 0 12px;vertical-align:middle;}</style></head>")
+    sw = '<span class="sw" style="background:%s"></span>'
+    leg_bd = (f'{sw % BD_COLOR["B"]}brick-and-mortar{sw % BD_COLOR["D"]}digital'
+              f'{sw % GRAY}unclassified ({len(drawn_nodes) - n_bd} of {len(drawn_nodes)})')
+    leg_comm = ('<span style="margin-left:12px;color:#555">Louvain communities — a '
+                'topological grouping, not an institutional one (seed 42)</span>')
+    leg_expo = ('<span style="margin-left:12px;color:#555">darker = larger share of the '
+                "identifying variation behind section 10; pale = not in the deposit "
+                'panel</span>')
+    legends = {"bd": leg_bd, "comm": leg_comm, "expo": leg_expo}
+    ctl = (
+        '<div id="ofctl">'
+        '<b>Colour nodes by:</b> '
+        "<button onclick=\"ofColour('bd')\">bank type</button>"
+        "<button onclick=\"ofColour('comm')\">community</button>"
+        "<button onclick=\"ofColour('expo')\">exposure</button>"
+        f'<span id="oflegend">{leg_bd}</span>'
+        '<div style="margin-top:6px;color:#555">Node size = adjusted call volume; edges '
+        'are the disparity-filter backbone. Exposure shading marks the conglomerates that '
+        "carry section 10's identifying variation — a property of the sample, not an "
+        'estimated effect.</div></div>'
+        "<script>\n"
+        f"const OFC = {_json.dumps({'bd': cols_bd, 'comm': cols_comm, 'expo': cols_expo})};\n"
+        f"const OFLEG = {_json.dumps(legends)};\n"
+        "function ofColour(k){\n"
+        "  var m = OFC[k]; if(!m) return;\n"
+        "  if(typeof nodes === 'undefined') return;\n"
+        "  nodes.update(Object.keys(m).map(function(id){"
+        "return {id: id, color: m[id]};}));\n"
+        "  document.getElementById('oflegend').innerHTML = OFLEG[k];\n"
+        "}\n"
+        "</script>")
+    html = html.replace("<body>", "<body>" + ctl, 1)
     # cdn_resources="in_line" inlines vis-network but still emits Bootstrap CDN tags for
     # the (unused) filter menu. Drop them so the file renders identically with no network.
     html = re.sub(r'\s*<(link|script)[^>]*cdn\.jsdelivr\.net[^>]*>(\s*</script>)?', "", html)
