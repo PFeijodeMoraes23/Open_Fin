@@ -19,8 +19,13 @@ dashboard aggregates, so a violation means a scraper bug, not a data quirk.
        (old top-20 rows must be a strict subset)
     I  sum(of_pair_api_mix)  per (phase, transmitter, receiver)  ==  of_pair_totals
     J  sum(of_pair_api_week) per (phase, transmitter, receiver, date) == of_pair_week
+    K  the net_8 dyad universe closes on the pair panels: realized-tie counts and
+       all-time volume per phase == of_pair_totals, the quarterly dyad panel
+       reproduces net_edges_quarter per (phase, quarter), and the per-node model
+       fit's actual and predicted degrees each sum to the non-self tie count
 
-I/J cover the scrape_23 pair x API layer and SKIP cleanly until it exists.
+I/J cover the scrape_23 pair x API layer and SKIP cleanly until it exists; K covers
+net_8_gravity.py's dyad panels and SKIPs until that stage has run.
 
 Exit codes: 0 all good (warnings allowed), 1 at least one check off by >5%.
 
@@ -264,6 +269,61 @@ def main() -> int:
     else:
         results.append(("J. pair api week vs of_pair_week", "SKIP", None,
                         "panel missing (scrape_23 not run yet)"))
+
+    # K — the net_8 dyad universe. The grid is built from the roster, not from
+    #     observed data, so the ties it marks and the volume it carries must close
+    #     exactly on the pair panels; a drift here means the roster cross or the
+    #     merge keys moved.
+    dy = _load("net_dyads")
+    dyq = _load("net_dyads_quarter")
+    eqt = _load("net_edges_quarter")
+    if dy is not None and ptot is not None:
+        a = dy[dy["tie"] > 0].groupby("phase").size()
+        b = ptot.groupby("phase").size()
+        j = pd.concat([a.rename("a"), b.reindex(a.index).rename("b")], axis=1).dropna()
+        bad = j[j["a"] != j["b"]]
+        results.append(("K1. net_dyads tie count vs of_pair_totals",
+                        "FAIL" if len(bad) else "OK", None,
+                        f"mismatch on {list(bad.index)}" if len(bad)
+                        else "; ".join(f"{p}: {int(r.a)} ties" for p, r in j.iterrows())))
+        av = dy.groupby("phase")["total_alltime"].sum()
+        bv = ptot.groupby("phase")["total_alltime"].sum()
+        _cmp("K2. net_dyads volume vs of_pair_totals", av, bv.reindex(av.index),
+             warn, fail)
+    else:
+        results.append(("K1/K2. net_dyads vs of_pair_totals", "SKIP", None,
+                        "panel missing (net_8_gravity.py not run yet)"))
+    if dyq is not None and eqt is not None:
+        a = dyq.groupby(["phase", "quarter"])["total"].sum()
+        b = eqt.groupby(["phase", "quarter"])["total"].sum()
+        _cmp("K3. net_dyads_quarter vs net_edges_quarter", a, b.reindex(a.index),
+             warn, fail)
+    else:
+        results.append(("K3. net_dyads_quarter vs net_edges_quarter", "SKIP", None,
+                        "panel missing (net_8_gravity.py not run yet)"))
+
+    # K4 — the per-node model fit must add up to the dyad panel it was fitted on:
+    # summing each side's degrees counts every non-self tie exactly once, and a
+    # linear probability model's fitted values sum to the same total. Exact
+    # equality, so it is hand-rolled rather than run through _cmp's tolerances.
+    nfit = _load("net_gravity_nodefit")
+    if nfit is not None and dy is not None:
+        rows = []
+        for phase, grp in nfit.groupby("phase"):
+            ties = int(dy[(dy["phase"] == phase) & (~dy["self_loop"].astype(bool))
+                          & (dy["tie"] > 0)].shape[0])
+            for role, g in grp.groupby("role"):
+                act, pred = float(g["actual"].sum()), float(g["predicted"].sum())
+                ok = (int(act) == ties) and abs(pred - ties) <= 1e-6 * max(ties, 1)
+                rows.append((f"{phase}/{role}", ok, act, pred, ties))
+        bad = [r for r in rows if not r[1]]
+        results.append(("K4. net_gravity_nodefit degrees vs net_dyads ties",
+                        "FAIL" if bad else "OK", None,
+                        "; ".join(f"{r[0]}: actual {r[2]:.0f} / predicted {r[3]:.1f} "
+                                  f"vs {r[4]} ties" for r in (bad or rows))))
+    else:
+        results.append(("K4. net_gravity_nodefit vs net_dyads", "SKIP", None,
+                        "panel missing (net_8_gravity.py not run yet)"))
 
     # ---- report ---------------------------------------------------------- #
     width = max(len(r[0]) for r in results) + 2

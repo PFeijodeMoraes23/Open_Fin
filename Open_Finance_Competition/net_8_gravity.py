@@ -1,0 +1,1387 @@
+"""net_8_gravity.py — two-part gravity model of dyadic tie formation and intensity.
+
+Author: Pedro Feijo de Moraes
+
+Models WHO transmits to WHOM on the full dyad universe of the transactional-data
+phase: 89 rostered transmitters x 46 rostered receivers = 4,094 potential directed
+pairs (44 of them self-loop cells), of which 1,943 are realized. Two margins:
+
+  * extensive — does a tie exist (LPM with transmitter + receiver FE; a logit runs
+    WITHOUT fixed effects only, because 89+46 incidental parameters on groups of
+    <=89 observations plus perfect-prediction receivers make an FE logit
+    uninterpretable);
+  * intensive/headline — PPML (Santos Silva-Tenreyro) on success-adjusted volume
+    over the FULL grid including the zeros, transmitter + receiver FE.
+
+Under two-way (sender + receiver) fixed effects only DYAD-LEVEL covariates are
+identified — every node attribute (size, digital status, type, cohort) is constant
+within its own FE group and absorbed. Covariates-only rungs without FE show the
+node-level "gravity masses" that the FE specs cannot.
+
+Everything here is descriptive sorting, not formation causes: covariates are
+measured attributes of institutions that chose to participate, the network is
+left-censored at 2023-01 (dashboard start), and product-mix similarity is measured
+from realized flows (the headline version is leave-one-out for exactly that
+reason; a raw-mix rung quantifies the gap). Covariates that are FUNCTIONS of the
+realized network — Louvain community co-membership above all — are kept out of the
+headline model entirely and reported in a separate `reflect` block; see
+DYAD_X_REFLECT for why.
+
+Design decisions
+----------------
+* Universe. Roster x roster from `net_nodes.is_tx_td` x `is_rx_td` (verified to
+  reproduce the meta_snapshot roster exactly: 89 x 46 = 4,094). Self-loop cells
+  are kept and flagged in the stored panel but excluded from every estimation
+  sample — the house convention. A tie is PRESENCE in `of_pair_totals` (raw
+  volume), never `total_adj > 0` (the presence-not-adjusted-volume trap).
+* Missing covariates: dummy-adjustment, never row deletion. 10 of the 91 roster
+  orgs lack a CNPJ root and 15 lack assets, and they are non-random fringe —
+  exactly the institutions the extensive margin is about. Continuous covariates
+  are standardized on observed values then zero-filled with `_miss` indicators;
+  a complete-case rung is stored so the choice is auditable.
+* mix_cos_loo. Cosine similarity between the transmitter's product-mix vector
+  (category volumes from `of_pair_api_mix`, MINUS the dyad's own volumes,
+  renormalized) and the receiver's overall `mix_*` vector from `net_nodes`.
+  Receivers that never transmit have no portfolio vector -> mix_miss.
+* PPML outcome is scaled to millions. Poisson QMLE slope coefficients are
+  invariant to scaling the outcome (only the absorbed constant moves); the
+  scaling exists purely to keep the IWLS linked predictor in a safe range.
+* The adjusted-volume PPML loses 644 of the 4,050 dyads and 17 of the 1,915 ties:
+  14 transmitters have zero SUCCESS-ADJUSTED all-time volume (every week they
+  appear is all HTTP 500s), so their fixed effect is perfectly separated and the
+  estimator drops their whole row block. `ppml_raw` keeps all 4,050 because raw
+  volume is positive for those transmitters — read the two together, and note
+  that the loss is on the supply fringe, not at random.
+* Quarterly panel: `entered` is a discrete-time hazard on the at-risk set
+  (dyad-quarters up to and including first activity; never-formed dyads at risk
+  in every quarter). 2023Q1 "entries" may predate the dashboard — flagged
+  `left_censored_pair`, and a robustness rung drops that cohort. `ppml_q` uses
+  transmitter x quarter + receiver x quarter FE (the gravity-standard panel
+  spec). Tenure is stored in the panel but deliberately NOT a ppml_q regressor:
+  post-entry tenure dummies are a function of the outcome's own history and
+  would mechanically absorb the extensive margin.
+* Inference: two-way CRV1 (transmitter + receiver) everywhere, with one-way
+  columns stored so the report can print the conservative max. The wild cluster
+  bootstrap (net_7's hand-rolled kit; pyfixest's own wildboottest dies in numba
+  on string cluster ids) runs on the headline LPM terms with Rademacher weights
+  at the RECEIVER level — G=46 is the coarser, more conservative dimension.
+  PPML rows store p_boot = NaN: a score bootstrap is out of scope, analytic CRV1
+  is what those p-values are. Full Aronow-Samii dyadic-robust variance is a
+  documented deferral (44 dual-role orgs make the cross-role channel real).
+
+Outputs:
+    processed/net_dyads.{csv,parquet}            all-time dyad panel (TD; PI too
+                                                 with --with-pi)
+    processed/net_dyads_quarter.{csv,parquet}    dyad x quarter panel (TD only)
+    processed/net_gravity_results.{csv,parquet}  long-form estimates; any report
+                                                 section renders ONLY from this
+    processed/net_gravity_nodefit.{csv,parquet}  per-node actual vs
+                                                 covariates-predicted degree;
+                                                 figure n20 and net_4_viz's
+                                                 explorer both render from it
+    figures/n18_gravity_margins.png              raw tie-share gradients
+    figures/n19_gravity_coefplot.png             coefficients across specs
+    figures/n20_gravity_fit.png                  covariates-only predicted vs
+                                                 actual node margins (the FE
+                                                 model's fit is exact by
+                                                 construction and not shown)
+
+Usage (from Open-Finance/Code/, after net_2, net_3, net_5 and net_6):
+    python Open_Finance_Competition/net_8_gravity.py
+    python Open_Finance_Competition/net_8_gravity.py --with-pi --skip-boot
+"""
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+CODE = HERE.parent
+sys.path.insert(0, str(CODE / "Open_Finance_Debt"))
+
+from utils import paths  # noqa: E402
+from utils.of_shards import atomic_write_outputs  # noqa: E402
+
+import numpy as np       # noqa: E402
+import pandas as pd      # noqa: E402
+import matplotlib        # noqa: E402
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
+
+# Shared numerics and conventions — import, never re-derive (HANDOFF trap: a
+# hand-rolled quarter index silently shifts every window by one quarter).
+from net_7_outcomes import (  # noqa: E402
+    _qidx, _qlabel, _root8, _demean, _ols_cluster,
+    BOOT_REPS, BOOT_SEED, FOUND_BINS, OKABE,
+)
+
+PROC = paths.PROCESSED
+FIG = paths.OPEN_FINANCE / "Drafts" / "Open_Finance_Competition" / "figures"
+
+TD = "transactional-data"
+PI = "payment-initiation"
+PHASE_TAG = {TD: "td", PI: "pi"}
+
+plt.rcParams.update({"figure.dpi": 130, "font.size": 10, "axes.grid": True,
+                     "grid.alpha": 0.3, "axes.titlesize": 11})
+
+# Hard constants of the pinned vintage (scrape complete 2026-06; same style as
+# net_1's 4,094/1,943 asserts). A re-scrape that extends the roster must update
+# these on purpose, not silently.
+TD_N_TX, TD_N_RX = 89, 46
+TD_GRID = TD_N_TX * TD_N_RX          # 4,094
+TD_SELF_CELLS = 44                   # orgs on both rosters
+TD_TIES, TD_TIES_SELF = 1943, 28
+TD_QUARTERS = 14                     # 2023Q1..2026Q2
+
+# Stored schema of net_gravity_results — a contract with make_network_report.py
+# (step 2 will render only from this table).
+#   se        two-way (transmitter + receiver) CRV1; NaN when that matrix is not
+#             positive semi-definite, which happens in the node x quarter PPML.
+#             It is left NaN rather than patched: se_tx / se_rx are the honest
+#             fallback and the report must print max(se_tx, se_rx) there.
+#   n_positive rows with a positive outcome (ties, or entry events in the hazard
+#             specs) — NOT the same thing across blocks, hence the neutral name.
+#   n_ones    support of a 0/1 regressor: how many rows carry it. The single most
+#             important column in this table — `same_conglomerate` is carried by
+#             5 dyads, so its coefficient is an anecdote, not an estimate.
+#   n_dropped observations the estimator removed (separated, all-zero FE group,
+#             or collinear-absorbed) = frame rows - nobs.
+GRAV_RESULT_COLS = ["block", "spec", "outcome", "sample", "term", "beta", "se",
+                    "se_tx", "se_rx", "pvalue", "p_boot", "nobs", "n_positive",
+                    "n_ones", "n_dropped", "n_clusters_tx", "n_clusters_rx",
+                    "g_star_tx", "g_star_rx", "top1_share", "pseudo_r2"]
+
+# The dyad covariate vector — the only regressors identified under two-way FE.
+# Continuous entries carry a _z suffix (standardized on observed values of the
+# non-self estimation universe, then zero-filled with the _miss indicators).
+# `mix_miss` is dropped for collinearity by the FE specs and that is correct, not
+# a bug: exactly one TD receiver (Google Pay, a pure receiver that never
+# transmits) has no portfolio vector, so the indicator IS that receiver's fixed
+# effect. It stays in the list because the no-FE covariate rungs need it.
+DYAD_X = ["same_conglomerate", "same_tcb", "both_bank", "both_digital",
+          "same_cohort", "mix_cos_loo_z", "size_prod_z",
+          "size_absdiff_z", "root_miss", "assets_miss", "digital_miss",
+          "mix_miss"]
+# Co-membership of a Louvain community is NOT in DYAD_X, and that is the single
+# most consequential modelling decision in this script. The partition is computed
+# FROM the realized edge set (net_3_structure), so `same_community` is a function
+# of the outcome — a descendant, not a determinant. Regressing tie formation on it
+# is circular: it would absorb variation that belongs to the dependent variable
+# and bias every other covariate toward zero. It is estimated only in an
+# explicitly labelled `reflect` rung, whose coefficients describe how the fitted
+# partition lines up with the ties that produced it, and which must never be read
+# as a driver of tie formation. The same argument applies to `same_community_q`.
+DYAD_X_REFLECT = DYAD_X + ["same_community"]
+# Node-level regressors for the no-FE "gravity masses" rungs.
+#   * The side-specific indicators replace the dyad-level ORs here, so the two
+#     forms of the same information never sit in one design.
+#   * `dmiss_rx` is deliberately absent: on the RECEIVER side the assets and
+#     digital-flag coverage sets coincide exactly (identical columns), so
+#     `amiss_rx` is the receiver-side coverage indicator and adding dmiss_rx is
+#     an exact duplicate. feols drops it with a warning; feglm raises
+#     LinAlgError. On the transmitter side the two differ (685 vs 731 dyads) and
+#     both are kept. `_assert_full_rank` re-checks this every run.
+NODE_X = ["la_tx_z", "la_rx_z", "dig_tx", "dig_rx", "bank_tx", "bank_rx",
+          "amiss_tx", "amiss_rx", "dmiss_tx", "rmiss_tx", "rmiss_rx"]
+# The dyad covariates that survive alongside NODE_X (the OR indicators drop out).
+DYAD_X_NOFE = ["same_conglomerate", "same_tcb", "both_bank", "both_digital",
+               "same_cohort", "same_community", "mix_cos_loo_z", "size_prod_z",
+               "size_absdiff_z", "mix_miss"]
+# Every SUBSTANTIVE term gets 999 bootstrap refits — that is, all of DYAD_X except
+# the missingness indicators. Picking a subset would mean deciding in advance which
+# coefficients deserve honest inference, and with 46 receiver clusters the analytic
+# p-values over-reject exactly where a reader would lean hardest. Includes
+# same_conglomerate, whose 5 dyads of support make its analytic p meaningless, and
+# both_bank, which is the one extensive-margin coefficient that survives the FE.
+BOOT_TERMS = [c for c in DYAD_X if not c.endswith("_miss")]
+
+# net_nodes mix_* categories; of_pair_api_mix semantic categories map onto these
+# after "-" -> "_" ("unknown" folds into misc).
+CATS = ["accounts", "cards", "consent_mgmt", "credit_browsing", "credit_detail",
+        "identity", "investments", "misc", "payments"]
+MIX_COLS = [f"mix_{c}" for c in CATS]
+
+log = logging.getLogger("net_8_gravity")
+
+# input table -> script that produces it (missing-input guard)
+INPUTS = {
+    "net_nodes": "net_2_build.py",
+    "net_edges_week": "net_2_build.py",
+    "net_edges_quarter": "net_2_build.py",
+    "net_meso_node_quarter": "net_3_structure.py",
+    "net_node_attrs": "net_6_attributes.py",
+    "of_pair_totals": "../Open_Finance_Debt (scrape stage 8, run_of_dashboard_scrapes.py)",
+}
+# Soft inputs: without them mix_cos_loo degrades to the raw (endogenous) version
+# with a loud warning; nothing else breaks.
+SOFT_INPUTS = {
+    "of_pair_api_mix": "../Open_Finance_Debt/scrape_23_of_pair_api.py",
+    "net_layer_api_map": "net_5_layers.py",
+}
+
+
+# --------------------------------------------------------------------------- infra
+def _setup_logging() -> None:
+    paths.ensure_dirs()
+    FIG.mkdir(parents=True, exist_ok=True)
+    log.setLevel(logging.INFO)
+    log.propagate = False  # pyfixest installs a root handler; don't echo twice
+    fmt = logging.Formatter("%(asctime)s %(levelname)-7s %(message)s")
+    fh = RotatingFileHandler(paths.LOGS / "net_8_gravity.log", maxBytes=5_000_000,
+                             backupCount=3, encoding="utf-8")
+    fh.setFormatter(fmt)
+    ch = logging.StreamHandler(sys.stdout)
+    ch.setFormatter(fmt)
+    log.handlers[:] = [fh, ch]
+
+
+def _guard_inputs() -> None:
+    """Exit 2 naming the producing script when a required input is absent."""
+    missing = [(n, s) for n, s in INPUTS.items()
+               if not (PROC / f"{n}.parquet").exists() and not (PROC / f"{n}.csv").exists()]
+    for name, script in missing:
+        log.error("missing input %s — run `python Open_Finance_Competition/%s` first",
+                  PROC / f"{name}.parquet", script)
+    if missing:
+        raise SystemExit(2)
+    for name, script in SOFT_INPUTS.items():
+        if not (PROC / f"{name}.parquet").exists() and not (PROC / f"{name}.csv").exists():
+            log.warning("soft input %s missing (%s) — mix_cos_loo will fall back to the "
+                        "raw, endogenous mix similarity", name, script)
+
+
+def _load(name: str) -> pd.DataFrame:
+    """Load a processed panel (parquet preferred)."""
+    for ext in (".parquet", ".csv"):
+        p = PROC / f"{name}{ext}"
+        if p.exists():
+            return pd.read_parquet(p) if ext == ".parquet" else pd.read_csv(p)
+    raise FileNotFoundError(f"{name} not found in {PROC}")
+
+
+def _has(name: str) -> bool:
+    return (PROC / f"{name}.parquet").exists() or (PROC / f"{name}.csv").exists()
+
+
+def _q_of_label(lbl: str) -> int:
+    """'2023Q1' -> _qidx quarter integer (via the quarter-end month)."""
+    y, q = int(lbl[:4]), int(lbl[-1])
+    return _qidx(y * 100 + q * 3)
+
+
+def _q_of_date(s: pd.Series) -> pd.Series:
+    """Date-like series -> _qidx quarter integers (matches _q_of_label)."""
+    per = pd.PeriodIndex(pd.to_datetime(s), freq="Q")
+    return pd.Series(per.year * 4 + per.quarter, index=s.index)
+
+
+def _cohort(year: float) -> str:
+    if pd.isna(year):
+        return "unknown"
+    for lo, hi, lab in FOUND_BINS:
+        if lo <= year < hi:
+            return lab
+    return "unknown"
+
+
+# --------------------------------------------------------------------------- mix
+def _cos_rows(A: np.ndarray, B: np.ndarray) -> np.ndarray:
+    """Row-wise cosine similarity; rows with a zero vector on either side -> NaN."""
+    na = np.linalg.norm(A, axis=1)
+    nb = np.linalg.norm(B, axis=1)
+    denom = na * nb
+    with np.errstate(invalid="ignore", divide="ignore"):
+        out = (A * B).sum(axis=1) / denom
+    out[denom == 0] = np.nan
+    return out
+
+
+def _node_mix_matrix(nodes: pd.DataFrame) -> pd.DataFrame:
+    """org_id -> 9-category mix vector from net_nodes (endpoint-tensor shares)."""
+    m = nodes.set_index(nodes["org_id"].astype(str))[MIX_COLS].astype(float)
+    m.columns = CATS
+    return m
+
+
+def _pam_category_volumes(phase: str) -> tuple[pd.DataFrame, pd.DataFrame] | None:
+    """(transmitter x category totals, dyad x category volumes) from of_pair_api_mix.
+
+    Returns None when either soft input is missing. Raw (unadjusted) volumes —
+    only shares enter the similarity, so the success adjustment is immaterial.
+    """
+    if not (_has("of_pair_api_mix") and _has("net_layer_api_map")):
+        return None
+    pam = _load("of_pair_api_mix")
+    amap = _load("net_layer_api_map")
+    pam = pam[pam["phase"] == phase].copy()
+    amap = amap[amap["phase"] == phase][["api_id", "semantic_category"]]
+    pam = pam.merge(amap, on="api_id", how="left")
+    cat = (pam["semantic_category"].fillna("misc").astype(str)
+           .str.replace("-", "_", regex=False))
+    pam["cat"] = np.where(cat.isin(CATS), cat, "misc")
+    for c in ("transmitter_id", "receiver_id"):
+        pam[c] = pam[c].astype(str)
+    # float before pivoting: the source column is integer counts, and pandas 3
+    # deprecates filling an integer frame with a float sentinel
+    pam["total_alltime"] = pam["total_alltime"].astype(float)
+    tx_tot = (pam.pivot_table(index="transmitter_id", columns="cat",
+                              values="total_alltime", aggfunc="sum", fill_value=0.0)
+              .reindex(columns=CATS, fill_value=0.0))
+    pair = (pam.pivot_table(index=["transmitter_id", "receiver_id"], columns="cat",
+                            values="total_alltime", aggfunc="sum", fill_value=0.0)
+            .reindex(columns=CATS, fill_value=0.0))
+    log.info("of_pair_api_mix (%s): %d transmitters with category volumes, %d dyads",
+             phase, len(tx_tot), len(pair))
+    return tx_tot, pair
+
+
+def build_mix_similarity(grid: pd.DataFrame, nodes: pd.DataFrame,
+                         phase: str) -> pd.DataFrame:
+    """Attach mix_cos_loo and mix_cos_raw to the dyad grid.
+
+    mix_cos_raw: cosine between both orgs' net_nodes mix vectors (both measured
+    from realized flows -> endogenous; stored to quantify the gap).
+    mix_cos_loo: transmitter vector = its of_pair_api_mix category totals MINUS
+    this dyad's own volumes (nothing to subtract on unrealized dyads); receiver
+    vector = its overall net_nodes mix (its portfolio as a data holder). Falls
+    back to mix_cos_raw when the pair x API scrape is unavailable.
+    """
+    g = grid.copy()
+    node_mix = _node_mix_matrix(nodes)
+    A_raw = node_mix.reindex(g["transmitter_id"]).to_numpy(float)
+    B = node_mix.reindex(g["receiver_id"]).to_numpy(float)
+    g["mix_cos_raw"] = _cos_rows(np.nan_to_num(A_raw), np.nan_to_num(B))
+
+    pam = _pam_category_volumes(phase)
+    if pam is None:
+        log.warning("mix_cos_loo = mix_cos_raw (pair x API inputs missing) — the "
+                    "similarity covariate is NOT leave-one-out in this run")
+        g["mix_cos_loo"] = g["mix_cos_raw"]
+        return g
+
+    tx_tot, pair = pam
+    A = tx_tot.reindex(g["transmitter_id"]).to_numpy(float)
+    A = np.nan_to_num(A)  # transmitters with no realized pair: zero PAM vector
+    own = pair.reindex(pd.MultiIndex.from_frame(
+        g[["transmitter_id", "receiver_id"]])).to_numpy(float)
+    own = np.nan_to_num(own)  # unrealized dyads: nothing to subtract
+    A_loo = np.clip(A - own, 0.0, None)
+    # A transmitter whose PAM vector is empty (never realized a pair, or its
+    # only pair is this dyad) falls back to its endpoint-tensor mix: with
+    # nothing (left) to subtract, the overall mix IS the leave-one-out object.
+    empty = A_loo.sum(axis=1) == 0
+    A_loo[empty] = np.nan_to_num(A_raw[empty])
+    g["mix_cos_loo"] = _cos_rows(A_loo, np.nan_to_num(B))
+    both = g[["mix_cos_loo", "mix_cos_raw"]].dropna()
+    if len(both) > 2:
+        log.info("mix similarity: corr(loo, raw) = %.3f over %d dyads; loo missing "
+                 "on %d dyads (no portfolio vector on one side)",
+                 float(both["mix_cos_loo"].corr(both["mix_cos_raw"])), len(both),
+                 int(g["mix_cos_loo"].isna().sum()))
+    return g
+
+
+# --------------------------------------------------------------------------- dyads
+def _node_covariates(attrs: pd.DataFrame) -> pd.DataFrame:
+    """One row per org_id with the node attributes the dyad covariates need."""
+    a = attrs.copy()
+    a["org_id"] = a["org_id"].astype(str)
+    a["cnpj_root"] = _root8(a["cnpj_root"])
+    a["lider_root"] = _root8(a["lider_root"])
+    # affiliation key: conglomerate leader, own root when the org leads/stands alone
+    a["group_root"] = a["lider_root"].fillna(a["cnpj_root"])
+    born = pd.to_datetime(a["data_inicio_atividade"], errors="coerce")
+    a["found_year"] = born.dt.year.astype(float)
+    a["cohort"] = a["found_year"].map(_cohort)
+    # net_6's is_coop is all-False in this node set — the usable flag is the
+    # IF.Data segment (9 credit cooperatives); kept for descriptives only.
+    a["is_coop_seg"] = (a["segmento_tb"].astype(str)
+                        .str.contains("Cooperativa", na=False))
+    bd = a["is_digital_D"].map({True: "D", False: "B", "D": "D", "B": "B"})
+    a["dig"] = bd.map({"D": 1.0, "B": 0.0})
+    a["bank"] = np.where(a["tcb"].isna(), np.nan, (a["tcb"] == "B1").astype(float))
+    keep = ["org_id", "group_root", "cnpj_root", "tcb", "cohort", "found_year",
+            "dig", "bank", "is_coop_seg", "is_state_owned", "log_total_assets"]
+    return a[keep].set_index("org_id")
+
+
+def build_dyads(phase: str, nodes: pd.DataFrame, attrs: pd.DataFrame,
+                pair_totals: pd.DataFrame, edges_week: pd.DataFrame,
+                meso: pd.DataFrame) -> pd.DataFrame:
+    """The all-time dyad panel: roster x roster grid + margins + covariates."""
+    tag = PHASE_TAG[phase]
+    tx = sorted(nodes.loc[nodes[f"is_tx_{tag}"], "org_id"].astype(str))
+    rx = sorted(nodes.loc[nodes[f"is_rx_{tag}"], "org_id"].astype(str))
+    g = (pd.MultiIndex.from_product([tx, rx], names=["transmitter_id", "receiver_id"])
+         .to_frame(index=False))
+    g.insert(0, "phase", phase)
+    g["self_loop"] = g["transmitter_id"] == g["receiver_id"]
+    log.info("%s universe: %d tx x %d rx = %d cells (%d self-loop)",
+             phase, len(tx), len(rx), len(g), int(g["self_loop"].sum()))
+
+    # realized margins — a tie is PRESENCE in of_pair_totals (raw volume)
+    pt = pair_totals[pair_totals["phase"] == phase].copy()
+    for c in ("transmitter_id", "receiver_id"):
+        pt[c] = pt[c].astype(str)
+    in_grid = pt["transmitter_id"].isin(tx) & pt["receiver_id"].isin(rx)
+    assert in_grid.all(), \
+        f"{int((~in_grid).sum())} realized {phase} pairs outside the roster grid"
+    g = g.merge(pt[["transmitter_id", "receiver_id", "total_alltime", "n_weeks",
+                    "first_date", "last_date"]],
+                on=["transmitter_id", "receiver_id"], how="left")
+    g["tie"] = g["total_alltime"].notna().astype(float)
+    g["entry_q"] = np.nan
+    got = g["first_date"].notna()
+    g.loc[got, "entry_q"] = _q_of_date(g.loc[got, "first_date"]).to_numpy()
+    for c in ("total_alltime", "n_weeks"):
+        g[c] = g[c].fillna(0.0)
+
+    ew = edges_week[edges_week["phase"] == phase]
+    adj = (ew.assign(transmitter_id=ew["transmitter_id"].astype(str),
+                     receiver_id=ew["receiver_id"].astype(str))
+           .groupby(["transmitter_id", "receiver_id"], as_index=False)
+           [["total", "total_adj"]].sum()
+           .rename(columns={"total": "total_wk", "total_adj": "total_adj_alltime"}))
+    g = g.merge(adj, on=["transmitter_id", "receiver_id"], how="left")
+    for c in ("total_wk", "total_adj_alltime"):
+        g[c] = g[c].fillna(0.0)
+    gap = (g["total_wk"] - g["total_alltime"]).abs()
+    denom = g["total_alltime"].where(g["total_alltime"] > 0)
+    worst = float((gap / denom).max()) if denom.notna().any() else 0.0
+    log.info("%s margins: %d ties (%d non-self); worst |weekly-sum - alltime| "
+             "relative gap %.2e", phase, int(g["tie"].sum()),
+             int(g.loc[~g["self_loop"], "tie"].sum()), worst)
+    g = g.drop(columns=["total_wk"])
+
+    # node covariates, twice
+    nc = _node_covariates(attrs)
+    for side, key in (("tx", "transmitter_id"), ("rx", "receiver_id")):
+        m = nc.reindex(g[key].to_numpy())
+        g[f"la_{side}"] = m["log_total_assets"].to_numpy()
+        g[f"dig_{side}"] = m["dig"].to_numpy()
+        g[f"bank_{side}"] = m["bank"].to_numpy()
+        g[f"coop_{side}"] = m["is_coop_seg"].to_numpy().astype(float)
+        g[f"state_{side}"] = pd.to_numeric(m["is_state_owned"].to_numpy(),
+                                           errors="coerce")
+        g[f"tcb_{side}"] = m["tcb"].to_numpy()
+        g[f"cohort_{side}"] = m["cohort"].to_numpy()
+        g[f"found_{side}"] = m["found_year"].to_numpy()
+        g[f"root_{side}"] = m["group_root"].to_numpy()
+
+    # dyad covariates
+    both_root = g["root_tx"].notna() & g["root_rx"].notna()
+    g["same_conglomerate"] = (both_root & (g["root_tx"] == g["root_rx"])).astype(float)
+    both_tcb = g["tcb_tx"].notna() & g["tcb_rx"].notna()
+    g["same_tcb"] = (both_tcb & (g["tcb_tx"] == g["tcb_rx"])).astype(float)
+    g["both_bank"] = ((g["bank_tx"] == 1.0) & (g["bank_rx"] == 1.0)).astype(float)
+    g["both_digital"] = ((g["dig_tx"] == 1.0) & (g["dig_rx"] == 1.0)).astype(float)
+    known_coh = (g["cohort_tx"] != "unknown") & (g["cohort_rx"] != "unknown")
+    g["same_cohort"] = (known_coh & (g["cohort_tx"] == g["cohort_rx"])).astype(float)
+    g["size_prod"] = g["la_tx"] * g["la_rx"]
+    g["size_absdiff"] = (g["la_tx"] - g["la_rx"]).abs()
+
+    # all-time Louvain community (net_3 stores an 'alltime' row per node)
+    ma = meso[(meso["phase"] == phase) & (meso["quarter"].astype(str) == "alltime")]
+    comm = ma.set_index(ma["org_id"].astype(str))["community"]
+    ct = comm.reindex(g["transmitter_id"]).to_numpy()
+    cr = comm.reindex(g["receiver_id"]).to_numpy()
+    known_comm = pd.notna(ct) & pd.notna(cr)
+    g["same_community"] = (known_comm & (ct == cr)).astype(float)
+    g["comm_known"] = known_comm.astype(float)
+    n_ck = int((~known_comm).sum())
+    if n_ck:
+        log.warning("%d dyads lack an all-time community on one side", n_ck)
+
+    g = build_mix_similarity(g, nodes, phase)
+
+    # missing-data indicators (either side missing)
+    g["rmiss_tx"] = g["root_tx"].isna().astype(float)
+    g["rmiss_rx"] = g["root_rx"].isna().astype(float)
+    g["amiss_tx"] = g["la_tx"].isna().astype(float)
+    g["amiss_rx"] = g["la_rx"].isna().astype(float)
+    g["dmiss_tx"] = g["dig_tx"].isna().astype(float)
+    g["dmiss_rx"] = g["dig_rx"].isna().astype(float)
+    g["root_miss"] = ((g["rmiss_tx"] > 0) | (g["rmiss_rx"] > 0)).astype(float)
+    g["assets_miss"] = ((g["amiss_tx"] > 0) | (g["amiss_rx"] > 0)).astype(float)
+    g["digital_miss"] = ((g["dmiss_tx"] > 0) | (g["dmiss_rx"] > 0)).astype(float)
+    g["mix_miss"] = g["mix_cos_loo"].isna().astype(float)
+    log.info("%s missingness (dyads, non-self): root %.1f%% assets %.1f%% digital "
+             "%.1f%% mix %.1f%%", phase,
+             *[100 * float(g.loc[~g["self_loop"], c].mean())
+               for c in ("root_miss", "assets_miss", "digital_miss", "mix_miss")])
+    return g
+
+
+DYAD_COLS = ["phase", "transmitter_id", "receiver_id", "self_loop", "tie",
+             "total_alltime", "total_adj_alltime", "n_weeks", "first_date",
+             "last_date", "entry_q",
+             "la_tx", "la_rx", "dig_tx", "dig_rx", "bank_tx", "bank_rx",
+             "coop_tx", "coop_rx", "state_tx", "state_rx", "tcb_tx", "tcb_rx",
+             "cohort_tx", "cohort_rx", "found_tx", "found_rx",
+             "same_conglomerate", "same_tcb", "both_bank", "both_digital",
+             "same_cohort", "same_community", "comm_known",
+             "mix_cos_loo", "mix_cos_raw", "size_prod", "size_absdiff",
+             "rmiss_tx", "rmiss_rx", "amiss_tx", "amiss_rx", "dmiss_tx",
+             "dmiss_rx", "root_miss", "assets_miss", "digital_miss", "mix_miss"]
+
+
+def build_dyads_quarter(dyads: pd.DataFrame, edges_quarter: pd.DataFrame,
+                        meso: pd.DataFrame) -> pd.DataFrame:
+    """TD dyad x quarter panel with activity, hazard variables and communities."""
+    eq = edges_quarter[edges_quarter["phase"] == TD].copy()
+    for c in ("transmitter_id", "receiver_id"):
+        eq[c] = eq[c].astype(str)
+    quarters = sorted(eq["quarter"].astype(str).unique())
+    qmap = {lbl: _q_of_label(lbl) for lbl in quarters}
+    first_q = min(qmap.values())
+
+    base = dyads[dyads["phase"] == TD][["transmitter_id", "receiver_id",
+                                        "self_loop", "tie", "entry_q"]]
+    grid = base.merge(pd.DataFrame({"quarter": quarters}), how="cross")
+    grid["q"] = grid["quarter"].map(qmap)
+    grid.insert(0, "phase", TD)
+
+    grid = grid.merge(eq[["quarter", "transmitter_id", "receiver_id",
+                          "total", "total_adj"]],
+                      on=["quarter", "transmitter_id", "receiver_id"], how="left")
+    for c in ("total", "total_adj"):
+        grid[c] = grid[c].fillna(0.0)
+    # extensive margin on RAW totals: the success adjustment cannot create a
+    # false zero (a tie is presence, not positive adjusted volume)
+    grid["active"] = (grid["total"] > 0).astype(float)
+
+    # discrete-time hazard: at risk up to and including the entry quarter;
+    # never-formed dyads at risk in every quarter
+    grid["entered"] = ((grid["tie"] > 0) & (grid["q"] == grid["entry_q"])).astype(float)
+    grid["at_risk"] = ((grid["tie"] == 0)
+                       | (grid["q"] <= grid["entry_q"].fillna(np.inf))).astype(float)
+    grid["tenure"] = np.where(grid["tie"] > 0, grid["q"] - grid["entry_q"], np.nan)
+    grid["left_censored_pair"] = ((grid["tie"] > 0)
+                                  & (grid["entry_q"] == first_q)).astype(float)
+
+    # quarter-varying community co-membership
+    mq = meso[(meso["phase"] == TD) & (meso["quarter"].astype(str) != "alltime")].copy()
+    mq["org_id"] = mq["org_id"].astype(str)
+    mq["quarter"] = mq["quarter"].astype(str)
+    comm = mq.set_index(["quarter", "org_id"])["community"]
+    it = pd.MultiIndex.from_frame(grid[["quarter", "transmitter_id"]])
+    ir = pd.MultiIndex.from_frame(grid[["quarter", "receiver_id"]])
+    ct = comm.reindex(it).to_numpy()
+    cr = comm.reindex(ir).to_numpy()
+    known = pd.notna(ct) & pd.notna(cr)
+    grid["same_community_q"] = (known & (ct == cr)).astype(float)
+    grid["comm_miss_q"] = (~known).astype(float)
+
+    n_entries = int(grid["entered"].sum())
+    log.info("quarterly panel: %d rows (%d dyads x %d quarters); %d entries "
+             "(%d left-censored at %s); at-risk rows %d",
+             len(grid), len(base), len(quarters), n_entries,
+             int(grid.loc[grid["entered"] > 0, "left_censored_pair"].sum()),
+             _qlabel(first_q), int(grid["at_risk"].sum()))
+    return grid
+
+
+# Stored schema of net_gravity_nodefit. Consumed by figure n20 AND by
+# net_4_viz.py's interactive explorer (its fourth node colouring), so both show
+# the same numbers. Long by role: 44 institutions hold both roles.
+NODEFIT_COLS = ["phase", "org_id", "role", "n_dyads", "actual", "predicted", "gap"]
+
+DYADQ_COLS = ["phase", "quarter", "q", "transmitter_id", "receiver_id",
+              "self_loop", "tie", "entry_q", "total", "total_adj", "active",
+              "entered", "at_risk", "tenure", "left_censored_pair",
+              "same_community_q", "comm_miss_q"]
+
+
+# --------------------------------------------------------------------------- estimation
+def _zscore(est: pd.DataFrame, raw_col: str, z_col: str) -> pd.DataFrame:
+    """Standardize on observed values, then zero-fill (miss indicators carry the rest)."""
+    x = est[raw_col]
+    mu, sd = float(x.mean()), float(x.std())
+    sd = sd if np.isfinite(sd) and sd > 0 else 1.0
+    est[z_col] = ((x - mu) / sd).fillna(0.0)
+    return est
+
+
+def make_estimation_frame(dyads: pd.DataFrame, phase: str) -> pd.DataFrame:
+    """Non-self dyads with z-scored working columns (never stored)."""
+    est = dyads[(dyads["phase"] == phase) & (~dyads["self_loop"])].copy()
+    est = _zscore(est, "mix_cos_loo", "mix_cos_loo_z")
+    est = _zscore(est, "mix_cos_raw", "mix_cos_raw_z")
+    est = _zscore(est, "size_prod", "size_prod_z")
+    est = _zscore(est, "size_absdiff", "size_absdiff_z")
+    est = _zscore(est, "la_tx", "la_tx_z")
+    est = _zscore(est, "la_rx", "la_rx_z")
+    for c in ("dig_tx", "dig_rx", "bank_tx", "bank_rx"):
+        est[c] = est[c].fillna(0.0)
+    # PPML outcomes in millions — slopes are invariant to outcome scaling
+    est["total_adj_m"] = est["total_adj_alltime"] / 1e6
+    est["total_m"] = est["total_alltime"] / 1e6
+    est["log_total_adj"] = np.log(est["total_adj_alltime"]
+                                  .where(est["total_adj_alltime"] > 0))
+    return est.reset_index(drop=True)
+
+
+def _assert_full_rank(est: pd.DataFrame, cols: list[str], label: str) -> None:
+    """Fail loudly, naming the dependency, if a no-FE design is rank deficient.
+
+    Rank deficiency here is a data fact that moved (two coverage sets became
+    identical, a covariate went constant), not a modelling choice. feols hides it
+    behind a dropped-column warning and feglm dies with an opaque LinAlgError, so
+    the check runs first and reports the offending linear combination.
+    """
+    M = np.column_stack([np.ones(len(est))]
+                        + [est[c].to_numpy(float) for c in cols])
+    rank = int(np.linalg.matrix_rank(M))
+    if rank == M.shape[1]:
+        return
+    _, _, vt = np.linalg.svd(M, full_matrices=False)
+    v = vt[-1]
+    names = ["intercept"] + cols
+    worst = [f"{names[i]} ({v[i]:+.3f})" for i in np.argsort(-np.abs(v))[:4]
+             if abs(v[i]) > 1e-8]
+    raise AssertionError(f"{label} design is rank {rank} of {M.shape[1]}; the "
+                         f"dependency loads on {', '.join(worst)}")
+
+
+def _pseudo_r2(fit) -> float:
+    for attr in ("_r2_within", "_r2"):
+        v = getattr(fit, attr, None)
+        try:
+            v = float(v)
+        except (TypeError, ValueError):
+            continue
+        if np.isfinite(v):
+            return v
+    return float("nan")
+
+
+def _fit(kind: str, ycol: str, xcols: list[str], fe: str | None,
+         data: pd.DataFrame, vcov):
+    """One pyfixest fit. kind in {'ols', 'pois', 'logit'}."""
+    import pyfixest as pf
+    fml = f"{ycol} ~ {' + '.join(xcols)}" + (f" | {fe}" if fe else "")
+    if kind == "pois":
+        return pf.fepois(fml, data=data, vcov=vcov, separation_check=["fe", "ir"])
+    if kind == "logit":
+        return pf.feglm(fml, data=data, family="logit", vcov=vcov)
+    return pf.feols(fml, data=data, vcov=vcov)
+
+
+# ---- wild cluster bootstrap (net_7's kit, generalized to n fixed effects) ----
+def _demean_n(X: np.ndarray, groups: list[np.ndarray],
+              tol: float = 1e-11, maxit: int = 5000) -> np.ndarray:
+    """Absorb any number of one-way FE by alternating projections.
+
+    net_7's `_demean` handles exactly two dimensions; the entry-hazard spec needs
+    three (transmitter, receiver, quarter). Same algorithm, same tolerance; with
+    two groups it reproduces `_demean` exactly, which `_selftest_demean` asserts.
+    """
+    X = X.astype(float).copy()
+    sizes = [int(g.max()) + 1 for g in groups]
+    counts = [np.bincount(g, minlength=n) for g, n in zip(groups, sizes)]
+    for _ in range(maxit):
+        prev = X.copy()
+        for j in range(X.shape[1]):
+            for g, n, c in zip(groups, sizes, counts):
+                X[:, j] -= (np.bincount(g, weights=X[:, j], minlength=n) / c)[g]
+        if np.max(np.abs(X - prev)) < tol:
+            break
+    return X
+
+
+def _selftest_demean() -> None:
+    """_demean_n with two groups must equal net_7's _demean bit for bit."""
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(500, 3))
+    g1 = rng.integers(0, 11, 500)
+    g2 = rng.integers(0, 7, 500)
+    a = _demean(X, g1, g2)
+    b = _demean_n(X, [g1, g2])
+    gap = float(np.max(np.abs(a - b)))
+    assert gap < 1e-12, f"_demean_n disagrees with net_7._demean by {gap}"
+    log.info("check OK: _demean_n reproduces net_7._demean (max |diff| %.1e)", gap)
+
+
+def _ols_cluster_pre(y: np.ndarray, X: np.ndarray, gc: np.ndarray, G: int,
+                     XtX_inv: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """`net_7._ols_cluster` with the design-matrix inverse supplied.
+
+    Across bootstrap replications only y changes, so pinv(X'X) — and the cluster
+    count — are loop invariants. Hoisting them cuts the panel bootstraps from
+    ~20 minutes to under a minute. The arithmetic is otherwise identical, which
+    `_selftest_ols_cluster` asserts against net_7's function.
+    """
+    b = XtX_inv @ (X.T @ y)
+    u = y - X @ b
+    S = np.empty((G, X.shape[1]))
+    for j in range(X.shape[1]):
+        S[:, j] = np.bincount(gc, weights=X[:, j] * u, minlength=G)
+    V = XtX_inv @ (S.T @ S) @ XtX_inv * (G / max(G - 1, 1))
+    return b, np.sqrt(np.maximum(np.diag(V), 0.0))
+
+
+def _selftest_ols_cluster() -> None:
+    """The hoisted estimator must equal net_7._ols_cluster bit for bit."""
+    rng = np.random.default_rng(1)
+    X = rng.normal(size=(400, 4))
+    y = rng.normal(size=400)
+    gc = rng.integers(0, 9, 400)
+    b0, se0 = _ols_cluster(y, X, gc)
+    b1, se1 = _ols_cluster_pre(y, X, gc, int(gc.max()) + 1,
+                               np.linalg.pinv(X.T @ X))
+    gap = max(float(np.max(np.abs(b0 - b1))), float(np.max(np.abs(se0 - se1))))
+    assert gap < 1e-12, f"_ols_cluster_pre disagrees with net_7 by {gap}"
+    log.info("check OK: _ols_cluster_pre reproduces net_7._ols_cluster "
+             "(max |diff| %.1e)", gap)
+
+
+def _prep8(frame: pd.DataFrame, ycol: str, keep: list[str],
+           fe_cols: tuple[str, ...], gc_col: str):
+    groups = [pd.factorize(frame[c])[0] for c in fe_cols]
+    gc = pd.factorize(frame[gc_col])[0]
+    M = _demean_n(frame[[ycol] + keep].to_numpy(float), groups)
+    return M[:, 0], M[:, 1:], gc
+
+
+def boot_p8(frame: pd.DataFrame, ycol: str, keep: list[str], param: str,
+            fe_cols: tuple[str, ...], gc_col: str,
+            reps: int = BOOT_REPS, seed: int = BOOT_SEED) -> float:
+    """Wild cluster bootstrap p (Rademacher, null imposed) for one coefficient.
+
+    Identical algorithm to net_7_outcomes.boot_p, with the absorbed dimensions
+    and the cluster dimension as arguments instead of the hardcoded (cnpj_root,
+    q). Works on the FWL-demeaned data, as validated there.
+    """
+    if param not in keep:
+        return float("nan")
+    try:
+        y, X, gc = _prep8(frame, ycol, keep, fe_cols, gc_col)
+        k = keep.index(param)
+        b, se = _ols_cluster(y, X, gc)
+        if not np.isfinite(se[k]) or se[k] <= 0:
+            return float("nan")
+        t_obs = b[k] / se[k]
+        rest = [j for j in range(X.shape[1]) if j != k]
+        if rest:
+            Xr = X[:, rest]
+            br = np.linalg.pinv(Xr.T @ Xr) @ (Xr.T @ y)
+            fit_r, u_r = Xr @ br, y - Xr @ br
+        else:
+            fit_r, u_r = np.zeros_like(y), y.copy()
+        rng = np.random.default_rng(seed)
+        G = int(gc.max()) + 1
+        XtX_inv = np.linalg.pinv(X.T @ X)   # loop invariant: only y is resampled
+        hits = 0
+        for _ in range(reps):
+            w = rng.choice(np.array([-1.0, 1.0]), size=G)[gc]
+            bs, ses = _ols_cluster_pre(fit_r + w * u_r, X, gc, G, XtX_inv)
+            if ses[k] > 0 and np.isfinite(ses[k]) and abs(bs[k] / ses[k]) >= abs(t_obs) - 1e-12:
+                hits += 1
+        return (hits + 1) / (reps + 1)
+    except Exception as exc:                                   # never kill a run
+        log.warning("bootstrap failed for %s/%s: %s", ycol, param, exc)
+        return float("nan")
+
+
+def eff_stats8(frame: pd.DataFrame, ycol: str, keep: list[str], param: str,
+               fe_cols: tuple[str, ...]) -> dict:
+    """FWL-residualized-regressor diagnostics at both cluster dimensions.
+
+    top1_share is reported at the RECEIVER level (the bootstrap dimension);
+    g_star (Carter-Schnepel-Steigerwald) at both.
+    """
+    out = {"g_star_tx": np.nan, "g_star_rx": np.nan, "top1_share": np.nan}
+    try:
+        if param not in keep:
+            return out
+        y, X, _ = _prep8(frame, ycol, keep, fe_cols, "receiver_id")
+        k = keep.index(param)
+        rest = [j for j in range(X.shape[1]) if j != k]
+        r = X[:, k]
+        if rest:
+            Xr = X[:, rest]
+            r = r - Xr @ (np.linalg.pinv(Xr.T @ Xr) @ (Xr.T @ r))
+        for dim, col in (("g_star_tx", "transmitter_id"), ("g_star_rx", "receiver_id")):
+            gc = pd.factorize(frame[col])[0]
+            w = np.bincount(gc, weights=r ** 2, minlength=int(gc.max()) + 1)
+            tot = float(w.sum())
+            if tot > 0:
+                out[dim] = float(w.sum() ** 2 / (w ** 2).sum())
+                if col == "receiver_id":
+                    out["top1_share"] = float(w.max() / tot)
+    except Exception as exc:                                   # diagnostics are optional
+        log.warning("eff_stats failed for %s/%s: %s", ycol, param, exc)
+    return out
+
+
+def run_spec(*, block: str, spec: str, sample: str, kind: str, ycol: str,
+             outcome: str, xcols: list[str], fe: str | None, frame: pd.DataFrame,
+             boot_terms: list[str] | None = None,
+             boot_fe: tuple[str, ...] | None = None,
+             skip_boot: bool = False, boot_reps: int = BOOT_REPS) -> list[dict]:
+    """Fit one spec (two-way + both one-way vcovs), flatten into result rows."""
+    two_way = {"CRV1": "transmitter_id + receiver_id"}
+    frame = frame.reset_index(drop=True)
+    fit = _fit(kind, ycol, xcols, fe, frame, two_way)
+    fit_tx = _fit(kind, ycol, xcols, fe, frame, {"CRV1": "transmitter_id"})
+    fit_rx = _fit(kind, ycol, xcols, fe, frame, {"CRV1": "receiver_id"})
+    t = fit.tidy()
+    se_tx, se_rx = fit_tx.tidy()["Std. Error"], fit_rx.tidy()["Std. Error"]
+    n_pos = int((frame[ycol] > 0).sum())
+    n_dropped = int(len(frame) - int(fit._N))
+    pr2 = _pseudo_r2(fit)
+    keep = [str(i) for i in t.index]
+    n_bad_se = int(t["Std. Error"].isna().sum())
+    if n_bad_se:
+        # The two-way CGM estimator is a difference of matrices and can leave a
+        # negative variance on the diagonal; that is a real failure of the
+        # estimator on this sample, not something to patch with a substitute.
+        log.warning("%s/%s: two-way cluster variance is not PSD for %d of %d terms "
+                    "— se left NaN, se_tx/se_rx carry the inference",
+                    spec, sample, n_bad_se, len(t))
+    if n_dropped:
+        log.info("%s/%s: estimator dropped %d of %d rows (separation, all-zero FE "
+                 "group, or collinearity)", spec, sample, n_dropped, len(frame))
+    rows = []
+    for name in t.index:
+        term = str(name)
+        want_boot = (boot_terms is not None and term in boot_terms
+                     and not skip_boot and kind == "ols")
+        fe_cols = boot_fe if boot_fe else ("transmitter_id", "receiver_id")
+        pb = (boot_p8(frame, ycol, keep, term, fe_cols, "receiver_id",
+                      reps=boot_reps) if want_boot else np.nan)
+        st = (eff_stats8(frame, ycol, keep, term, fe_cols) if want_boot
+              else {"g_star_tx": np.nan, "g_star_rx": np.nan, "top1_share": np.nan})
+        # support of a 0/1 regressor: how many rows actually carry it
+        n_ones = np.nan
+        if term in frame.columns:
+            col = frame[term].dropna()
+            if col.isin([0.0, 1.0]).all():
+                n_ones = int((frame[term] == 1).sum())
+        rows.append({
+            "block": block, "spec": spec, "outcome": outcome, "sample": sample,
+            "term": term,
+            "beta": float(t.loc[name, "Estimate"]),
+            "se": float(t.loc[name, "Std. Error"]),
+            "se_tx": float(se_tx.loc[name]), "se_rx": float(se_rx.loc[name]),
+            "pvalue": float(t.loc[name, "Pr(>|t|)"]), "p_boot": pb,
+            "nobs": int(fit._N), "n_positive": n_pos, "n_ones": n_ones,
+            "n_dropped": n_dropped,
+            "n_clusters_tx": int(frame["transmitter_id"].nunique()),
+            "n_clusters_rx": int(frame["receiver_id"].nunique()),
+            "g_star_tx": st["g_star_tx"], "g_star_rx": st["g_star_rx"],
+            "top1_share": st["top1_share"], "pseudo_r2": pr2,
+        })
+    lead = rows[0]
+    log.info("%-10s %-12s %-16s %-14s beta[%s]=%+.4f se=%.4f p=%.4f n=%d pos=%d "
+             "dropped=%d", block, spec, sample, outcome, lead["term"], lead["beta"],
+             lead["se"], lead["pvalue"], lead["nobs"], n_pos, n_dropped)
+    return rows
+
+
+def _try(rows: list[dict], **kw) -> None:
+    """Fit one spec, log-and-skip on failure (a dead rung must not kill the run)."""
+    try:
+        rows += run_spec(**kw)
+    except Exception as exc:
+        log.warning("spec %s/%s (%s) skipped: %s", kw.get("block"), kw.get("spec"),
+                    kw.get("sample"), exc)
+
+
+def cross_section_specs(est: pd.DataFrame, sample: str, headline_only: bool = False,
+                        skip_boot: bool = False,
+                        boot_reps: int = BOOT_REPS) -> list[dict]:
+    """The all-time spec ladder on one phase's estimation frame."""
+    rows: list[dict] = []
+    fe2 = "transmitter_id + receiver_id"
+    boot = dict(boot_terms=BOOT_TERMS,
+                boot_fe=("transmitter_id", "receiver_id"),
+                skip_boot=skip_boot, boot_reps=boot_reps)
+
+    rows += run_spec(block="extensive", spec="lpm_fe", sample=sample, kind="ols",
+                     ycol="tie", outcome="tie", xcols=DYAD_X, fe=fe2, frame=est,
+                     **boot)
+    rows += run_spec(block="ppml", spec="ppml_fe", sample=sample, kind="pois",
+                     ycol="total_adj_m", outcome="total_adj", xcols=DYAD_X,
+                     fe=fe2, frame=est)
+    if headline_only:
+        return rows
+
+    _assert_full_rank(est, NODE_X + DYAD_X_NOFE, f"no-FE covariate ({sample})")
+    _try(rows, block="extensive", spec="lpm_cov", sample=sample, kind="ols",
+         ycol="tie", outcome="tie", xcols=NODE_X + DYAD_X_NOFE, fe=None, frame=est)
+    _try(rows, block="extensive", spec="logit_cov", sample=sample, kind="logit",
+         ycol="tie", outcome="tie", xcols=NODE_X + DYAD_X_NOFE, fe=None, frame=est)
+    cc = est[(est["root_miss"] + est["assets_miss"] + est["digital_miss"]
+              + est["mix_miss"]) == 0]
+    _try(rows, block="extensive", spec="lpm_fe_cc",
+         sample=f"{sample}_completecase", kind="ols", ycol="tie", outcome="tie",
+         xcols=[c for c in DYAD_X if not c.endswith("_miss")], fe=fe2, frame=cc)
+    _try(rows, block="ppml", spec="ppml_raw", sample=sample, kind="pois",
+         ycol="total_m", outcome="total", xcols=DYAD_X, fe=fe2, frame=est)
+    _try(rows, block="ppml", spec="ppml_cov", sample=sample, kind="pois",
+         ycol="total_adj_m", outcome="total_adj", xcols=NODE_X + DYAD_X_NOFE,
+         fe=None, frame=est)
+    mixraw_x = [c.replace("mix_cos_loo_z", "mix_cos_raw_z") for c in DYAD_X]
+    _try(rows, block="ppml", spec="ppml_mixraw", sample=sample, kind="pois",
+         ycol="total_adj_m", outcome="total_adj", xcols=mixraw_x, fe=fe2,
+         frame=est)
+    ties = est[est["log_total_adj"].notna()]
+    n_zero_adj = int((est["tie"] > 0).sum() - len(ties))
+    if n_zero_adj:
+        log.info("intensive margin drops %d realized ties whose all-time adjusted "
+                 "volume is zero (all-failure windows)", n_zero_adj)
+    _try(rows, block="intensive", spec="ols_log_fe", sample=f"{sample}_ties",
+         kind="ols", ycol="log_total_adj", outcome="log_total_adj",
+         xcols=DYAD_X, fe=fe2, frame=ties)
+    # Reflection rung — NOT a determinant of tie formation. See DYAD_X_REFLECT:
+    # the Louvain partition is fitted to the realized edges, so this shows how the
+    # partition lines up with the ties that produced it, and by how much adding a
+    # descendant of the outcome shrinks the genuine covariates.
+    _try(rows, block="reflect", spec="lpm_fe_community", sample=sample, kind="ols",
+         ycol="tie", outcome="tie", xcols=DYAD_X_REFLECT, fe=fe2, frame=est)
+    return rows
+
+
+def quarterly_specs(est: pd.DataFrame, dyq: pd.DataFrame, skip_boot: bool = False,
+                    boot_reps: int = BOOT_REPS) -> list[dict]:
+    """Entry hazard and within-quarter PPML on the TD dyad x quarter panel."""
+    rows: list[dict] = []
+    cov_cols = ["transmitter_id", "receiver_id"] + DYAD_X + [
+        c for c in ("found_tx", "found_rx") if c in est.columns]
+    q = dyq[~dyq["self_loop"]].merge(est[cov_cols],
+                                     on=["transmitter_id", "receiver_id"],
+                                     how="inner")
+    q["qs"] = q["q"].astype(int).astype(str)
+    q["total_adj_m"] = q["total_adj"] / 1e6
+    # quarter-wise Louvain co-membership is excluded for the same reason as its
+    # all-time twin (see DYAD_X_REFLECT) — it is fitted to that quarter's edges
+    xq = DYAD_X
+    xq_reflect = DYAD_X + ["same_community_q", "comm_miss_q"]
+
+    risk = q[q["at_risk"] > 0]
+    boot = dict(boot_terms=BOOT_TERMS, boot_fe=("qs",),
+                skip_boot=skip_boot, boot_reps=boot_reps)
+    _try(rows, block="quarterly", spec="entry_lpm", sample="td_atrisk",
+         kind="ols", ycol="entered", outcome="entered", xcols=xq,
+         fe="qs", frame=risk, **boot)
+
+    # The apples-to-apples panel analogue of lpm_fe: quarter FE alone leave the
+    # coefficients confounded with node-level propensity to connect at all (a big
+    # institution forms many ties, and its dyads share its covariate values), so
+    # this rung adds transmitter and receiver FE and is the one comparable with
+    # the cross-sectional headline. The contrast between the two is the whole
+    # question — node scale versus pair-level matching.
+    _try(rows, block="quarterly", spec="entry_lpm_nodefe", sample="td_atrisk",
+         kind="ols", ycol="entered", outcome="entered", xcols=xq,
+         fe="transmitter_id + receiver_id + qs", frame=risk,
+         boot_terms=BOOT_TERMS,
+         boot_fe=("transmitter_id", "receiver_id", "qs"),
+         skip_boot=skip_boot, boot_reps=boot_reps)
+
+    # left-censoring robustness: drop the first quarter AND the dyads whose only
+    # at-risk row was that quarter (they entered at the censored boundary)
+    first_q = int(q["q"].min())
+    nc = risk[(risk["q"] > first_q)
+              & ~((risk["tie"] > 0) & (risk["entry_q"] == first_q))]
+    _try(rows, block="quarterly", spec="entry_lpm",
+         sample="td_atrisk_nocens", kind="ols", ycol="entered",
+         outcome="entered", xcols=xq, fe="qs", frame=nc)
+
+    # founding-cohort interactions: do 2021+-founded pairs form ties faster?
+    ch = risk.copy()
+    ch["tx_new21"] = (ch["found_tx"] >= 2021).astype(float)
+    ch["rx_new21"] = (ch["found_rx"] >= 2021).astype(float)
+    ch["both_new21"] = ch["tx_new21"] * ch["rx_new21"]
+    _try(rows, block="quarterly", spec="entry_cohort", sample="td_atrisk",
+         kind="ols", ycol="entered", outcome="entered",
+         xcols=xq + ["tx_new21", "rx_new21", "both_new21"], fe="qs", frame=ch)
+
+    # densification: node x quarter FE absorb every node-quarter shock; the
+    # dyad covariates are identified from within node-quarter variation
+    _try(rows, block="quarterly", spec="ppml_q", sample="td_quarter",
+         kind="pois", ycol="total_adj_m", outcome="total_adj",
+         xcols=xq, fe="transmitter_id^qs + receiver_id^qs", frame=q)
+    _try(rows, block="reflect", spec="entry_lpm_community", sample="td_atrisk",
+         kind="ols", ycol="entered", outcome="entered", xcols=xq_reflect,
+         fe="qs", frame=risk)
+    return rows
+
+
+def cross_library_check(est: pd.DataFrame) -> None:
+    """lpm_fe beta from pyfixest must equal linearmodels' PanelOLS to 1e-6 rel."""
+    import pyfixest as pf
+    from linearmodels.panel import PanelOLS
+
+    fml = f"tie ~ {' + '.join(DYAD_X)} | transmitter_id + receiver_id"
+    fit = pf.feols(fml, data=est, vcov={"CRV1": "receiver_id"})
+    b_pf = float(fit.coef()["same_conglomerate"])
+    # PanelOLS treats the second index level as "time" and requires it to be
+    # numeric or date-like, so the receiver UUIDs are factorized. Which dimension
+    # is called entity and which time is immaterial — both enter as additive FE.
+    d = est.copy()
+    d["_tx"] = pd.factorize(d["transmitter_id"])[0]
+    d["_rx"] = pd.factorize(d["receiver_id"])[0]
+    dd = d.set_index(["_tx", "_rx"])
+    res = PanelOLS(dd["tie"], dd[DYAD_X], entity_effects=True, time_effects=True,
+                   drop_absorbed=True).fit()
+    b_lm = float(res.params["same_conglomerate"])
+    tol = 1e-6 * abs(b_lm)
+    log.info("cross-library check: pyfixest %+.10f vs PanelOLS %+.10f (|diff| %.3e, "
+             "tol %.3e)", b_pf, b_lm, abs(b_pf - b_lm), tol)
+    assert abs(b_pf - b_lm) < max(tol, 1e-12), \
+        f"pyfixest/PanelOLS disagree on lpm_fe: {b_pf} vs {b_lm}"
+
+
+# --------------------------------------------------------------------------- checks
+def run_checks(dyads: pd.DataFrame, dyq: pd.DataFrame, res: pd.DataFrame,
+               pair_totals: pd.DataFrame, edges_quarter: pd.DataFrame,
+               nodefit: pd.DataFrame) -> None:
+    td = dyads[dyads["phase"] == TD]
+    assert len(td) == TD_GRID, f"TD universe {len(td)} != {TD_GRID}"
+    assert int(td["self_loop"].sum()) == TD_SELF_CELLS
+    assert int(td["tie"].sum()) == TD_TIES, f"TD ties {int(td['tie'].sum())}"
+    assert int(td.loc[~td["self_loop"], "tie"].sum()) == TD_TIES - TD_TIES_SELF
+    dup = int(dyads.duplicated(["phase", "transmitter_id", "receiver_id"]).sum())
+    assert dup == 0, f"{dup} duplicated dyad keys"
+    log.info("check OK: universe %d (%d self), ties %d (%d non-self), keys unique",
+             TD_GRID, TD_SELF_CELLS, TD_TIES, TD_TIES - TD_TIES_SELF)
+
+    pt_td = pair_totals[pair_totals["phase"] == TD]["total_alltime"].sum()
+    gap = abs(float(td["total_alltime"].sum()) - float(pt_td))
+    assert gap < 1e-6 * float(pt_td), f"volume reconciliation gap {gap}"
+    log.info("check OK: all-time volume reconciles with of_pair_totals (gap %.1e)", gap)
+
+    assert len(dyq) == TD_GRID * TD_QUARTERS, f"quarterly rows {len(dyq)}"
+    eq = edges_quarter[edges_quarter["phase"] == TD]
+    a = dyq.groupby("quarter")["total_adj"].sum()
+    b = eq.groupby(eq["quarter"].astype(str))["total_adj"].sum()
+    worst = float((a - b.reindex(a.index)).abs().max())
+    assert worst < 1e-6 * max(float(b.max()), 1.0), f"quarterly volume gap {worst}"
+    ent = dyq.groupby(["transmitter_id", "receiver_id"])["entered"].sum()
+    keys = dyads.loc[(dyads["phase"] == TD) & (dyads["tie"] > 0),
+                     ["transmitter_id", "receiver_id"]]
+    ent_real = ent.reindex(pd.MultiIndex.from_frame(keys))
+    assert (ent_real == 1).all(), "a realized dyad must enter exactly once"
+    assert (ent.reindex(ent.index.difference(ent_real.index)) == 0).all()
+    log.info("check OK: quarterly panel %d rows, per-quarter volumes reconcile "
+             "(worst gap %.1e), entered fires exactly once per realized dyad",
+             len(dyq), worst)
+
+    assert list(res.columns) == GRAV_RESULT_COLS, \
+        f"net_gravity_results schema drifted: {list(res.columns)}"
+    for c in ("beta", "nobs"):
+        assert np.isfinite(res[c]).all(), f"non-finite values in results column {c}"
+    # A NaN two-way SE is a genuine failure of the CGM estimator on that sample,
+    # not a bug — but it is only tolerable if the one-way fallbacks survive, since
+    # those are what the report must then quote.
+    bad = res[~np.isfinite(res["se"])]
+    if len(bad):
+        assert np.isfinite(bad[["se_tx", "se_rx"]].to_numpy()).all(), \
+            "a term has no usable standard error in any clustering dimension"
+        for r in bad.itertuples(index=False):
+            log.warning("no two-way SE for %s/%s term %s — one-way max is %.4f",
+                        r.spec, r.sample, r.term, max(r.se_tx, r.se_rx))
+    log.info("check OK: results schema (%d rows); %d term(s) lack a two-way SE and "
+             "fall back to one-way clustering", len(res), len(bad))
+
+    # Node fit: the identity that makes the table trustworthy is that the actual
+    # degrees summed over either role equal the tie count of the estimation
+    # universe. If that fails, the groupby lost or duplicated dyads.
+    assert list(nodefit.columns) == NODEFIT_COLS, \
+        f"net_gravity_nodefit schema drifted: {list(nodefit.columns)}"
+    nf = nodefit[nodefit["phase"] == TD]
+    assert int(nodefit.duplicated(["phase", "org_id", "role"]).sum()) == 0, \
+        "net_gravity_nodefit has duplicated (phase, org_id, role) keys"
+    ties_nonself = TD_TIES - TD_TIES_SELF
+    for role, n_expected in (("transmitter", TD_N_TX), ("receiver", TD_N_RX)):
+        g = nf[nf["role"] == role]
+        assert len(g) == n_expected, \
+            f"{role} rows {len(g)} != {n_expected} rostered institutions"
+        assert int(g["actual"].sum()) == ties_nonself, \
+            f"{role} actual degrees sum to {int(g['actual'].sum())}, not {ties_nonself}"
+        assert int(g["n_dyads"].sum()) == TD_GRID - TD_SELF_CELLS
+    # A linear probability model's fitted values sum to the outcome total, so the
+    # predicted degrees must too — this catches a predict() applied to the wrong
+    # frame, which would otherwise look plausible node by node.
+    for role in ("transmitter", "receiver"):
+        pred = float(nf.loc[nf["role"] == role, "predicted"].sum())
+        assert abs(pred - ties_nonself) < 1e-6 * ties_nonself, \
+            f"{role} predicted degrees sum to {pred}, not {ties_nonself}"
+    log.info("check OK: node fit — %d transmitter + %d receiver rows, actual and "
+             "predicted degrees both sum to %d ties on each side",
+             TD_N_TX, TD_N_RX, ties_nonself)
+
+    # Support warning: a 0/1 regressor carried by a handful of dyads cannot bear a
+    # headline claim, however small its p-value. Surfaced here so it is impossible
+    # to miss when reading the log.
+    thin = res[(res["n_ones"].notna()) & (res["n_ones"] < 30)]
+    for term, grp in thin.groupby("term"):
+        log.warning("thin support: %s is carried by %d rows — treat its coefficient "
+                    "as descriptive of those rows, not as an estimate",
+                    term, int(grp["n_ones"].iloc[0]))
+
+
+# --------------------------------------------------------------------------- figures
+def fig_margins(est: pd.DataFrame) -> None:
+    """n18 — raw tie-share gradients the model formalizes (TD, non-self)."""
+    fig, axes = plt.subplots(1, 3, figsize=(13.5, 4.4))
+
+    ax = axes[0]
+    d = est[(est["amiss_tx"] == 0) & (est["amiss_rx"] == 0)].copy()
+    d["txq"] = pd.qcut(d["la_tx"], 5, labels=False, duplicates="drop")
+    d["rxt"] = pd.qcut(d["la_rx"], 3, labels=["small rx", "mid rx", "large rx"],
+                       duplicates="drop")
+    for i, (lab, s) in enumerate(d.groupby("rxt", observed=True)):
+        m = s.groupby("txq")["tie"].mean()
+        ax.plot(m.index + 1, m.to_numpy(), marker="o", ms=5, color=OKABE[i],
+                label=str(lab))
+    ax.set_xlabel("transmitter size quintile (log assets)")
+    ax.set_ylabel("share of dyads realized")
+    ax.set_title("tie share by size")
+    ax.legend(fontsize=8)
+
+    ax = axes[1]
+    d = est[est["mix_miss"] == 0].copy()
+    d["mq"] = pd.qcut(d["mix_cos_loo"], 5, labels=False, duplicates="drop")
+    m = d.groupby("mq")["tie"].mean()
+    ax.plot(m.index + 1, m.to_numpy(), marker="s", ms=6, color=OKABE[2])
+    ax.set_xlabel("product-mix similarity quintile (leave-one-out cosine)")
+    ax.set_ylabel("share of dyads realized")
+    ax.set_title("tie share by mix similarity")
+
+    ax = axes[2]
+    # same_community is deliberately absent: it is fitted to these very ties
+    bars = [("same_conglomerate", "same\nconglomerate"),
+            ("same_cohort", "same\ncohort"),
+            ("same_tcb", "same\ntype"), ("both_digital", "both\ndigital")]
+    x = np.arange(len(bars))
+    y0 = [float(est.loc[est[c] == 0, "tie"].mean()) for c, _ in bars]
+    y1 = [float(est.loc[est[c] == 1, "tie"].mean()) for c, _ in bars]
+    n1 = [int((est[c] == 1).sum()) for c, _ in bars]
+    ax.bar(x - 0.18, y0, width=0.36, color="0.65", label="no")
+    ax.bar(x + 0.18, y1, width=0.36, color=OKABE[0], label="yes")
+    # Annotate the support of every "yes" bar. same_conglomerate rests on 5 dyads
+    # against ~1,000 for the others, and an unlabelled bar at 0.8 next to them
+    # would read as a comparable fact.
+    for xi, yi, ni in zip(x, y1, n1):
+        ax.annotate(f"n={ni}", (xi + 0.18, yi), ha="center", va="bottom",
+                    fontsize=7.5, color="0.25")
+    ax.set_xticks(x)
+    ax.set_xticklabels([lab for _, lab in bars], fontsize=8)
+    ax.set_ylim(0, max(max(y0), max(y1)) * 1.16)
+    ax.set_ylabel("share of dyads realized")
+    ax.set_title("tie share by co-membership")
+    ax.legend(fontsize=8, loc="upper right")
+
+    fig.suptitle("n18 — realized-tie share across the transactional-data dyad "
+                 "universe (4,050 non-self cells; descriptive)", fontsize=11)
+    fig.tight_layout()
+    fig.savefig(FIG / "n18_gravity_margins.png", bbox_inches="tight")
+    plt.close(fig)
+    log.info("wrote %s", FIG / "n18_gravity_margins.png")
+
+
+def fig_coefplot(res: pd.DataFrame) -> None:
+    """n19 — dyad-covariate coefficients across the main specs (from stored rows)."""
+    terms = [c for c in DYAD_X if not c.endswith("_miss")]
+    panels = [("extensive margin (LPM, tx + rx FE)",
+               [("lpm_fe", "td", OKABE[0], "all-time"),
+                ("entry_lpm_nodefe", "td_atrisk", OKABE[4],
+                 "quarterly entry hazard, tx + rx + quarter FE")]),
+              ("volume (PPML, log points)",
+               [("ppml_fe", "td", OKABE[3], "all-time"),
+                ("ppml_q", "td_quarter", OKABE[2], "quarterly, node x quarter FE")])]
+    fig, axes = plt.subplots(1, 2, figsize=(12.5, 5.2), sharey=True)
+    ypos = np.arange(len(terms))[::-1]
+    for ax, (title, specs) in zip(axes, panels):
+        for k, (spec, sample, col, lab) in enumerate(specs):
+            s = res[(res["spec"] == spec) & (res["sample"] == sample)
+                    & (res["term"].isin(terms))].set_index("term")
+            if s.empty:
+                continue
+            b = s.reindex(terms)["beta"].to_numpy(float)
+            e = s.reindex(terms)["se"].to_numpy(float)
+            off = (k - (len(specs) - 1) / 2) * 0.22
+            ax.errorbar(b, ypos + off, xerr=1.96 * e, fmt="o", ms=5, lw=1.2,
+                        capsize=2.5, color=col, label=lab)
+        ax.axvline(0, color="0.3", lw=0.9)
+        ax.set_yticks(ypos)
+        ax.set_yticklabels(terms, fontsize=9)
+        ax.set_title(title, fontsize=10)
+        ax.legend(fontsize=8, loc="lower right")
+    fig.suptitle("n19 — dyad covariates across specifications (bands are "
+                 "+/-1.96 two-way cluster SE; continuous covariates standardized)",
+                 fontsize=11)
+    fig.tight_layout()
+    fig.savefig(FIG / "n19_gravity_coefplot.png", bbox_inches="tight")
+    plt.close(fig)
+    log.info("wrote %s", FIG / "n19_gravity_coefplot.png")
+
+
+def build_node_fit(est: pd.DataFrame, phase: str = TD) -> pd.DataFrame:
+    """Per-node actual vs covariates-predicted degree — the object behind n20.
+
+    The model is EXACTLY the stored `lpm_cov` specification (NODE_X +
+    DYAD_X_NOFE, no fixed effects), because the figure and the explorer have to
+    show numbers a reader can trace to a published coefficient table. Fitting
+    `NODE_X + DYAD_X` instead — which this figure used to do — adds the three
+    dyad-level OR missingness indicators on top of the side-specific ones, giving
+    a 23-covariate model whose fitted values differ materially from the
+    21-covariate one that is reported (the node-margin correlations move from
+    0.58/0.56 to 0.64/0.58). `_assert_full_rank` runs first regardless.
+
+    It is deliberately the NO-FIXED-EFFECTS model. With transmitter and receiver
+    fixed effects the fitted values reproduce every node margin exactly — the
+    score equations force it, verified to machine zero — so the FE model's "fit"
+    carries no information. The question worth asking is how far the observable
+    attributes get on their own, and the answer (they get about halfway) IS the
+    section's finding.
+
+    Long by role because 44 of the 91 rostered institutions are both a
+    transmitter and a receiver, and those are two different margins of the same
+    model. `gap = predicted - actual`, so positive means the observables expect
+    more partners than the institution actually has.
+
+    Fitted values are NOT clipped to [0, 1], though 86 of 4,050 (2.1%) fall
+    outside it — 55 below zero, 31 above one — which is the usual price of a
+    linear probability model. Clipping is rejected on purpose: the OLS normal
+    equations are what make the fitted values sum to the observed tie count on
+    each side, which is the accounting identity `run_checks` and the K4
+    consistency check both rely on, and clipping would break it. It costs almost
+    nothing to leave them alone — clipping moves no node's expected degree by
+    more than 2.5 ties and moves the margin correlations by under 0.005.
+    """
+    import pyfixest as pf
+    d = est.copy()
+    xcols = NODE_X + DYAD_X_NOFE
+    _assert_full_rank(d, xcols, "node-fit covariate")
+    fit = pf.feols(f"tie ~ {' + '.join(xcols)}", data=d)
+    d["fit"] = fit.predict()
+
+    out = []
+    for key, role in (("transmitter_id", "transmitter"), ("receiver_id", "receiver")):
+        g = (d.groupby(key)
+             .agg(n_dyads=("tie", "size"), actual=("tie", "sum"), predicted=("fit", "sum"))
+             .reset_index().rename(columns={key: "org_id"}))
+        g["role"] = role
+        out.append(g)
+    nf = pd.concat(out, ignore_index=True)
+    nf["gap"] = nf["predicted"] - nf["actual"]
+    nf.insert(0, "phase", phase)
+    for role, grp in nf.groupby("role"):
+        log.info("node fit (%s, %s): %d nodes, corr(actual, predicted) = %.3f, "
+                 "gap range %+.1f to %+.1f", phase, role, len(grp),
+                 float(grp["actual"].corr(grp["predicted"])),
+                 float(grp["gap"].min()), float(grp["gap"].max()))
+    return nf[NODEFIT_COLS]
+
+
+def fig_fit(nodefit: pd.DataFrame) -> None:
+    """n20 — covariates-only predicted vs actual node margins, from the stored table.
+
+    Renders only from `build_node_fit`'s output, so the figure, the stored panel
+    and the interactive explorer cannot disagree about a single number.
+    """
+    nf = nodefit[nodefit["phase"] == TD]
+    fig, axes = plt.subplots(1, 2, figsize=(11.0, 4.8))
+    panels = (("transmitter", "out-degree (transmitters)", OKABE[0]),
+              ("receiver", "in-degree (receivers)", OKABE[3]))
+    for ax, (role, lab, col) in zip(axes, panels):
+        g = nf[nf["role"] == role]
+        if g.empty:
+            ax.text(0.5, 0.5, f"no {role} rows", ha="center", va="center",
+                    transform=ax.transAxes)
+            continue
+        r = float(g["actual"].corr(g["predicted"]))
+        ax.scatter(g["actual"], g["predicted"], s=24, color=col, alpha=0.6)
+        lim = max(float(g["actual"].max()), float(g["predicted"].max())) * 1.05
+        ax.plot([0, lim], [0, lim], color="0.4", lw=1.0, ls="--")
+        ax.set_xlabel(f"actual {lab}")
+        ax.set_ylabel(f"predicted {lab}")
+        ax.set_title(f"{lab}: corr = {r:.2f} (n = {len(g)})", fontsize=10)
+    fig.suptitle("n20 — node margins predicted by observables alone (no fixed "
+                 "effects; the FE model reproduces the margins exactly by "
+                 "construction)", fontsize=11)
+    fig.tight_layout()
+    fig.savefig(FIG / "n20_gravity_fit.png", bbox_inches="tight")
+    plt.close(fig)
+    log.info("wrote %s", FIG / "n20_gravity_fit.png")
+
+
+# --------------------------------------------------------------------------- main
+def main() -> None:
+    ap = argparse.ArgumentParser(
+        description="Two-part gravity model of dyadic tie formation and intensity.")
+    ap.add_argument("--with-pi", action="store_true",
+                    help="also build the payment-initiation universe and run the "
+                         "headline specs on it (robustness; the PI receiver set "
+                         "is the ACTIVE one from net_nodes, 55 orgs, not the "
+                         "60-receiver roster — 5 rostered receivers never "
+                         "received anything and never entered the pair panel)")
+    ap.add_argument("--skip-figures", action="store_true", help="tables only")
+    ap.add_argument("--skip-boot", action="store_true",
+                    help="skip the wild cluster bootstrap (p_boot = NaN)")
+    ap.add_argument("--boot-reps", type=int, default=BOOT_REPS)
+    args = ap.parse_args()
+    _setup_logging()
+    _guard_inputs()
+
+    nodes = _load("net_nodes")
+    nodes["org_id"] = nodes["org_id"].astype(str)
+    attrs = _load("net_node_attrs")
+    pair_totals = _load("of_pair_totals")
+    edges_week = _load("net_edges_week")
+    edges_quarter = _load("net_edges_quarter")
+    meso = _load("net_meso_node_quarter")
+
+    dyads = build_dyads(TD, nodes, attrs, pair_totals, edges_week, meso)
+    dyq = build_dyads_quarter(dyads, edges_quarter, meso)
+
+    est = make_estimation_frame(dyads, TD)
+    rows = cross_section_specs(est, "td", skip_boot=args.skip_boot,
+                               boot_reps=args.boot_reps)
+    rows += quarterly_specs(est, dyq, skip_boot=args.skip_boot,
+                            boot_reps=args.boot_reps)
+
+    if args.with_pi:
+        dy_pi = build_dyads(PI, nodes, attrs, pair_totals, edges_week, meso)
+        est_pi = make_estimation_frame(dy_pi, PI)
+        rows += cross_section_specs(est_pi, "pi", headline_only=True,
+                                    skip_boot=True)
+        dyads = pd.concat([dyads, dy_pi], ignore_index=True)
+
+    res = pd.DataFrame(rows, columns=GRAV_RESULT_COLS)
+    nodefit = build_node_fit(est, TD)
+    _selftest_demean()
+    _selftest_ols_cluster()
+    run_checks(dyads, dyq, res, pair_totals, edges_quarter, nodefit)
+    cross_library_check(est)
+
+    if not args.skip_figures:
+        fig_margins(est)
+        fig_coefplot(res)
+        fig_fit(nodefit)
+
+    atomic_write_outputs(dyads[DYAD_COLS], PROC, "net_dyads",
+                         sort_cols=["phase", "transmitter_id", "receiver_id"],
+                         log=log)
+    atomic_write_outputs(dyq[DYADQ_COLS], PROC, "net_dyads_quarter",
+                         sort_cols=["phase", "q", "transmitter_id", "receiver_id"],
+                         log=log)
+    atomic_write_outputs(res, PROC, "net_gravity_results",
+                         sort_cols=["block", "spec", "outcome", "sample", "term"],
+                         log=log)
+    atomic_write_outputs(nodefit, PROC, "net_gravity_nodefit",
+                         sort_cols=["phase", "role", "org_id"], log=log)
+    log.info("done: net_dyads %d | net_dyads_quarter %d | net_gravity_results %d "
+             "| net_gravity_nodefit %d",
+             len(dyads), len(dyq), len(res), len(nodefit))
+
+
+if __name__ == "__main__":
+    main()

@@ -9,7 +9,40 @@ that validates the result.
 | --- | --- |
 | [`run_of_dashboard_scrapes.py`](run_of_dashboard_scrapes.py) | Runs the dashboard chain in order (smoke → refresh → Phase-C pulls → checks) with a timed start and a RAM watchdog |
 | [`check_of_consistency.py`](check_of_consistency.py) | Offline accounting identities across the panels (no network) |
+| `net_1_quality.py` … `net_8_gravity.py` | The analysis chain over the scraped panels (see below) |
+| [`make_network_report.py`](make_network_report.py) | Renders the deliverable from stored panels only — it runs no estimation of its own |
 | `logs/` | Run log + the watchdog's pause sentinel (gitignored) |
+
+## Analysis chain
+
+The `net_*` scripts turn the bilateral panels into the transmission-network study.
+Each one writes its outputs to `../Open_Finance_Debt/processed/` and self-asserts before
+writing; run them in order from `Open-Finance/Code/`:
+
+```bash
+python Open_Finance_Competition/net_1_quality.py        # coverage, success shares, flags
+python Open_Finance_Competition/net_2_build.py          # nodes, edges (weekly/monthly/quarterly)
+python Open_Finance_Competition/net_3_structure.py      # global, centrality, meso, temporal
+python Open_Finance_Competition/net_5_layers.py         # information-type layers
+python Open_Finance_Competition/net_6_attributes.py     # institution attributes
+python Open_Finance_Competition/net_7_outcomes.py       # position vs deposits/spreads
+python Open_Finance_Competition/net_8_gravity.py        # dyadic two-part gravity model
+python Open_Finance_Competition/net_4_viz.py            # maps + net_explorer.html (LAST)
+python Open_Finance_Competition/check_of_consistency.py # must stay 0 FAIL
+python Open_Finance_Competition/make_network_report.py --pdf --tex
+```
+
+`net_8_gravity.py` models the dyad universe itself (89 × 46 potential transactional-data
+pairs) rather than aggregate structure, so it depends on net_2, net_3 and net_6, and
+optionally on net_5 plus the pair × API scrape for its leave-one-out product-mix covariate.
+It needs `pyfixest` and `linearmodels` (see `../Open_Finance_Debt/requirements.txt`).
+
+**`net_4_viz.py` runs last, not fourth.** Its static figures need only net_2/net_3, but the
+interactive explorer enriches nodes from net_6 (attributes), net_7 (section-10 exposure) and
+net_8 (the gravity fit gap). Each is optional and the explorer degrades gracefully without
+them, so running it earlier is not an error — it just silently produces an explorer missing
+those colourings. Re-running it alone costs about a minute:
+`python Open_Finance_Competition/net_4_viz.py --only html`.
 
 ## Resource courtesy
 

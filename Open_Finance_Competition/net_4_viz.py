@@ -16,6 +16,12 @@ information-transmission network analysis:
     figures/n12_edge_survival.png        cohort survival + quarterly Jaccard
     ../net_explorer.html                 interactive two-phase explorer (pyvis, offline)
 
+The explorer optionally enriches nodes from later stages — attributes (net_6),
+section-10 exposure (net_7) and the gravity fit gap (net_8). Each is loaded only if
+present, so this script still runs standalone at its place in the pipeline; but to
+embed all of them the explorer must be rebuilt AFTER those stages, which is why the
+documented run order puts net_4_viz.py last. Re-running it costs about a minute.
+
 Design notes:
   * Backbone = disparity filter (Serrano et al. 2009), alpha=0.05: an edge is kept
     if it survives the out-side test at the transmitter OR the in-side test at the
@@ -918,13 +924,22 @@ def _top_counterparties(G: nx.DiGraph, v, names: dict, direction: str, k: int = 
                      for u, w in edges[:k])
 
 
-def load_node_context() -> tuple[pd.DataFrame, dict]:
-    """Institution attributes (net_6) + exposure (net_7), for the explorer only.
+def load_node_context() -> tuple[pd.DataFrame, dict, dict]:
+    """Institution attributes (net_6) + exposure (net_7) + model fit (net_8).
 
-    Both are optional: the explorer predates them and must still build if either is
-    missing. Exposure is carried as SHARE OF IDENTIFYING VARIATION, never as a result —
+    All three are optional: the explorer predates them and must still build if any
+    is missing. Two of them carry the same warning label.
+
+    Exposure is carried as SHARE OF IDENTIFYING VARIATION, never as a result —
     section 10 concludes this design cannot read it as an effect, and an interactive
     tool must not imply otherwise.
+
+    The net_8 fit gap is `predicted - actual` degree from the COVARIATES-ONLY
+    gravity model, and it is a statement about the model, not about the
+    institution: net_8's finding is that observable attributes barely predict which
+    links form, so the gap measures how far the observables miss, and a large gap
+    is not a property of the bank. Only the fit gap is carried, never a predicted
+    tie for any specific pair — the model has no such predictive content to offer.
     """
     attrs = pd.DataFrame()
     p = PROC / "net_node_attrs.parquet"
@@ -946,7 +961,37 @@ def load_node_context() -> tuple[pd.DataFrame, dict]:
                 if v is not None and np.isfinite(v) and v > 0:
                     expo[str(org)] = float(v)
             log.info("explorer: exposure attached to %d orgs", len(expo))
-    return attrs, expo
+
+    # net_8 node fit. Stored long by role (an institution can be both a
+    # transmitter and a receiver), summed here because a node carries one colour;
+    # the per-role split is kept for the hover text.
+    fit: dict[str, dict] = {}
+    r = PROC / "net_gravity_nodefit.parquet"
+    if r.exists():
+        nf = pd.read_parquet(r)
+        need = {"phase", "org_id", "role", "actual", "predicted", "gap"}
+        if need <= set(nf.columns):
+            nf = nf[nf["phase"] == "transactional-data"]
+            for org, grp in nf.groupby(nf["org_id"].astype(str)):
+                per_role = {str(row.role): (float(row.actual), float(row.predicted))
+                            for row in grp.itertuples(index=False)}
+                fit[org] = {
+                    "actual": float(grp["actual"].sum()),
+                    "predicted": float(grp["predicted"].sum()),
+                    "gap": float(grp["gap"].sum()),
+                    "roles": per_role,
+                }
+            log.info("explorer: net_8 fit gap attached to %d orgs (gap %+.1f to %+.1f "
+                     "ties)", len(fit),
+                     min((v["gap"] for v in fit.values()), default=0.0),
+                     max((v["gap"] for v in fit.values()), default=0.0))
+        else:
+            log.warning("explorer: net_gravity_nodefit lacks %s — fit colouring skipped",
+                        sorted(need - set(nf.columns)))
+    else:
+        log.info("explorer: no net_gravity_nodefit (run net_8_gravity.py) — the fit "
+                 "colouring is omitted from the HTML")
+    return attrs, expo, fit
 
 
 def make_explorer(qe: pd.DataFrame, names: dict, window: list[str], alpha: float) -> None:
@@ -971,7 +1016,7 @@ def make_explorer(qe: pd.DataFrame, names: dict, window: list[str], alpha: float
     in_s = dict(Gall.in_degree(weight="w"))
     out_s = dict(Gall.out_degree(weight="w"))
 
-    attrs, expo = load_node_context()
+    attrs, expo, fit = load_node_context()
     A = attrs.set_index("org_id").to_dict("index") if not attrs.empty else {}
     # Bank-type palette: the economically meaningful split the static maps cannot show
     # (n5 colours by Louvain community, which is topological, not institutional).
@@ -1046,6 +1091,15 @@ def make_explorer(qe: pd.DataFrame, names: dict, window: list[str], alpha: float
                 f"Deposit-panel exposure: {expo[str(v)]:.2f} SD — one of the {len(expo)} "
                 f"conglomerates carrying the identifying variation in section 10 "
                 f"(a sample property, NOT an estimated effect)")
+        f = fit.get(str(v))
+        if f:
+            per_role = "; ".join(
+                f"as {role} {act:.0f} actual vs {pred:.1f} expected"
+                for role, (act, pred) in sorted(f["roles"].items()))
+            lines.append(
+                f"Gravity fit gap: {f['gap']:+.1f} ties ({per_role}) — how far the "
+                f"observable-attribute model misses this institution's partner count; "
+                f"a property of the model, not of the bank")
         title = "\n".join(lines)
         net.add_node(str(v), label=_trunc(name, 20), title=title, size=size,
                      color=(BD_COLOR.get(bd) or GRAY), shape="dot")
@@ -1063,13 +1117,16 @@ def make_explorer(qe: pd.DataFrame, names: dict, window: list[str], alpha: float
             net.add_edge(str(u), str(v), width=float(width),
                          color=edge_rgba[phase], title=title)
 
-    # Three colour schemes the viewer can switch between. Bank type is the default
-    # because it is the split the paper is about; community is topological; exposure
-    # shows where section 10's identifying variation actually sits (one unit dominates).
+    # Colour schemes the viewer can switch between. Bank type is the default because
+    # it is the split the paper is about; community is topological; exposure shows
+    # where section 10's identifying variation actually sits (one unit dominates);
+    # the fit gap shows where net_8's covariates-only model misses. The last two are
+    # present only when their upstream stage has run.
     import json as _json
     cols_bd = {str(v): (BD_COLOR.get(str(A.get(v, {}).get("is_digital_D")) )or GRAY)
                for v in drawn_nodes}
     cols_comm = {str(v): color_of.get(v, GRAY) for v in drawn_nodes}
+    NODATA = "#eeeeee"
 
     def _heat(x: float) -> str:
         t = 0.0 if emax <= 0 else min(max(x / emax, 0.0), 1.0)
@@ -1078,9 +1135,34 @@ def make_explorer(qe: pd.DataFrame, names: dict, window: list[str], alpha: float
         b = int(245 - 60 * t)
         return f"rgb({r},{g},{b})"
 
-    cols_expo = {str(v): (_heat(expo.get(str(v), 0.0)) if str(v) in expo else "#eeeeee")
+    cols_expo = {str(v): (_heat(expo.get(str(v), 0.0)) if str(v) in expo else NODATA)
                  for v in drawn_nodes}
     n_bd = sum(1 for v in drawn_nodes if str(A.get(v, {}).get("is_digital_D")) in ("B", "D"))
+
+    # Fit gap: DIVERGING and symmetric about zero, because the sign is the whole
+    # point (over- vs under-predicted) and a sequential ramp would hide it. The
+    # limit is the largest absolute gap actually drawn, so the scale never implies
+    # a range the data does not reach. Endpoints are Okabe-Ito bluish-green and
+    # reddish-purple — deliberately NOT the blue/vermillion pair the bank-type
+    # colouring uses, so a reader cannot confuse the two legends.
+    FIT_UNDER, FIT_OVER = (0, 158, 115), (204, 121, 167)
+    FIT_MID = (245, 245, 245)
+    fit_drawn = {str(v): fit[str(v)]["gap"] for v in drawn_nodes if str(v) in fit}
+    fit_lim = max((abs(g) for g in fit_drawn.values()), default=0.0)
+
+    def _rgb(t: tuple[int, int, int]) -> str:
+        return f"rgb({t[0]},{t[1]},{t[2]})"
+
+    def _diverge(x: float) -> str:
+        if fit_lim <= 0:
+            return _rgb(FIT_MID)
+        t = max(-1.0, min(1.0, x / fit_lim))
+        end = FIT_UNDER if t < 0 else FIT_OVER
+        a = abs(t)
+        return _rgb(tuple(int(m + (e - m) * a) for m, e in zip(FIT_MID, end)))
+
+    cols_fit = {str(v): (_diverge(fit_drawn[str(v)]) if str(v) in fit_drawn else NODATA)
+                for v in drawn_nodes}
 
     html = net.generate_html(notebook=False)
     # vis-network inserts string titles as text: preserve our newlines
@@ -1101,20 +1183,40 @@ def make_explorer(qe: pd.DataFrame, names: dict, window: list[str], alpha: float
     leg_expo = ('<span style="margin-left:12px;color:#555">darker = larger share of the '
                 "identifying variation behind section 10; pale = not in the deposit "
                 'panel</span>')
+    schemes = {"bd": cols_bd, "comm": cols_comm, "expo": cols_expo}
     legends = {"bd": leg_bd, "comm": leg_comm, "expo": leg_expo}
+    buttons = ("<button onclick=\"ofColour('bd')\">bank type</button>"
+               "<button onclick=\"ofColour('comm')\">community</button>"
+               "<button onclick=\"ofColour('expo')\">exposure</button>")
+    note = ('Node size = adjusted call volume; edges are the disparity-filter backbone. '
+            "Exposure shading marks the conglomerates that carry section 10's "
+            'identifying variation — a property of the sample, not an estimated effect.')
+    if fit_drawn:
+        n_fit = len(fit_drawn)
+        leg_fit = (
+            f'{sw % _rgb(FIT_UNDER)}under-predicted'
+            f'{sw % _rgb(FIT_MID)}on target'
+            f'{sw % _rgb(FIT_OVER)}over-predicted'
+            f'{sw % NODATA}no fit'
+            f'<span style="margin-left:12px;color:#555">gap = expected − actual partner '
+            f'count from the observable-attribute model, ±{fit_lim:.0f} ties '
+            f'({n_fit} of {len(drawn_nodes)} nodes are in the transactional-data dyad '
+            f'universe). This grades the MODEL, not the institution.</span>')
+        schemes["fit"] = cols_fit
+        legends["fit"] = leg_fit
+        buttons += "<button onclick=\"ofColour('fit')\">gravity fit gap</button>"
+        note += (' The fit-gap shading shows where a model built only from observable '
+                 'attributes misses an institution\'s partner count; net_8 finds those '
+                 'attributes explain little, so the gaps are large by construction and '
+                 'are not predictions about any particular pair.')
     ctl = (
         '<div id="ofctl">'
         '<b>Colour nodes by:</b> '
-        "<button onclick=\"ofColour('bd')\">bank type</button>"
-        "<button onclick=\"ofColour('comm')\">community</button>"
-        "<button onclick=\"ofColour('expo')\">exposure</button>"
+        f'{buttons}'
         f'<span id="oflegend">{leg_bd}</span>'
-        '<div style="margin-top:6px;color:#555">Node size = adjusted call volume; edges '
-        'are the disparity-filter backbone. Exposure shading marks the conglomerates that '
-        "carry section 10's identifying variation — a property of the sample, not an "
-        'estimated effect.</div></div>'
+        f'<div style="margin-top:6px;color:#555">{note}</div></div>'
         "<script>\n"
-        f"const OFC = {_json.dumps({'bd': cols_bd, 'comm': cols_comm, 'expo': cols_expo})};\n"
+        f"const OFC = {_json.dumps(schemes)};\n"
         f"const OFLEG = {_json.dumps(legends)};\n"
         "function ofColour(k){\n"
         "  var m = OFC[k]; if(!m) return;\n"
@@ -1137,8 +1239,9 @@ def make_explorer(qe: pd.DataFrame, names: dict, window: list[str], alpha: float
         f'network — {window[0]}–{window[-1]}</h2>'
         f'<p style="margin:0;font-size:12.5px;line-height:1.45;color:#555">'
         f'Disparity-filter backbone (α={alpha:g}) of both bilateral phases. '
-        'Node size ∝ √(in+out adjusted calls, both phases); node colour = Louvain '
-        'community (seed 42). Edge colour = phase: '
+        'Node size ∝ √(in+out adjusted calls, both phases); node colour starts as '
+        f'bank type and switches with the buttons above ({len(schemes)} schemes). '
+        'Edge colour = phase: '
         '<b style="color:#0072B2">blue = transactional data</b>, '
         '<b style="color:#E69F00">orange = payment initiation</b>; width ∝ log volume; '
         'arrow points transmitter → receiver. Hover a node for its roles, in/out volume, '
