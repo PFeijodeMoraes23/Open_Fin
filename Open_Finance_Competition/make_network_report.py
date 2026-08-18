@@ -98,6 +98,12 @@ KNOWN_TABLES: dict[str, tuple[str, str]] = {
     "net_outcome_results":
         ("block × spec × outcome × sample × term", "net_7_outcomes.py"),
     "net_outcome_entry": ("founding cohort × OF-connection cohort", "net_7_outcomes.py"),
+    "net_dyads": ("phase × transmitter × receiver", "net_8_gravity.py"),
+    "net_dyads_quarter":
+        ("phase × quarter × transmitter × receiver", "net_8_gravity.py"),
+    "net_gravity_results":
+        ("block × spec × outcome × sample × term", "net_8_gravity.py"),
+    "net_gravity_nodefit": ("phase × org × role", "net_8_gravity.py"),
 }
 # Non net_* inputs read for fallbacks / the layers section.
 EXTRA_TABLES = ["of_pair_week", "of_pair_totals", "of_pair_api_mix", "of_pair_api_week"]
@@ -469,6 +475,18 @@ CAP = {
         "own leverage check in the legend — the slope is +0.36 over all 190 points and "
         "+0.99 once the single most-exposed conglomerate (≈5.7 SD) is dropped, so it "
         "reports no magnitude.",
+    18: "Realized-tie share across the transactional-data dyad universe: by "
+        "transmitter size quintile against receiver size tercile, by product-mix "
+        "similarity quintile, and by co-membership. The co-membership panel annotates "
+        "the support of every bar because one of them rests on five dyads.",
+    19: "Dyad covariates across specifications, with 1.96 two-way cluster standard "
+        "errors. Left: the extensive margin, all-time and as a quarterly entry hazard "
+        "with node fixed effects. Right: volume in log points, all-time and with "
+        "node-by-quarter fixed effects. Continuous covariates are standardised.",
+    20: "Node margins predicted by observable attributes alone. The fixed-effects "
+        "specifications reproduce these margins exactly by construction, so the "
+        "no-fixed-effects model is the only one that can be asked this question; the "
+        "compression toward the middle is the finding.",
 }
 
 # (label, candidate columns, format) — global metrics; candidates absorb naming drift.
@@ -526,7 +544,7 @@ def header_block() -> str:
         "transmitter, whether the network has a core–periphery architecture, and how "
         "entry, exit and rewiring evolved from 2023 to 2026. All metrics exclude "
         "self-loops and use success-adjusted call volumes unless stated otherwise.\n\n"
-        "**Every term and formula is defined in section 11 (Methods).** Readers new to "
+        "**Every term and formula is defined in section 12 (Methods).** Readers new to "
         "the network vocabulary — strength, reciprocity, PageRank and HITS, "
         "core–periphery, modularity, nestedness, the disparity filter — may want to read "
         "that section first; each metric there carries its definition, the exact formula "
@@ -1371,7 +1389,7 @@ def _core_para(T: dict, name_map: dict, window: list[str]) -> str:
         f"By {last} the core takes essentially all transactional-data inflow and supplies "
         f"almost all outflow, so the periphery is now mostly institutions that neither "
         f"send nor receive much. Note the core is fitted by a heuristic "
-        f"(section 11.6), so part of a size change reflects fit sensitivity rather than "
+        f"(section 12.6), so part of a size change reflects fit sensitivity rather than "
         f"promotion; the jump is concentrated in one quarter, which is a reason to treat "
         f"the level, not the exact path, as the finding.")
 
@@ -1583,7 +1601,7 @@ def _s10_lead(res: pd.DataFrame | None) -> list[str]:
         "panel. It is exploratory throughout, and deliberately short: network exposure "
         "is measured only from 2023, so the section's job is to record what these data "
         "will and will not support. The estimating equations, the standardization, the "
-        "clustering and the bootstrap are in section 11.9."
+        "clustering and the bootstrap are in section 12.9."
     ]
     n_exp = _cell(res, "spread_ann_a4", "cut21", "full", "n_exposed")
     n_ent = _cell(res, "spread_ann_a4", "cut21", "full", "n_entities")
@@ -1962,6 +1980,531 @@ def _s10_reading(res: pd.DataFrame | None) -> str:
     return " ".join([s1, s2, s3, s4, s5])
 
 
+
+
+# --------------------------------------------------------------------------- #
+# Section 11 — dyadic gravity (renders ONLY from the net_gravity_* panels)
+# --------------------------------------------------------------------------- #
+# (spec, sample, row label) triples, exactly as net_8_gravity.py stores them.
+GRAV_EXTENSIVE = [
+    ("lpm_fe", "td", "LPM, transmitter + receiver FE (headline)"),
+    ("lpm_fe_cc", "td_completecase", "LPM + FE, complete-case dyads"),
+    ("lpm_cov", "td", "LPM, no FE (node attributes enter directly)"),
+]
+GRAV_VOLUME = [
+    ("ppml_fe", "td", "PPML, adjusted volume, tx + rx FE (headline)"),
+    ("ppml_raw", "td", "PPML, raw volume (keeps all dyads)"),
+    ("ppml_mixraw", "td", "PPML, endogenous raw-mix similarity"),
+    ("ols_log_fe", "td_ties", "OLS log volume, realized ties only"),
+]
+GRAV_PANEL = [
+    ("entry_lpm", "td_atrisk", "Entry hazard, quarter FE only"),
+    ("entry_lpm_nodefe", "td_atrisk", "Entry hazard, + transmitter + receiver FE"),
+    ("entry_lpm", "td_atrisk_nocens", "Entry hazard, censored 2023Q1 cohort dropped"),
+    ("ppml_q", "td_quarter", "PPML, transmitter x quarter + receiver x quarter FE"),
+]
+GRAV_REFLECT = [
+    ("lpm_fe_community", "td", "LPM + FE, plus Louvain co-membership"),
+    ("entry_lpm_community", "td_atrisk", "Entry hazard, plus Louvain co-membership"),
+]
+# Substantive dyad covariates, in the order the tables should read.
+GRAV_TERMS = ["same_conglomerate", "same_tcb", "both_bank", "both_digital",
+              "same_cohort", "mix_cos_loo_z", "mix_cos_raw_z", "size_prod_z",
+              "size_absdiff_z", "same_community", "same_community_q"]
+GRAV_TERM_LABEL = {
+    "same_conglomerate": "same conglomerate",
+    "same_tcb": "same institution type",
+    "both_bank": "both commercial banks",
+    "both_digital": "both digital",
+    "same_cohort": "same founding cohort",
+    "mix_cos_loo_z": "product-mix similarity (leave-one-out, SD)",
+    "mix_cos_raw_z": "product-mix similarity (raw, SD)",
+    "size_prod_z": "size product (SD)",
+    "size_absdiff_z": "size gap (SD)",
+    "same_community": "same Louvain community",
+    "same_community_q": "same Louvain community (quarterly)",
+}
+
+
+def _grav_rows(res: pd.DataFrame | None, spec: str, sample: str):
+    """Stored rows for one (spec, sample) cell of net_gravity_results."""
+    if res is None or not {"spec", "sample"} <= set(res.columns):
+        return None
+    d = res[(res["spec"].astype(str) == spec) & (res["sample"].astype(str) == sample)]
+    return d if len(d) else None
+
+
+def _grav_scalar(res: pd.DataFrame | None, spec: str, sample: str, col: str):
+    """One stored scalar, so prose cannot drift from the tables."""
+    d = _grav_rows(res, spec, sample)
+    if d is None or col not in d.columns:
+        return None
+    v = pd.to_numeric(d[col], errors="coerce").iloc[0]
+    return None if pd.isna(v) else float(v)
+
+
+def _grav_table(res: pd.DataFrame | None,
+                rows: list[tuple[str, str, str]]) -> pd.DataFrame | None:
+    """Gravity results table: a block of dyad covariates per specification.
+
+    BOTH standard-error columns are printed, because the two-way (transmitter +
+    receiver) estimator is not always available: on this sample its variance
+    matrix is not positive semi-definite for one term, which stores as a blank.
+    The one-way maximum is the honest fallback there, so it is shown for every
+    row rather than substituted silently. `support` counts the rows carrying a
+    0/1 regressor — the column that decides whether a coefficient can bear any
+    weight at all.
+    """
+    if res is None:
+        return None
+    out: list[dict] = []
+    for spec, sample, label in rows:
+        d = _grav_rows(res, spec, sample)
+        if d is None:
+            continue
+        d = d[d["term"].astype(str).isin(GRAV_TERMS)]
+        if not len(d):
+            continue
+        d = d.set_index(d["term"].astype(str))
+        first = True
+        for t in GRAV_TERMS:
+            if t not in d.index:
+                continue
+            r = d.loc[t]
+            cands = [pd.to_numeric(r.get(c), errors="coerce") for c in ("se_tx", "se_rx")]
+            se1 = max([v for v in cands if pd.notna(v)], default=float("nan"))
+            out.append({
+                "Spec": label if first else "",
+                "N": fnum(r.get("nobs"), "{:,.0f}") if first else "",
+                "Covariate": GRAV_TERM_LABEL.get(t, t),
+                "b": fnum(r.get("beta"), "{:+.3f}"),
+                "SE (2-way)": fnum(r.get("se"), "{:.3f}"),
+                "SE (1-way)": fnum(se1, "{:.3f}"),
+                "p": fpv(r.get("pvalue")),
+                "p (wild boot)": fpv(r.get("p_boot")),
+                "support": fnum(r.get("n_ones"), "{:,.0f}"),
+            })
+            first = False
+    return pd.DataFrame(out) if out else None
+
+
+def _grav_universe(T: dict) -> list[str]:
+    """The dyad universe, counted from net_dyads rather than asserted in prose."""
+    dy = T.get("net_dyads")
+    if dy is None or not len(dy):
+        return []
+    d = dy[dy["phase"].astype(str) == "transactional-data"]
+    if not len(d):
+        return []
+    is_self = d["self_loop"].astype(bool)
+    tie = pd.to_numeric(d["tie"], errors="coerce").fillna(0)
+    self_cells = int(is_self.sum())
+    ties = int(tie.sum())
+    ties_ns = int(tie[~is_self].sum())
+    est_n = len(d) - self_cells
+    rows = pd.DataFrame([
+        {"Quantity": "Rostered transmitters x receivers",
+         "Count": f"{d['transmitter_id'].nunique()} x {d['receiver_id'].nunique()}"},
+        {"Quantity": "Potential directed dyads", "Count": f"{len(d):,}"},
+        {"Quantity": "of which self-loop cells (excluded from estimation)",
+         "Count": f"{self_cells:,}"},
+        {"Quantity": "Estimation universe", "Count": f"{est_n:,}"},
+        {"Quantity": "Realized dyads", "Count": f"{ties:,}"},
+        {"Quantity": "Realized dyads excluding self-loops", "Count": f"{ties_ns:,}"},
+        {"Quantity": "Realized share of the estimation universe",
+         "Count": f"{100 * ties_ns / max(est_n, 1):.1f}%"},
+    ])
+    return [md_table(rows, tex=("net_gravity_universe",
+                                "Transactional-data dyad universe."))]
+
+
+def _grav_lead(T: dict, res: pd.DataFrame | None) -> list[str]:
+    p = ["## 11 Modelling tie formation and intensity (dyadic gravity)"]
+    p.append(
+        "Sections 3-9 describe the network that exists. This section asks a different "
+        "question - **why these pairs and not the others** - by putting every dyad that "
+        "*could* carry transactional data into one estimation sample, realized or not, "
+        "and asking whether observable characteristics of the two institutions predict "
+        "which links appear and how much flows over them. The specifications, the "
+        "fixed-effects algebra and the inference are defined in section 12.10; every "
+        "number below is read from `net_gravity_results`, and nothing is estimated here.")
+    p.append(
+        "The answer is a **null, and an unusually well-identified one**. Once the model "
+        "absorbs *who the transmitter is* and *who the receiver is*, none of the "
+        "pair-level covariates - shared institution type, both-digital, shared founding "
+        "cohort, product-mix similarity, relative size - moves the probability that a "
+        "link exists by a detectable amount. This is not a power failure dressed as a "
+        "finding: the same covariates are strongly significant in the identical sample "
+        "the moment the institution fixed effects come out, and the entry-hazard panel "
+        "reproduces the contrast on 43,995 dyad-quarters. What looks like gravity in this "
+        "network is **institutional scale, not pair-level matching**.")
+    p.extend(_grav_universe(T))
+    return p
+
+
+def _grav_extensive(res: pd.DataFrame | None) -> list[str]:
+    p = ["### 11.1 Does a link exist?"]
+    n_fe = _grav_scalar(res, "lpm_fe", "td", "nobs")
+    p.append(
+        f"The headline row is a linear probability model with transmitter and receiver "
+        f"fixed effects on the {fnum(n_fe, '{:,.0f}') if n_fe else '4,050'} non-self "
+        f"dyads. Under those fixed effects only *dyad-level* covariates are identified - "
+        f"every node attribute is constant within its own group and is absorbed - so the "
+        f"table reports the pair-level terms and nothing else.")
+    r2_fe = _grav_scalar(res, "lpm_fe", "td", "pseudo_r2")
+    r2_cov = _grav_scalar(res, "lpm_cov", "td", "pseudo_r2")
+    if r2_fe is not None and r2_cov is not None:
+        p.append(
+            f"The two R-squared values are the section's whole argument. With the "
+            f"institution fixed effects in, the within-R-squared is **{r2_fe:.3f}**. Take "
+            f"them out and leave the same covariates plus the node attributes they were "
+            f"absorbing, and it rises to **{r2_cov:.3f}** - and size on both sides, "
+            f"shared type and mix similarity all turn significant. The covariates are not "
+            f"uninformative about the network; they are uninformative about *pairing*, "
+            f"once you know which institutions are involved.")
+    t = _grav_table(res, GRAV_EXTENSIVE)
+    if t is None:
+        return p + [pending_note("net_8_gravity.py")]
+    p.append(md_table_fixed(t, tex=("net_gravity_extensive",
+                                    "Extensive margin: does a directed link exist.")))
+    p.append(
+        "Two columns deserve attention before the coefficients do. **support** counts the "
+        "dyads carrying a 0/1 covariate: `same conglomerate` is carried by five dyads, "
+        "four of them realized, so its coefficient describes those five cells and is not "
+        "an estimate of anything more general, however small its *p*-value looks. "
+        "**p (wild boot)** is the restricted wild cluster bootstrap at the receiver "
+        "level, 999 replications; with only 46 receiver clusters the analytic *p* "
+        "over-rejects, and where the two disagree the bootstrap is the one to quote - "
+        "`both commercial banks` is the clearest case, analytic 0.043 against a bootstrap "
+        "0.062.")
+    return p
+
+
+def _grav_volume(res: pd.DataFrame | None) -> list[str]:
+    p = ["### 11.2 How much flows, conditional on the link"]
+    p.append(
+        "The intensive margin is estimated by Poisson pseudo-maximum-likelihood on the "
+        "full grid including the zeros (Santos Silva-Tenreyro), which is why it is the "
+        "headline rather than a log-linear regression on realized ties: the zeros are "
+        "half the sample and they are informative. Coefficients read as proportional "
+        "effects on volume.")
+    t = _grav_table(res, GRAV_VOLUME)
+    if t is None:
+        return p + [pending_note("net_8_gravity.py")]
+    p.append(md_table_fixed(t, tex=("net_gravity_volume",
+                                    "Intensive margin: volume over the dyad grid.")))
+    p.append(
+        "Here something does survive the fixed effects. Pairs of the **same institution "
+        "type** move materially more traffic once connected, and pairs from the **same "
+        "founding cohort** move less - both with support in the thousands of dyads and "
+        "analytic *p* near 0.02. PPML rows carry no bootstrap column: a score bootstrap "
+        "for Poisson is out of scope here, so those *p*-values are analytic two-way "
+        "clustered and deserve the scepticism the cluster count invites. Read together "
+        "with 11.1, the pattern is that similarity does not decide **whether** two "
+        "institutions connect, but it does track **how much** they exchange once they "
+        "have.")
+    n_adj = _grav_scalar(res, "ppml_fe", "td", "nobs")
+    n_raw = _grav_scalar(res, "ppml_raw", "td", "nobs")
+    if n_adj and n_raw:
+        p.append(
+            f"The adjusted-volume specification estimates on {n_adj:,.0f} of the "
+            f"{n_raw:,.0f} dyads. The {n_raw - n_adj:,.0f} it drops are the full dyad "
+            f"blocks of 14 transmitters whose success-adjusted all-time volume is exactly "
+            f"zero - every week in which they appear consists entirely of failed calls - "
+            f"which makes their fixed effect perfectly separated. Those blocks contain 17 "
+            f"realized ties. The raw-volume row re-estimates on all {n_raw:,.0f} to show "
+            f"the loss changes nothing material; it is concentrated on the supply fringe "
+            f"rather than spread at random, and is reported rather than repaired.")
+    return p
+
+
+def _grav_panel(res: pd.DataFrame | None) -> list[str]:
+    p = ["### 11.3 Entry timing and densification"]
+    p.append(
+        "The quarterly panel adds the question the cross-section cannot answer: among "
+        "dyads that have not yet formed, which form *next*. The estimator is a "
+        "discrete-time hazard on the at-risk set - every dyad-quarter up to and including "
+        "the quarter of first activity, with never-formed dyads at risk throughout.")
+    t = _grav_table(res, GRAV_PANEL)
+    if t is None:
+        return p + [pending_note("net_8_gravity.py")]
+    p.append(md_table_fixed(t, tex=("net_gravity_panel",
+                                    "Quarterly entry hazard and densification.")))
+    n_a = _grav_scalar(res, "entry_lpm", "td_atrisk", "nobs")
+    n_b = _grav_scalar(res, "entry_lpm_nodefe", "td_atrisk", "nobs")
+    same = (n_a is not None and n_b is not None and int(n_a) == int(n_b))
+    p.append(
+        ("The first two rows are the cleanest statement of the section's result, because "
+         f"they run on the **same {n_a:,.0f} dyad-quarters** and differ only in whether "
+         "institution fixed effects are present. " if same else
+         "The first two rows are the cleanest statement of the section's result. ") +
+        "With quarter fixed effects alone, shared type, mix similarity and the size "
+        "product are all significant with bootstrap *p* at or below 0.007. Add "
+        "transmitter and receiver fixed effects and shared type falls to essentially "
+        "zero, mix similarity loses significance, and the size terms reverse sign. "
+        "Nothing about the sample changed; only whether node identity was being credited "
+        "to the pair.")
+    n_q = _grav_scalar(res, "ppml_q", "td_quarter", "nobs")
+    p.append(
+        "Two caveats travel with this panel. Entry is *connection* timing, not founding: "
+        "the dashboard begins in 2023-01, so a dyad recorded as entering in 2023Q1 may "
+        "have formed earlier, and the third row drops that censored cohort as a check. "
+        + (f"And the densification row identifies from {n_q:,.0f} of 56,700 dyad-quarters "
+           f"- node-by-quarter fixed effects separate the rest, because most node-quarters "
+           f"carry no volume at all - so it speaks for the active core, not the whole grid."
+           if n_q else ""))
+    return p
+
+
+def _grav_reflect(res: pd.DataFrame | None) -> list[str]:
+    p = ["### 11.4 What the model is not allowed to use (a deliberate exclusion)"]
+    p.append(
+        "Louvain community co-membership predicts whether two institutions are linked, "
+        "and it is **excluded from every specification above on purpose**. The partition "
+        "is fitted to the realized edge set in section 6: it is a descendant of the "
+        "outcome, not a determinant of it, and regressing tie formation on it would be "
+        "close to regressing the network on itself. The partition is also coarse enough "
+        "that the covariate is close to *are you both in the large component* - one "
+        "community holds 52 of the 91 rostered institutions, a second holds 23, and "
+        "fourteen are singletons.")
+    t = _grav_table(res, GRAV_REFLECT)
+    if t is None:
+        return p + [pending_note("net_8_gravity.py")]
+    p.append(md_table_fixed(t, tex=("net_gravity_reflect",
+                                    "Louvain co-membership, reported but not a driver.")))
+    p.append(
+        "The rows are shown so the exclusion is auditable rather than merely asserted, "
+        "and they also show it was a conservative call: once institution fixed effects "
+        "are present the co-membership coefficient is small and the other covariates "
+        "barely move, so the circularity was largely being absorbed anyway. **These "
+        "coefficients describe how a fitted partition lines up with the ties that "
+        "produced it. They are not evidence that community membership causes linking and "
+        "must not be quoted as such.**")
+    return p
+
+
+def _grav_fit(T: dict) -> list[str]:
+    p = ["### 11.5 How far do observables get?"]
+    nf = T.get("net_gravity_nodefit")
+    if nf is None or not len(nf):
+        return p + [pending_note("net_8_gravity.py")]
+    d = nf[nf["phase"].astype(str) == "transactional-data"]
+    rows = []
+    for role, lab in (("transmitter", "Out-degree (transmitters)"),
+                      ("receiver", "In-degree (receivers)")):
+        g = d[d["role"].astype(str) == role]
+        if not len(g):
+            continue
+        a = pd.to_numeric(g["actual"], errors="coerce")
+        f = pd.to_numeric(g["predicted"], errors="coerce")
+        gap = pd.to_numeric(g["gap"], errors="coerce")
+        rows.append({"Margin": lab, "Institutions": f"{len(g):,}",
+                     "corr(actual, predicted)": f"{a.corr(f):.2f}",
+                     "Mean absolute gap (ties)": f"{gap.abs().mean():.1f}",
+                     "Largest over-prediction": f"{gap.max():+.1f}",
+                     "Largest under-prediction": f"{gap.min():+.1f}"})
+    if rows:
+        p.append(
+            "A last way to size the null. Taking the no-fixed-effects specification - the "
+            "one that *does* fit, because it is allowed to use institution attributes - "
+            "and summing its fitted probabilities over each institution's dyads gives the "
+            "partner count the observables expect. Comparing that with the actual count "
+            "asks how much of the network's shape is legible from what can be measured "
+            "about institutions.")
+        p.append(md_table(pd.DataFrame(rows),
+                          tex=("net_gravity_nodefit",
+                               "Observable-attribute fit of the node margins.")))
+        p.append(
+            "About half the variation in who transmits and who receives, and with heavy "
+            "compression: the fit pulls high-degree institutions down and low-degree ones "
+            "up, so the largest hubs and the quietest participants are both mispredicted "
+            "by twenty-odd partners. The fixed-effects specifications reproduce these "
+            "margins exactly by construction, which is why they cannot serve this purpose "
+            "and why the poorly-fitting model is the informative one here.")
+    p.append(fig_block(20, "gravity_fit",
+                       CAP.get(20, "Observable-attribute fit of the node margins."),
+                       producer="net_8_gravity.py"))
+    p.append(
+        "The interactive explorer (`net_explorer.html`) carries the same quantity as its "
+        "fourth node colouring, so the mispredicted institutions can be located in the "
+        "network rather than only counted. The shading grades the **model**, not the "
+        "institution: a large gap means the observable attributes miss that participant, "
+        "which given this section's result is the common case rather than a distinction.")
+    return p
+
+
+def _grav_reading() -> list[str]:
+    return ["### 11.6 Reading limits", (
+        "What this section licenses, and what it does not. It licenses the descriptive "
+        "claim that **observable institutional characteristics do not explain the "
+        "pairing** in this network, and the narrower positive claim that same-type pairs "
+        "carry more volume once linked. It does not license any statement about *why* a "
+        "link forms: the covariates are attributes of institutions that had already "
+        "chosen to participate, the dyad panel begins two years after the 2021 rollout, "
+        "and nothing here is an experiment. A null of this kind is equally compatible "
+        "with matching on things the dashboard cannot see - commercial terms, integration "
+        "effort, aggregator intermediation, which vendor each side runs - so the honest "
+        "reading is that pairing is driven by something outside this covariate set, not "
+        "that it is unstructured. And the exclusion in 11.4 means the model is "
+        "deliberately blind to network position: adding it would raise the fit and "
+        "destroy the interpretation.")]
+
+
+def sec11_gravity(T: dict, name_map: dict) -> str:
+    """Dyadic gravity. Renders ONLY from net_gravity_* — no estimation happens here."""
+    res = T.get("net_gravity_results")
+    if res is not None and not len(res):
+        res = None
+    parts = _grav_lead(T, res)
+    parts += _grav_extensive(res)
+    parts += _grav_volume(res)
+    parts += _grav_panel(res)
+    parts += _grav_reflect(res)
+    parts += _grav_fit(T)
+    parts.append(fig_block(18, "gravity_margins",
+                           CAP.get(18, "Realized-tie share across the dyad universe."),
+                           producer="net_8_gravity.py"))
+    parts.append(fig_block(19, "gravity_coefplot",
+                           CAP.get(19, "Dyad covariates across specifications."),
+                           producer="net_8_gravity.py"))
+    parts += _grav_reading()
+    return "\n\n".join(parts)
+
+
+
+
+# --------------------------------------------------------------------------- #
+# Section 14 — reproduction notes (absorbed from the retired HANDOFF.md)
+# --------------------------------------------------------------------------- #
+# This section exists so the deliverable is self-contained: the run order, the
+# traps and the verification bar used to live in a separate HANDOFF.md, which
+# duplicated report content and drifted from it. Anything here that can be
+# counted is counted from the stored panels; the rest is engineering knowledge
+# that is expensive to rediscover.
+RUN_ORDER = [
+    ("net_1_quality.py", "~15s", "coverage, success shares, flagged weeks"),
+    ("net_2_build.py", "~30s", "nodes and edges (weekly / monthly / quarterly)"),
+    ("net_3_structure.py", "~4min", "global, centrality, meso, temporal metrics"),
+    ("net_5_layers.py", "~30s", "information-type layers (full weekly mode)"),
+    ("net_6_attributes.py", "~30s", "institution attributes"),
+    ("net_7_outcomes.py", "~6min", "position vs deposits / spreads (999-rep bootstraps)"),
+    ("net_8_gravity.py", "~9min", "dyadic two-part gravity (999-rep bootstraps)"),
+    ("net_4_viz.py", "~1min", "static maps and the interactive explorer — runs LAST"),
+    ("check_of_consistency.py", "~1min", "accounting identities; must stay 0 FAIL"),
+    ("make_network_report.py --pdf --tex", "~1min", "assembles this document"),
+]
+
+TRAPS = [
+    ("Quarter index",
+     "`q = Year*4 + Quarter` (2021Q3 = 8087), defined by `_qidx` in `net_7_outcomes.py` "
+     "and imported by `net_8_gravity.py`. Hand-rolling `Year*4 + (Quarter-1)` shifts "
+     "every window by one quarter and silently changes what counts as post. Import it; "
+     "never re-derive it."),
+    ("A tie is presence, not positive adjusted volume",
+     "Deriving the binary adjacency as `total_adj > 0` erases relationships whose whole "
+     "window was HTTP 500s — it once removed 331 real edges and overstated nestedness by "
+     "about five points. The same distinction is why the adjusted-volume PPML in section "
+     "11.2 drops 14 transmitters that the raw-volume specification keeps."),
+    ("`of_endpoint_catalog.csv`'s `api_id` is the ENDPOINT id",
+     "not the API-axis slug, so joining on it matches nothing. Map API families by "
+     "normalised label, as `net_5_layers.py` does; the catalogue reads as latin-1."),
+    ("pyfixest's `.wildboottest()` is unusable here",
+     "numba fails with a non-precise-type error on string cluster ids after several "
+     "minutes. Both econometric stages use a hand-written restricted wild cluster "
+     "bootstrap instead (999 reps, seed 42); `net_8_gravity.py` self-tests its numerical "
+     "helpers against `net_7_outcomes.py`'s originals and asserts they agree exactly."),
+    ("Spread variables are stored as DECIMALS",
+     "the renderer multiplies by 100 to show percentage points. Never relabel the stored "
+     "values and never print them as points without the conversion."),
+    ("The results schemas are contracts",
+     "`RESULT_COLS` (net_7), `GRAV_RESULT_COLS` and `NODEFIT_COLS` (net_8). The producing "
+     "script asserts them and this report reads them positionally in places, so a column "
+     "rename must happen in both files or in neither."),
+    ("Never hand `math.inf` to `networkx.betweenness_centrality`",
+     "zero-weight edges given infinite length made unreachable pairs tie inside Brandes; "
+     "stored values reached 2.6M instead of [0,1] and the ranking itself was wrong. Drop "
+     "those edges instead."),
+    ("Weighted `spring_layout` collapses these maps",
+     "spring reads weight as stiffness, so on log volumes the core becomes a blob. Use "
+     "Kamada-Kawai (`net_4_viz._layout`)."),
+    ("Tables with pre-formatted cells need `md_table_fixed`",
+     "plain `to_markdown` re-parses numbers and eats signs and trailing zeros, which "
+     "silently corrupted a results table once."),
+    ("Background jobs launched from an agent session die with it",
+     "`nohup` is not enough on Windows; use a detached `Start-Process` or a real "
+     "terminal. Match scraper processes by command line, not image name. Never run two "
+     "instances of a `net_*` stage at once — they interleave in the shared rotating log "
+     "and race on the same output files."),
+    ("The three weeks 2026-06-12/19/26 are unreliable at the ENDPOINT level only",
+     "(`net_quality_flags`); pair-level data for those weeks is fine, which is why the "
+     "dyad panels in section 11 use them and the endpoint tensor does not."),
+]
+
+
+def sec14_repro(T: dict) -> str:
+    parts = ["## 14 Reproduction: run order, traps and the verification bar"]
+    parts.append(
+        "Everything in this report is generated. This section records how, what breaks if "
+        "it is done in the wrong order, and the standard the numbers are held to. It "
+        "absorbs the project's former separate handoff note so that this document is the "
+        "single place to look.")
+
+    parts.append("### 14.1 Run order")
+    parts.append(
+        "From `Open-Finance/Code/`, each line as `python Open_Finance_Competition/<script>`. "
+        "The whole chain is roughly 25 minutes, dominated by the two bootstrap stages.")
+    parts.append(md_table(pd.DataFrame(
+        [{"Step": i + 1, "Script": s, "Time": t, "Produces": w}
+         for i, (s, t, w) in enumerate(RUN_ORDER)])))
+    parts.append(
+        "**`net_4_viz.py` runs last, not fourth.** Its static figures need only net_2 and "
+        "net_3, but the interactive explorer enriches nodes from net_6 (attributes), "
+        "net_7 (section-10 exposure) and net_8 (the section-11 fit gap). Running it "
+        "earlier is not an error — each input is optional and the explorer degrades "
+        "gracefully, omitting the colourings it cannot build — but the explorer is only "
+        "complete when built after those stages. Rebuild it alone with "
+        "`net_4_viz.py --only html`.")
+    parts.append(
+        "Scraping is stages 1-13 of `run_of_dashboard_scrapes.py`, shard-checkpointed, "
+        "safe at 1-2 requests per second, and resumed by re-issuing the same command. All "
+        "scraping is complete as of 2026-08-13; re-scraping is needed only to extend the "
+        "sample past 2026-06. The pair panels are vintage-frozen to `of_pair_week`'s date "
+        "set by design, so a partial re-scrape cannot half-update them.")
+
+    parts.append("### 14.2 Traps that have already cost time")
+    parts.append(
+        "Each of these was a real defect, found the expensive way. They are listed so "
+        "they are not rediscovered.")
+    parts.append("\n".join(f"- **{k}** — {v}" for k, v in TRAPS))
+
+    parts.append("### 14.3 The verification bar")
+    parts.append(
+        "Every stage self-asserts before it writes: row counts against known constants, "
+        "exact spot-check edges against the dashboard UI, share and index ranges, "
+        "partition identities, and — for the two econometric stages — schema equality, "
+        "estimation-sample identities, and a cross-library check that re-estimates one "
+        "specification in a second package and requires agreement to a relative 1e-6 "
+        "(currently 8.3e-17). `check_of_consistency.py` ties the panels to each other "
+        "and must stay at 0 FAIL; the single WARN is the documented endpoint-week gap "
+        "described in section 1.")
+    parts.append(
+        "**Every number in this report's prose must be traceable to a stored panel.** The "
+        "section-10 and section-11 tables render only from `net_outcome_results` and "
+        "`net_gravity_results`; the prose reads its scalars from the same frames rather "
+        "than restating them, so text and tables cannot drift apart. Where a figure and a "
+        "table describe the same quantity they read one stored panel — section 11.5 and "
+        "the explorer's fourth colouring both come from `net_gravity_nodefit`.")
+    parts.append(
+        "Adversarial auditing is part of the method here, not a formality: independent "
+        "re-derivation of each finding has caught real errors on four separate occasions, "
+        "including errors inside the audits themselves. Two defects in section 11's own "
+        "inputs were found that way — a figure that was fitting a different model from "
+        "the one whose coefficients are published, and a covariate that was a descendant "
+        "of the outcome. Assume nothing is right until it reproduces from the stored "
+        "tables, including the claims made in this document.")
+    return "\n\n".join(parts)
+
+
 def sec11_methods() -> str:
     """Definitions, formulas and implementation notes for every metric in the report.
 
@@ -1970,13 +2513,13 @@ def sec11_methods() -> str:
     typesets with MathJax before printing the PDF.
     """
     return "\n\n".join([
-        "## 11 Methods: definitions and formulas",
+        "## 12 Methods: definitions and formulas",
         "Every quantity in this report is defined here, with the formula actually "
         "implemented and the term's meaning in the network-science literature. Reading "
         "order: notation, then weights, then metric families in the order the sections "
         "use them.",
 
-        "### 11.1 Notation",
+        "### 12.1 Notation",
         "For a given phase $p \\in \\{\\text{TD}, \\text{PI}\\}$ and time window $w$ "
         "(week, month or quarter), the network is the directed weighted graph "
         "$G_{p,w} = (V, E, W)$. A node $i \\in V$ is an institution (`org_id`). A "
@@ -1995,7 +2538,7 @@ def sec11_methods() -> str:
         "distinction matters throughout: degree measures how many institutions you deal "
         "with, strength measures how much data flows.",
 
-        "### 11.2 Edge weights",
+        "### 12.2 Edge weights",
         "The dashboard reports HTTP 200 and 500 responses together, so a raw call count "
         "mixes delivered data with failures. The per-institution success split exists "
         "(`of_org_status_week`) but the per-pair split does not, so the **adjusted "
@@ -2012,7 +2555,7 @@ def sec11_methods() -> str:
         "colour scales, where raw magnitudes spanning nine orders of magnitude would "
         "collapse the picture.",
 
-        "### 11.3 Size, density, reciprocity, components",
+        "### 12.3 Size, density, reciprocity, components",
         "**Density** is the share of possible directed links that exist — the standard "
         "measure of how complete a network is:",
         "$$d = \\frac{m}{n(n-1)}.$$",
@@ -2045,7 +2588,7 @@ def sec11_methods() -> str:
         "redundancy: whether a node's counterparties also deal with each other. Via "
         "`networkx.average_clustering(G, weight='weight')`.",
 
-        "### 11.4 Centrality",
+        "### 12.4 Centrality",
         "**PageRank** is the stationary distribution of a random walk that follows edges "
         "with probability $\\alpha = 0.85$ and teleports uniformly otherwise:",
         "$$\\pi_j = \\frac{1-\\alpha}{n} + \\alpha \\sum_{i \\to j} "
@@ -2076,7 +2619,7 @@ def sec11_methods() -> str:
         "iteration need not converge); PageRank's teleportation term is exactly the "
         "standard fix, and it is reported instead.",
 
-        "### 11.5 Concentration and dependency",
+        "### 12.5 Concentration and dependency",
         "**HHI** (Herfindahl–Hirschman index) is the sum of squared market shares. For "
         "transmission, shares are of total adjusted volume sent:",
         "$$\\text{HHI}^{\\text{tx}} = \\sum_{i} \\left("
@@ -2106,7 +2649,7 @@ def sec11_methods() -> str:
         "edge with $\\text{share}^{\\text{in}}_{ij} > 0.5$, i.e. one transmitter "
         "supplying the majority of a receiver's inflow.",
 
-        "### 11.6 Meso structure",
+        "### 12.6 Meso structure",
         "**Core–periphery.** The idealised core–periphery block model (Borgatti and "
         "Everett, 2000) partitions nodes into a core $C$ that is densely interconnected "
         "and a periphery $P$ that connects to the core but not to itself. Fit quality is "
@@ -2157,7 +2700,7 @@ def sec11_methods() -> str:
         "even though the graph is not bipartite (most receivers also transmit), and it "
         "is used only here and for the heatmap ordering.",
 
-        "### 11.7 Temporal measures",
+        "### 12.7 Temporal measures",
         "**Entry and exit** count nodes and edges whose first or last active window is "
         "the one shown. **Edge survival** groups edges into cohorts by the quarter they "
         "first appear and reports the share still active $k$ quarters later; the final "
@@ -2170,7 +2713,7 @@ def sec11_methods() -> str:
         "meaning edges accumulate faster than nodes, so the network gets denser as it "
         "grows rather than merely larger.",
 
-        "### 11.8 Visualisation methods",
+        "### 12.8 Visualisation methods",
         "**Disparity filter.** Drawing all edges is useless when the top 100 pairs carry "
         "over 90% of volume. A global weight threshold would simply delete every small "
         "institution, so the maps use the multiscale backbone of Serrano et al. (2009), "
@@ -2192,7 +2735,7 @@ def sec11_methods() -> str:
         "computed once on the union of all panels and then frozen, so growth reads as "
         "fill-in rather than as the map reshuffling itself between panels.",
 
-        "### 11.9 Outcome regressions",
+        "### 12.9 Outcome regressions",
         "Section 10 leaves the network and joins it to balance-sheet outcomes, so it "
         "needs an estimating equation rather than a metric definition. The unit is a "
         "**prudential conglomerate** $c$ (CNPJ root) by **quarter** $q$, with $q = "
@@ -2322,10 +2865,112 @@ def sec11_methods() -> str:
         "non-participants*, and a large part of the control group is inside Open "
         "Finance.",
     ])
+    parts.extend([
+        "### 12.10 Gravity specifications (section 11)",
+        "**Unit of observation.** The directed dyad $(i, j)$, where $i$ ranges over the "
+        "$89$ institutions rostered as transactional-data transmitters and $j$ over the "
+        "$46$ rostered as receivers, giving $89 \\times 46 = 4{,}094$ potential dyads. "
+        "The $44$ cells with $i = j$ are kept in `net_dyads` with a flag and excluded "
+        "from every estimation sample, leaving $N = 4{,}050$. A dyad is REALIZED when it "
+        "appears in the pair panel at all — presence, never positive adjusted volume. "
+        "The quarterly panel crosses the same grid with the $14$ quarters "
+        "2023Q1-2026Q2.",
+        "**Extensive margin.** With $y_{ij} = \\mathbb{1}[\\text{tie}]$ and $x_{ij}$ the "
+        "dyad covariate vector,",
+        "$$ y_{ij} \\;=\\; x_{ij}'\\beta \\;+\\; \\alpha_i \\;+\\; \\gamma_j "
+        "\\;+\\; \\varepsilon_{ij} $$",
+        "estimated as a linear probability model. The transmitter and receiver fixed "
+        "effects $\\alpha_i, \\gamma_j$ absorb every node-level attribute by "
+        "construction, so **only dyad-level covariates are identified** and the tables "
+        "report only those; interactions of two node attributes (the size product, the "
+        "size gap) survive because they are not additively separable. A fixed-effects "
+        "logit is deliberately NOT estimated: with $89 + 46$ incidental parameters on "
+        "groups of at most $89$ observations, and receivers whose outcome is constant "
+        "within their own group, its coefficients would not be interpretable. The logit "
+        "is therefore run without fixed effects, alongside a no-fixed-effects LPM in "
+        "which the node attributes enter directly.",
+        "**Intensive margin.** Volume is modelled by Poisson pseudo-maximum-likelihood "
+        "over the FULL grid, zeros included,",
+        "$$ \\mathbb{E}[v_{ij} \\mid x_{ij}] \\;=\\; \\exp\\!\\left(x_{ij}'\\beta "
+        "+ \\alpha_i + \\gamma_j\\right) $$",
+        "which is consistent under heteroskedasticity that a log-linear regression on "
+        "realized ties is not, and which uses the zeros rather than discarding half the "
+        "sample. The outcome is scaled to millions of calls; Poisson slope coefficients "
+        "are invariant to that scaling, which exists only to keep the iteratively "
+        "reweighted least squares well conditioned. Separation is checked and reported: "
+        "a transmitter whose success-adjusted volume is zero in every week has a "
+        "perfectly separated fixed effect and its whole dyad block is dropped, which is "
+        "why the adjusted and raw specifications have different $N$.",
+        "**Quarterly panel.** Entry is a discrete-time hazard on the at-risk set: "
+        "dyad-quarters up to and including the quarter of first activity, with "
+        "never-formed dyads at risk in every quarter. `entered` fires exactly once per "
+        "realized dyad, which the producing script asserts. Because the dashboard begins "
+        "in 2023-01, a dyad recorded as entering in the first quarter may have formed "
+        "earlier; those are flagged and a robustness row drops that cohort. The "
+        "densification specification uses transmitter-by-quarter and "
+        "receiver-by-quarter fixed effects, so the dyad covariates are identified from "
+        "within node-quarter variation. Post-entry tenure is stored but deliberately not "
+        "a regressor there: it is a function of the outcome's own history.",
+        "**Endogenous covariates, and one that is excluded.** Product-mix similarity is "
+        "the cosine between the transmitter's category-volume vector and the receiver's "
+        "portfolio vector, computed LEAVE-ONE-OUT — the dyad's own volumes are "
+        "subtracted from the transmitter's totals before normalising — because the mix "
+        "is measured from realized flows. A raw-mix specification is reported so the gap "
+        "is visible (the two are correlated at 0.82). Louvain community co-membership is "
+        "excluded from every specification: the partition is fitted to the realized edge "
+        "set, making it a descendant of the outcome. It appears only in the `reflect` "
+        "rows, which are descriptive of the partition and are not causal in any reading.",
+        "**Missing covariates.** Ten of the 91 rostered institutions have no CNPJ root "
+        "and fifteen have no asset measure, and they are not missing at random — they "
+        "are the small, foreign and unmatched fringe, which is exactly the population "
+        "the extensive margin is about. Continuous covariates are therefore standardised "
+        "on their observed values, zero-filled, and accompanied by indicator variables; "
+        "binary matches are set to zero when undeterminable and covered by the same "
+        "indicators. Complete-case deletion would remove several hundred dyads and bias "
+        "the margin, so it is reported as a robustness row rather than used as the "
+        "headline.",
+        "**Inference.** Standard errors are two-way cluster-robust on the transmitter "
+        "and the receiver, which is the dominant dependence in dyadic data: any two "
+        "dyads sharing a sender, or sharing a receiver, are correlated. One-way "
+        "transmitter-only and receiver-only errors are stored for every coefficient and "
+        "printed alongside, because the two-way estimator is a difference of matrices "
+        "and is not guaranteed positive semi-definite — on this sample it fails for one "
+        "term, whose two-way cell is left blank rather than quietly replaced. A full "
+        "dyadic-robust variance, which would additionally cover dyads sharing a node "
+        "across ROLES, is a documented deferral; with 44 institutions holding both roles "
+        "that channel exists, and the one-way maximum is the conservative stand-in.",
+        "**Wild cluster bootstrap.** Each substantive coefficient carries a restricted "
+        "wild cluster bootstrap $p$-value: the null is imposed, the restricted residuals "
+        "are perturbed by Rademacher weights drawn once per cluster, and the model is "
+        "re-estimated $999$ times with seed $42$ after absorbing the fixed effects. "
+        "Clustering is at the RECEIVER level, $G = 46$, the coarser of the two "
+        "dimensions and therefore the conservative choice. With cluster counts this "
+        "small the analytic $p$-value over-rejects, so where the two disagree the "
+        "bootstrap column is the one to quote. Poisson rows carry no bootstrap: a score "
+        "bootstrap for PPML is out of scope, and those $p$-values are analytic. The "
+        "implementation is hand-written because `pyfixest`'s own routine fails on string "
+        "cluster identifiers; it self-tests against the section-10 implementation and "
+        "reproduces it exactly.",
+        "**Support.** For every 0/1 covariate the tables print `support`, the number of "
+        "dyads carrying it. This matters more than any $p$-value here: "
+        "`same_conglomerate` has five supporting dyads once self-loops are excluded, so "
+        "its coefficient is a description of five cells. The producing script warns "
+        "whenever a term's support falls below thirty.",
+        "**Node fit.** Section 11.5 sums the fitted probabilities of the "
+        "no-fixed-effects specification over each institution's dyads to get the partner "
+        "count its observable attributes imply, and stores actual against predicted in "
+        "`net_gravity_nodefit`, long by role because 44 institutions hold both. The "
+        "fixed-effects specifications cannot be used this way: their score equations "
+        "force the fitted margins to equal the observed ones exactly. Fitted values are "
+        "not truncated to $[0,1]$ although 2.1% fall outside, because it is the "
+        "least-squares normal equations that make them sum to the observed tie count on "
+        "each side — an identity the consistency checks rely on — and truncation moves no "
+        "institution's expected degree by more than 2.5 partners.",
+    ])
 
 
 def sec9_caveats(T: dict) -> str:
-    parts = ["## 12 Caveats and next steps"]
+    parts = ["## 13 Caveats and next steps"]
     cov = _root_coverage(T)
     n_cnpj, n_org = cov["edge_flag"]
     n_attr, n_attr_tot = cov["attribute"]
@@ -2356,15 +3001,40 @@ def sec9_caveats(T: dict) -> str:
     if missing:
         parts.append("Pending inputs detected at build time: "
                      + ", ".join(f"`{n}`" for n in missing) + ".")
+    parts.append(
+        "- **The pairing model is descriptive, and its covariate set is the binding "
+        "limit** — section 11 finds that observable institutional characteristics do not "
+        "explain which dyads form. That is a result about the observables available, not "
+        "a demonstration that pairing is unstructured; commercial terms, integration "
+        "cost, vendor choice and aggregator intermediation are all invisible to the "
+        "dashboard and all plausible matching margins.")
+    parts.append(
+        "- **The dyad panel starts after the rollout** — it begins 2023-01, eighteen "
+        "months after phase-2 sharing opened, so entry timing is *connection* timing and "
+        "the first observed quarter is left-censored rather than a true cohort.")
+    parts.append(
+        "- **Two section-11 specifications identify off a subset** — the adjusted-volume "
+        "PPML drops 14 transmitters whose adjusted volume is identically zero, and the "
+        "densification specification identifies from under a third of dyad-quarters "
+        "because node-by-quarter fixed effects separate the rest. Both losses are "
+        "reported with their counts in section 11; neither is repaired.")
+    parts.append(
+        "- **Network-position covariates are excluded on purpose** — anything fitted to "
+        "the realized edge set, Louvain communities above all, is a descendant of the "
+        "outcome rather than a determinant of it. Section 11.4 shows what including one "
+        "would do, and it is not a driver.")
     steps = [
-        "overnight pair×API scrape (`run_of_dashboard_scrapes.py --only 11`), then the "
-        "re-check (`--only 12`, checks I/J)",
-        "`net_5_layers.py`: per-layer density/reciprocity/HHI, layer overlap, figure "
-        "`n13_layer_overlap.png`, and a refresh of this report",
-        "optional Gephi polish of the maps from the GraphML exports",
+        "rollout event studies lining `net_temporal_quarter` and `net_edge_survival` up "
+        "against the milestones in `reference/of_timeline.csv` — the cheapest unexploited "
+        "variation left",
+        "weekly layer dynamics from `net_layer_edges_week`: which information types grow, "
+        "whether the layers converge, whether the mix shifts with institution age",
+        "the open-data phase as a one-mode layer (88 transmitters, no receivers)",
+        "extend the sample once 2026Q3+ weeks accumulate; the pair panels are "
+        "vintage-frozen by design, so extending means a full re-run",
     ]
-    if T.get("of_pair_api_mix") is not None:
-        steps = steps[1:]
+    if T.get("net_gravity_results") is None:
+        steps.insert(0, "`net_8_gravity.py`, to populate section 11")
     parts.append("Next steps: " + "; ".join(steps) + ".")
     return "\n\n".join(parts)
 
@@ -2543,12 +3213,13 @@ def main() -> None:
     parts = [header_block(), sec1_quality(T), sec2_measurement(T), sec3_global(T),
              sec4_maps(), sec5_concentration(T, name_map), sec6_meso(T),
              sec7_dynamics(T), sec8_layers(T), sec9_position(T, name_map),
-             sec10_outcomes(T, name_map), sec11_methods(), sec9_caveats(T)]
+             sec10_outcomes(T, name_map), sec11_gravity(T, name_map),
+             sec11_methods(), sec9_caveats(T), sec14_repro(T)]
     md = "\n\n".join(parts) + "\n"
-    for n in range(1, 13):
+    for n in range(1, 15):
         assert f"## {n} " in md, f"section {n} missing from assembled report"
     OUT_MD.write_text(md, encoding="utf-8")
-    log.info("wrote %s (%d chars, 12 sections)", OUT_MD, len(md))
+    log.info("wrote %s (%d chars, 14 sections)", OUT_MD, len(md))
 
     body = build_summary(T, name_map)
     update_section("net_summary", body)

@@ -188,8 +188,13 @@ DYAD_X_REFLECT = DYAD_X + ["same_community"]
 NODE_X = ["la_tx_z", "la_rx_z", "dig_tx", "dig_rx", "bank_tx", "bank_rx",
           "amiss_tx", "amiss_rx", "dmiss_tx", "rmiss_tx", "rmiss_rx"]
 # The dyad covariates that survive alongside NODE_X (the OR indicators drop out).
+# `same_community` is absent here for the same reason it is absent from DYAD_X: the
+# Louvain partition is fitted to the realized edges, so it is a descendant of the
+# outcome. That argument does not depend on whether fixed effects are present, so
+# the no-FE rungs — and `build_node_fit`, which uses this list — must exclude it
+# too. Only the `reflect` block may see it.
 DYAD_X_NOFE = ["same_conglomerate", "same_tcb", "both_bank", "both_digital",
-               "same_cohort", "same_community", "mix_cos_loo_z", "size_prod_z",
+               "same_cohort", "mix_cos_loo_z", "size_prod_z",
                "size_absdiff_z", "mix_miss"]
 # Every SUBSTANTIVE term gets 999 bootstrap refits — that is, all of DYAD_X except
 # the missingness indicators. Picking a subset would mean deciding in advance which
