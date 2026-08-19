@@ -24,17 +24,44 @@ Outputs (processed/, dual CSV+Parquet):
                                  — caveat: API calls are NOT relayed onward, so this is
                                  potential brokerage position only, never a headline
     net_meso_node_quarter        quarter (incl. "alltime"), phase, org_id, community,
-                                 is_core
+                                 is_core, k_core (core_number of the undirected binary
+                                 view of the same window graph)
     net_meso_summary_quarter     quarter (incl. "alltime"), phase, core_size,
-                                 be_correlation, cvp_error_share, core_size_strength,
-                                 be_corr_strength, n_communities, modularity, nodf
+                                 be_correlation, cvp_error_share, core_node_share,
+                                 core_vol_share, core_touch_vol_share,
+                                 core_size_strength, be_corr_strength, n_communities,
+                                 modularity, nodf — core_node_share is core_size /
+                                 n_nodes; core_vol_share the share of the window's
+                                 adjusted volume on edges with BOTH endpoints in the
+                                 fitted core; core_touch_vol_share the share on edges
+                                 with AT LEAST ONE endpoint in it (so core_vol_share <=
+                                 core_touch_vol_share always). All three share the fit's
+                                 own denominator: total total_adj over the window's
+                                 self-loop-free edges
     net_edge_dependency_quarter  quarter, phase, transmitter_id, receiver_id, w_adj,
                                  share_in, share_out, choke_flag (share_in > 0.5)
-    net_temporal_quarter         quarter, phase, n_nodes, n_new_nodes, n_exit_nodes,
-                                 n_edges, n_new_edges, n_exit_edges, jaccard_prev
+    net_removal_curve_quarter    quarter (incl. "alltime"), phase, strategy, k,
+                                 removed_org, n_nodes_left, n_edges_left, gwcc_share,
+                                 gscc_share, volume_share, recv_majority_hit,
+                                 recv_majority_hit_share, volume_share_sd, gwcc_share_sd
+                                 — caveat: nothing REROUTES when a node is deleted (see
+                                 the removal caveat below), so this is exposure and
+                                 topological fragmentation, never cascade propagation
+    net_removal_summary_quarter  quarter (incl. "alltime"), phase, strategy,
+                                 vol_at_risk_top1, vol_at_risk_top3, vol_at_risk_top5,
+                                 k_half_volume, auc_gwcc, recv_majority_hit_top3
+                                 — same caveat
+    net_temporal_quarter         quarter, phase, n_nodes, n_edges, n_entry_nodes,
+                                 n_entry_edges, n_final_exit_nodes, n_final_exit_edges,
+                                 n_new_nodes, n_exit_nodes, n_new_edges, n_exit_edges,
+                                 jaccard_prev — n_new_*/n_exit_* are adjacent-quarter
+                                 CHURN (a re-activation counts as new again);
+                                 n_entry_*/n_final_exit_* are TRUE first-ever / last-ever
+                                 appearances, counted once per node or edge. See
+                                 build_temporal: conflating them overstates entry
     net_temporal_summary         phase, densification_slope, densification_r2
     net_edge_survival            phase, cohort_quarter, k, n_at_risk, n_active,
-                                 survival_share
+                                 active_share, n_alive, survival_share
 
 Units: HHI and CR4/CR8 are SHARES in [0, 1] (not x10,000 / x100 as in panel_3 — the
 network report normalises everything to shares). Gini is computed over all window-
@@ -42,6 +69,19 @@ active nodes, zeros included (pure receivers have zero out-strength and vice ver
 The `quarter` grain uses the literal string "alltime" for whole-sample rows. Every
 stochastic call is seeded (seed=42). Eigenvector centrality is intentionally absent:
 the digraph is not strongly connected and PageRank is the damped fix.
+
+Removal caveat (the analogue of the betweenness caveat above, and just as binding):
+this network carries BILATERAL API pulls, not routed traffic. Deleting a node measures
+EXPOSURE — how much shared volume sits behind that institution — and TOPOLOGICAL
+FRAGMENTATION of what is left. It never measures rerouting failure or cascade
+propagation: nothing reroutes when a node dies, because nothing was being routed. A
+receiver that loses its transmitter simply loses that data; it does not shed load onto
+a substitute inside this graph. Read net_removal_* as volume-at-risk, never as a
+contagion or systemic-cascade result.
+
+Naming: "variant" (baseline | ex_conglomerate | collapsed) is the SPECIFICATION
+robustness dimension; "strategy" and the net_removal_* panels are node deletion. The
+two vocabularies are deliberately kept apart — nothing here is called "robustness".
 
 Usage (from Open-Finance/Code/, after net_2_build.py):
     python Open_Finance_Competition/net_3_structure.py
@@ -83,6 +123,20 @@ NODE_MONTH_COLS = [
     "month", "phase", "org_id", "in_degree", "out_degree", "in_strength",
     "out_strength", "pr_recv", "pr_send", "hub", "authority", "dep_hhi_in",
     "dep_hhi_out", "top_in_share", "top_in_org", "top_out_share", "top_out_org",
+]
+
+REMOVAL_STRATEGIES = ("out_strength", "total_strength", "pagerank_send", "core_first",
+                      "random")
+REMOVAL_K_MAX = 30          # cap on removal depth; K = min(this, n_nodes - 2)
+REMOVAL_N_DRAWS = 100       # draws averaged for the `random` strategy
+REMOVAL_CURVE_COLS = [
+    "quarter", "phase", "strategy", "k", "removed_org", "n_nodes_left", "n_edges_left",
+    "gwcc_share", "gscc_share", "volume_share", "recv_majority_hit",
+    "recv_majority_hit_share", "volume_share_sd", "gwcc_share_sd",
+]
+REMOVAL_SUMMARY_COLS = [
+    "quarter", "phase", "strategy", "vol_at_risk_top1", "vol_at_risk_top3",
+    "vol_at_risk_top5", "k_half_volume", "auc_gwcc", "recv_majority_hit_top3",
 ]
 
 
@@ -520,7 +574,13 @@ def _nodf(M: np.ndarray) -> float:
 
 
 def _meso_one(label: str, ph: str, g: pd.DataFrame) -> tuple[list[dict], dict]:
-    """Communities + CP fit + nestedness for one (quarter-or-alltime, phase) graph."""
+    """Communities + CP fit + nestedness + core volume shares for one window graph.
+
+    One (quarter-or-alltime, phase) window. The core volume shares are computed on the
+    SAME window-aggregated edge frame the CP fit ran on, so their denominator is the
+    window's total adjusted volume over self-loop-free edges and they are internally
+    consistent with core_size / the is_core flags written to net_meso_node_quarter.
+    """
     nodes = sorted(set(g["transmitter_id"]) | set(g["receiver_id"]))
     n = len(nodes)
     idx = {o: i for i, o in enumerate(nodes)}
@@ -552,12 +612,36 @@ def _meso_one(label: str, ph: str, g: pd.DataFrame) -> tuple[list[dict], dict]:
     rx = np.where(Ad.sum(axis=0) > 0)[0]
     nodf = _nodf(Ad[np.ix_(tx, rx)])
 
+    # k-core: core_number on the UNDIRECTED BINARY view of the same window graph, so a
+    # tie counts once regardless of direction or adjusted volume (a continuous ordinal
+    # complement to the binary is_core flag from the Borgatti-Everett fit).
+    k_core = nx.core_number(nx.Graph(G))
+
+    # How much VOLUME the fitted core carries, on exactly the edge set the fit ran on
+    # (window-aggregated, self-loop-free), so the shares are internally consistent with
+    # core_size. W already holds those weights, so this is pure array arithmetic — no
+    # graph is rebuilt and no panel re-read. Zero-volume windows give NaN shares rather
+    # than a 0/0; core_node_share stays defined because n > 0 whenever edges exist.
+    core_i = np.where(mask_deg)[0]
+    peri_i = np.where(~mask_deg)[0]
+    vol_tot = float(W.sum())
+    if vol_tot > 0:
+        core_vol = float(W[np.ix_(core_i, core_i)].sum()) / vol_tot
+        # "touches the core" = total minus the periphery-periphery block, which is the
+        # complement of "at least one endpoint in the core" over the same denominator.
+        touch_vol = 1.0 - float(W[np.ix_(peri_i, peri_i)].sum()) / vol_tot
+    else:
+        core_vol = touch_vol = float("nan")
+
     node_rows = [{"quarter": label, "phase": ph, "org_id": o,
-                  "community": int(label_of[o]), "is_core": bool(mask_deg[idx[o]])}
+                  "community": int(label_of[o]), "is_core": bool(mask_deg[idx[o]]),
+                  "k_core": int(k_core.get(o, 0))}
                  for o in nodes]
     summary = {"quarter": label, "phase": ph,
                "core_size": int(mask_deg.sum()), "be_correlation": corr_deg,
                "cvp_error_share": cvp,
+               "core_node_share": float(mask_deg.sum()) / n if n else float("nan"),
+               "core_vol_share": core_vol, "core_touch_vol_share": touch_vol,
                "core_size_strength": int(mask_str.sum()), "be_corr_strength": corr_str,
                "n_communities": len(comms), "modularity": modularity, "nodf": nodf}
     return node_rows, summary
@@ -575,9 +659,11 @@ def build_meso(eq: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
         nr, sr = _meso_one("alltime", ph, _window_agg(g))
         node_rows.extend(nr)
         sum_rows.append(sr)
-    node_df = pd.DataFrame(node_rows)[["quarter", "phase", "org_id", "community", "is_core"]]
+    node_df = pd.DataFrame(node_rows)[["quarter", "phase", "org_id", "community",
+                                       "is_core", "k_core"]]
     sum_df = pd.DataFrame(sum_rows)[[
         "quarter", "phase", "core_size", "be_correlation", "cvp_error_share",
+        "core_node_share", "core_vol_share", "core_touch_vol_share",
         "core_size_strength", "be_corr_strength", "n_communities", "modularity", "nodf"]]
     log.info("net_meso_node_quarter: %d rows; net_meso_summary_quarter: %d rows",
              len(node_df), len(sum_df))
@@ -602,6 +688,223 @@ def build_edge_dependency(eq: pd.DataFrame) -> pd.DataFrame:
     log.info("net_edge_dependency_quarter: %d rows (%d choke edges)",
              len(dep), int(dep["choke_flag"].sum()))
     return dep
+
+
+# ---------------------------------------------------------------------------
+# Node-removal exposure
+# ---------------------------------------------------------------------------
+
+def _removal_metrics(H: nx.DiGraph, tx_i: np.ndarray, rx_i: np.ndarray, w: np.ndarray,
+                     in_intact: np.ndarray, recv_mask: np.ndarray, vol_intact: float,
+                     alive: np.ndarray) -> tuple:
+    """Surviving-graph metrics for ``H`` (the intact graph minus the deleted nodes).
+
+    ``H`` is a working copy the caller mutates with remove_node between steps — far
+    cheaper than rebuilding a DiGraph per k — and ``alive`` is the matching boolean
+    mask over the window's node index, used for the numpy volume/inflow arithmetic.
+    Returns (n_nodes_left, n_edges_left, gwcc_share, gscc_share, volume_share,
+    recv_majority_hit) in that fixed order — the caller packs them into rows or
+    averages them across random draws.
+
+    Components are recomputed on the SURVIVING node set, so a node that loses every
+    counterparty stays in the denominator as its own singleton component; the shares
+    mirror _global_metrics exactly (largest component / node count), only with a node
+    set that can now contain isolates.
+    """
+    em = alive[tx_i] & alive[rx_i]
+    n_left = H.number_of_nodes()
+    inflow = np.bincount(rx_i[em], weights=w[em], minlength=alive.size)
+    hit = int((alive & recv_mask & (inflow < 0.5 * in_intact)).sum())
+    return (n_left,
+            H.number_of_edges(),
+            len(max(nx.weakly_connected_components(H), key=len)) / n_left,
+            len(max(nx.strongly_connected_components(H), key=len)) / n_left,
+            float(w[em].sum()) / vol_intact,
+            hit)
+
+
+def _removal_one(label: str, ph: str, g: pd.DataFrame, core_ids: set) -> list[dict]:
+    """Removal curves for one (quarter-or-alltime, phase) window-aggregated graph."""
+    nodes_l = sorted(set(g["transmitter_id"]) | set(g["receiver_id"]))
+    n = len(nodes_l)
+    K = min(REMOVAL_K_MAX, n - 2)
+    if K < 1:
+        log.warning("removal (%s, %s): only %d node(s) — window skipped", label, ph, n)
+        return []
+    idx = {o: i for i, o in enumerate(nodes_l)}
+    tx_i = np.fromiter((idx[t] for t in g["transmitter_id"]), dtype=np.int64, count=len(g))
+    rx_i = np.fromiter((idx[r] for r in g["receiver_id"]), dtype=np.int64, count=len(g))
+    w = g["total_adj"].to_numpy(dtype=float)
+    vol_intact = float(w.sum())
+    if vol_intact <= 0:
+        log.warning("removal (%s, %s): zero adjusted volume — window skipped", label, ph)
+        return []
+    in_intact = np.bincount(rx_i, weights=w, minlength=n)
+    out_intact = np.bincount(tx_i, weights=w, minlength=n)
+    # A "receiver" is a node that actually pulled positive adjusted volume intact —
+    # a zero-inflow node can never fall below half of zero, so including it would only
+    # dilute recv_majority_hit_share.
+    recv_mask = in_intact > 0
+    n_recv = int(recv_mask.sum())
+
+    G = _digraph(g)
+    pr_send = nx.pagerank(G.reverse(copy=True), alpha=0.85, weight="weight")
+    pr = np.array([pr_send[o] for o in nodes_l], dtype=float)
+
+    def _rank(key: np.ndarray) -> list[int]:
+        """Node indices by descending key, org_id ascending as the tie-break."""
+        return sorted(range(n), key=lambda i: (-float(key[i]), nodes_l[i]))
+
+    tot_str = out_intact + in_intact
+    by_str = _rank(tot_str)
+    core_set = {idx[o] for o in core_ids if o in idx}
+    if not core_set:
+        log.warning("removal (%s, %s): no is_core members found in net_meso_node_quarter"
+                    " — core_first degenerates to total_strength", label, ph)
+    orders = {
+        "out_strength": _rank(out_intact),
+        "total_strength": by_str,
+        "pagerank_send": _rank(pr),
+        "core_first": ([i for i in by_str if i in core_set]
+                       + [i for i in by_str if i not in core_set]),
+    }
+
+    rows: list[dict] = []
+    base = {"quarter": label, "phase": ph}
+    for strat, order in orders.items():
+        alive = np.ones(n, dtype=bool)
+        H = G.copy()
+        for k in range(K + 1):
+            if k:
+                alive[order[k - 1]] = False
+                H.remove_node(nodes_l[order[k - 1]])
+            nl, ne, gwcc, gscc, vol, hit = _removal_metrics(
+                H, tx_i, rx_i, w, in_intact, recv_mask, vol_intact, alive)
+            rows.append({**base, "strategy": strat, "k": k,
+                         "removed_org": nodes_l[order[k - 1]] if k else None,
+                         "n_nodes_left": nl, "n_edges_left": float(ne),
+                         "gwcc_share": gwcc, "gscc_share": gscc, "volume_share": vol,
+                         "recv_majority_hit": float(hit),
+                         "recv_majority_hit_share": hit / n_recv if n_recv else float("nan"),
+                         "volume_share_sd": float("nan"),
+                         "gwcc_share_sd": float("nan")})
+
+    # random: REMOVAL_N_DRAWS uniform orderings, means stored in the metric columns and
+    # sample sd (ddof=1) in the two *_sd columns. Each draw is monotone in volume by
+    # construction, so the mean is monotone too.
+    rng = np.random.default_rng(SEED)
+    buf = np.empty((REMOVAL_N_DRAWS, K + 1, 6), dtype=float)
+    for d in range(REMOVAL_N_DRAWS):
+        order = rng.permutation(n)
+        alive = np.ones(n, dtype=bool)
+        H = G.copy()
+        for k in range(K + 1):
+            if k:
+                alive[order[k - 1]] = False
+                H.remove_node(nodes_l[order[k - 1]])
+            buf[d, k] = _removal_metrics(
+                H, tx_i, rx_i, w, in_intact, recv_mask, vol_intact, alive)
+    mean, sd = buf.mean(axis=0), buf.std(axis=0, ddof=1)
+    for k in range(K + 1):
+        rows.append({**base, "strategy": "random", "k": k, "removed_org": None,
+                     "n_nodes_left": n - k, "n_edges_left": float(mean[k, 1]),
+                     "gwcc_share": float(mean[k, 2]), "gscc_share": float(mean[k, 3]),
+                     "volume_share": float(mean[k, 4]),
+                     "recv_majority_hit": float(mean[k, 5]),
+                     "recv_majority_hit_share": (float(mean[k, 5]) / n_recv
+                                                 if n_recv else float("nan")),
+                     "volume_share_sd": float(sd[k, 4]),
+                     "gwcc_share_sd": float(sd[k, 2])})
+
+    for r in rows:                                   # construction-time identity check
+        if r["k"] == 0:
+            assert r["n_nodes_left"] == n, f"({label}, {ph}) k=0 node count != {n}"
+            assert abs(r["volume_share"] - 1.0) <= 1e-12, f"({label}, {ph}) k=0 volume"
+    return rows
+
+
+def _removal_summary(curve: pd.DataFrame) -> pd.DataFrame:
+    """Collapse the removal curves to one headline row per (quarter, phase, strategy)."""
+    rows = []
+    for (q, ph, st), g in curve.groupby(["quarter", "phase", "strategy"], sort=True):
+        g = g.sort_values("k")
+        vs = dict(zip(g["k"], g["volume_share"]))
+        hit = dict(zip(g["k"], g["recv_majority_hit"]))
+        below = g.loc[g["volume_share"] < 0.5, "k"]
+        rows.append({
+            "quarter": q, "phase": ph, "strategy": st,
+            "vol_at_risk_top1": 1.0 - vs[1] if 1 in vs else float("nan"),
+            "vol_at_risk_top3": 1.0 - vs[3] if 3 in vs else float("nan"),
+            "vol_at_risk_top5": 1.0 - vs[5] if 5 in vs else float("nan"),
+            "k_half_volume": int(below.min()) if len(below) else None,
+            "auc_gwcc": float(g["gwcc_share"].mean()),
+            "recv_majority_hit_top3": hit.get(3, float("nan")),
+        })
+    df = pd.DataFrame(rows)[REMOVAL_SUMMARY_COLS]
+    df["k_half_volume"] = df["k_half_volume"].astype("Int64")
+    return df
+
+
+def build_removal(eq: pd.DataFrame, meso_node: pd.DataFrame) -> tuple[pd.DataFrame,
+                                                                     pd.DataFrame]:
+    """Node-removal exposure curves + headline summary, per (quarter, phase, strategy).
+
+    EXPOSURE, NOT CASCADE. This network carries bilateral API pulls, not routed
+    traffic. Deleting an institution here answers "how much shared volume sits behind
+    it, and how does what remains fragment" — it never answers "does the traffic find
+    another path", because nothing is relayed onward and nothing reroutes. A receiver
+    cut off from a transmitter simply stops getting that data; it does not shed load
+    onto a substitute inside this graph. Same doctrine as the betweenness caveat: read
+    these panels as volume-at-risk and topological fragmentation, never as contagion.
+
+    Model: whole-node deletion (all in- AND out-edges at once) from the window-
+    aggregated, self-loop-free DiGraph, mirroring build_meso's grain — every quarter
+    plus a per-phase "alltime" window, built with _window_agg + _digraph.
+
+    Because deletion is whole-node, volume_share drops by the node's out-strength PLUS
+    its in-strength even under the out_strength ordering: `strategy` names how nodes are
+    RANKED, not which edges are cut. In 2026Q2 transactional-data the top transmitter
+    supplies 24.1% of adjusted volume and pulls a further 31.3%, so vol_at_risk_top1 is
+    55.4%, not 24.1%. Do not report vol_at_risk_* as a one-sided supply share.
+
+    Ordering is STATIC: every strategy ranks once on the intact graph, then removes
+    cumulatively top-1 .. top-K with K = min(30, n_nodes - 2); k = 0 is the intact
+    baseline row. Adaptive re-ranking (recomputing the ranking on the damaged graph
+    after each deletion) is a deliberate non-implemented variant — it answers an
+    attacker's question rather than a "who are the standing single points of exposure"
+    question, and it makes removed_org depend on the metric being reported.
+
+    Strategies (column `strategy`):
+      out_strength    descending adjusted out-strength — supply at risk, the headline
+      total_strength  descending out + in strength
+      pagerank_send   PageRank on the REVERSED graph (alpha=0.85, weight="weight"),
+                      the same construction as pr_send in build_node_month
+      core_first      the same (quarter, phase)'s is_core members from meso_node,
+                      ordered by total strength, then everyone else by total strength
+      random          uniform random order, REMOVAL_N_DRAWS draws from
+                      np.random.default_rng(SEED); the metric columns hold the MEAN
+                      across draws and volume_share_sd / gwcc_share_sd the sample sd
+
+    recv_majority_hit generalises build_edge_dependency's choke_flag from k = 1 to
+    top-k: surviving receivers whose remaining inflow is under half their intact
+    inflow. Its denominator is the count of intact receivers (positive intact inflow).
+    """
+    core_by = {(q, ph): set(sub.loc[_as_bool(sub["is_core"]), "org_id"])
+               for (q, ph), sub in meso_node.groupby(["quarter", "phase"], sort=False)}
+    rows: list[dict] = []
+    t0 = time.perf_counter()
+    for (q, ph), g in eq.groupby(["quarter", "phase"], sort=True):
+        rows.extend(_removal_one(q, ph, _window_agg(g), core_by.get((q, ph), set())))
+    for ph, g in eq.groupby("phase", sort=True):      # whole-sample rows
+        rows.extend(_removal_one("alltime", ph, _window_agg(g),
+                                 core_by.get(("alltime", ph), set())))
+    curve = pd.DataFrame(rows)[REMOVAL_CURVE_COLS]
+    summary = _removal_summary(curve)
+    log.info("net_removal_curve_quarter: %d rows; net_removal_summary_quarter: %d rows "
+             "(%d strategies, K<=%d, %d random draws) in %.1fs",
+             len(curve), len(summary), len(REMOVAL_STRATEGIES), REMOVAL_K_MAX,
+             REMOVAL_N_DRAWS, time.perf_counter() - t0)
+    return curve, summary
 
 
 # ---------------------------------------------------------------------------
@@ -768,7 +1071,8 @@ def _assert_in_range(df: pd.DataFrame, table: str, col: str, lo: float, hi: floa
 
 
 def _sanity(gw: pd.DataFrame, gq: pd.DataFrame, nm: pd.DataFrame,
-            meso_sum: pd.DataFrame, dep: pd.DataFrame) -> None:
+            meso_sum: pd.DataFrame, dep: pd.DataFrame, rem: pd.DataFrame,
+            eq: pd.DataFrame) -> None:
     for tbl, df in (("net_metrics_global_week", gw), ("net_metrics_global_quarter", gq)):
         _assert_in_range(df, tbl, "density", 0.0, 1.0, lo_open=True)
         for c in ("hhi_tx", "hhi_rx", "cr4_tx", "cr4_rx", "cr8_tx", "cr8_rx",
@@ -778,11 +1082,48 @@ def _sanity(gw: pd.DataFrame, gq: pd.DataFrame, nm: pd.DataFrame,
     for c in ("dep_hhi_in", "dep_hhi_out", "top_in_share", "top_out_share"):
         _assert_in_range(nm, "net_metrics_node_month", c, 0.0, 1.0)
     _assert_in_range(meso_sum, "net_meso_summary_quarter", "nodf", 0.0, 100.0)
-    _assert_in_range(meso_sum, "net_meso_summary_quarter", "cvp_error_share", 0.0, 1.0)
+    for c in ("cvp_error_share", "core_node_share", "core_vol_share",
+              "core_touch_vol_share"):
+        _assert_in_range(meso_sum, "net_meso_summary_quarter", c, 0.0, 1.0)
+    # A core-core edge also TOUCHES the core, so the internal share can never exceed the
+    # touching share; a violation means the two blocks were computed off different node
+    # masks or different denominators.
+    cvs = pd.to_numeric(meso_sum["core_vol_share"], errors="coerce")
+    ctvs = pd.to_numeric(meso_sum["core_touch_vol_share"], errors="coerce")
+    n_bad_core = int((cvs - ctvs > 1e-9).sum())
+    assert n_bad_core == 0, ("net_meso_summary_quarter: %d rows with core_vol_share > "
+                             "core_touch_vol_share" % n_bad_core)
     for c in ("share_in", "share_out"):
         _assert_in_range(dep, "net_edge_dependency_quarter", c, 0.0, 1.0)
+
+    # --- node removal -------------------------------------------------------
+    tbl = "net_removal_curve_quarter"
+    for c in ("gwcc_share", "gscc_share", "volume_share", "recv_majority_hit_share",
+              "volume_share_sd", "gwcc_share_sd"):
+        _assert_in_range(rem, tbl, c, 0.0, 1.0)
+    bad = rem.sort_values("k").groupby(["quarter", "phase", "strategy"])[
+        "volume_share"].apply(lambda s: bool((s.diff().dropna() > 1e-12).any())).sum()
+    assert bad == 0, (f"{tbl}.volume_share must be non-increasing in k "
+                      f"({bad} (quarter, phase, strategy) groups violate)")
+    # k = 0 must be the identity row: full adjusted volume and the intact node count,
+    # recomputed here straight from the edge panel rather than trusted from the builder.
+    intact = {(q, ph): len(set(g["transmitter_id"]) | set(g["receiver_id"]))
+              for (q, ph), g in eq.groupby(["quarter", "phase"], sort=False)}
+    intact.update({("alltime", ph): len(set(g["transmitter_id"]) | set(g["receiver_id"]))
+                   for ph, g in eq.groupby("phase", sort=False)})
+    z = rem[rem["k"] == 0]
+    n_bad_vol = int((z["volume_share"].sub(1.0).abs() > 1e-12).sum())
+    assert n_bad_vol == 0, f"{tbl}: {n_bad_vol} k=0 rows with volume_share != 1.0"
+    n_bad_n = int(sum(int(r.n_nodes_left) != intact[(r.quarter, r.phase)]
+                      for r in z.itertuples(index=False)))
+    assert n_bad_n == 0, f"{tbl}: {n_bad_n} k=0 rows whose n_nodes_left != intact nodes"
+    n_bad_hit = int((z["recv_majority_hit"] > 0).sum())
+    assert n_bad_hit == 0, f"{tbl}: {n_bad_hit} k=0 rows with a majority-hit receiver"
+
     log.info("sanity asserts passed (HHI/CR/shares in [0,1]; density in (0,1]; "
-             "NODF in [0,100]; PageRank sums checked per snapshot)")
+             "NODF in [0,100]; core node/volume shares in [0,1] with core_vol_share <= "
+             "core_touch_vol_share; PageRank sums checked per snapshot; removal shares "
+             "in [0,1], volume_share non-increasing in k, k=0 rows are the identity)")
 
 
 # ---------------------------------------------------------------------------
@@ -793,7 +1134,7 @@ def main() -> None:
     argparse.ArgumentParser(
         description="Structural metrics suite for the OF transmission network "
                     "(reads net_edges_* + net_nodes, writes net_metrics_* / net_meso_* "
-                    "/ net_edge_* / net_temporal_* panels).").parse_args()
+                    "/ net_edge_* / net_removal_* / net_temporal_* panels).").parse_args()
     _setup_logging()
     t0 = time.perf_counter()
 
@@ -814,11 +1155,12 @@ def main() -> None:
     nm = build_node_month(em)
     nq = build_node_quarter(eq)
     meso_node, meso_sum = build_meso(eq)
+    rem_curve, rem_sum = build_removal(eq, meso_node)
     dep = build_edge_dependency(eq)
     turn, surv = build_temporal(eq)
     tsum = build_temporal_summary(gw)
 
-    _sanity(gw, gq, nm, meso_sum, dep)
+    _sanity(gw, gq, nm, meso_sum, dep, rem_curve, eq)
 
     atomic_write_outputs(gw, PROC, "net_metrics_global_week",
                          sort_cols=["phase", "date"], log=log)
@@ -835,6 +1177,10 @@ def main() -> None:
     atomic_write_outputs(dep, PROC, "net_edge_dependency_quarter",
                          sort_cols=["phase", "quarter", "transmitter_id", "receiver_id"],
                          log=log)
+    atomic_write_outputs(rem_curve, PROC, "net_removal_curve_quarter",
+                         sort_cols=["phase", "quarter", "strategy", "k"], log=log)
+    atomic_write_outputs(rem_sum, PROC, "net_removal_summary_quarter",
+                         sort_cols=["phase", "quarter", "strategy"], log=log)
     atomic_write_outputs(turn, PROC, "net_temporal_quarter",
                          sort_cols=["phase", "quarter"], log=log)
     atomic_write_outputs(tsum, PROC, "net_temporal_summary",

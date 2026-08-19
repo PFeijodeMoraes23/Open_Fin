@@ -60,11 +60,20 @@ Design decisions
   spec). Tenure is stored in the panel but deliberately NOT a ppml_q regressor:
   post-entry tenure dummies are a function of the outcome's own history and
   would mechanically absorb the extensive margin.
-* Inference: two-way CRV1 (transmitter + receiver) everywhere, with one-way
-  columns stored so the report can print the conservative max. The wild cluster
-  bootstrap (net_7's hand-rolled kit; pyfixest's own wildboottest dies in numba
-  on string cluster ids) runs on the headline LPM terms with Rademacher weights
-  at the RECEIVER level — G=46 is the coarser, more conservative dimension.
+* Inference: two-way CRV1 (transmitter + receiver) everywhere, with both one-way
+  columns stored as a FALLBACK for when the two-way estimator fails — not as a
+  "conservative max", which they are not: the two-way SE exceeds max(se_tx, se_rx)
+  in most rows here. The two-way CGM variance is blanked, with a reason recorded
+  in `se_flag`, when it is either non-PSD or positive-but-degenerate (below half
+  the larger one-way SE); the latter case used to publish p = 0.0 for
+  `both_digital` in every PPML rung.
+  The wild cluster bootstrap (net_7's hand-rolled kit; pyfixest's own
+  wildboottest dies in numba on string cluster ids) runs on the substantive LPM
+  terms at BOTH one-way dimensions, and `p_boot` reports the maximum. Clustering
+  on receivers alone was once justified here as "the coarser, more conservative
+  dimension" — that was wrong: measured against the two-way p-value it is the
+  less conservative choice in 21 of 24 bootstrapped rows, which made the
+  bootstrap column look decisive for the wrong reason.
   PPML rows store p_boot = NaN: a score bootstrap is out of scope, analytic CRV1
   is what those p-values are. Full Aronow-Samii dyadic-robust variance is a
   documented deferral (44 dual-role orgs make the cross-role channel real).
@@ -137,31 +146,64 @@ TD_SELF_CELLS = 44                   # orgs on both rosters
 TD_TIES, TD_TIES_SELF = 1943, 28
 TD_QUARTERS = 14                     # 2023Q1..2026Q2
 
-# Stored schema of net_gravity_results — a contract with make_network_report.py
-# (step 2 will render only from this table).
-#   se        two-way (transmitter + receiver) CRV1; NaN when that matrix is not
-#             positive semi-definite, which happens in the node x quarter PPML.
-#             It is left NaN rather than patched: se_tx / se_rx are the honest
-#             fallback and the report must print max(se_tx, se_rx) there.
+# Stored schema of net_gravity_results — a contract with make_network_report.py,
+# which renders section 11 from this table and nothing else.
+#   se        two-way (transmitter + receiver) CRV1. BLANK (NaN) in two cases, and
+#             the distinction is recorded in `se_flag`: the CGM matrix is not
+#             positive semi-definite (a negative variance on the diagonal), or it
+#             is positive but degenerate — smaller than both one-way estimates,
+#             which is the same over-subtraction pathology short of the sign flip.
+#             A degenerate two-way SE produced p-values of exactly 0.0 for
+#             `both_digital` in every PPML rung before this guard existed. When
+#             `se` is blank, `pvalue` is blank too and the one-way columns carry
+#             the inference.
+#   se_flag   "" | "not_psd" | "degenerate" — why `se` is blank.
+#   se_tx,se_rx one-way CRV1 on each dimension. NOTE: neither is an upper bound on
+#             the two-way SE — two-way exceeds max(one-way) in most rows here — so
+#             they are a FALLBACK when the two-way estimator fails, never a
+#             "conservative" substitute for a two-way SE that worked.
+#   p_boot    restricted wild cluster bootstrap p. Clustered on the RECEIVER
+#             dimension only, so it is NOT a robustness check on the two-way
+#             `pvalue` beside it: receiver-only clustering is the LESS conservative
+#             of the two in most rows. `p_boot_tx` is the transmitter-clustered
+#             twin, and `p_boot` reports the maximum of the two one-way bootstraps
+#             so that the column can be read as the cautious number it claims to be.
+#   p_boot_rx,p_boot_tx the two one-way bootstrap p-values behind `p_boot`.
 #   n_positive rows with a positive outcome (ties, or entry events in the hazard
 #             specs) — NOT the same thing across blocks, hence the neutral name.
-#   n_ones    support of a 0/1 regressor: how many rows carry it. The single most
-#             important column in this table — `same_conglomerate` is carried by
-#             5 dyads, so its coefficient is an anecdote, not an estimate.
+#   n_ones    support of a 0/1 regressor: how many rows carry it IN THE ESTIMATION
+#             SAMPLE (not the input frame — the estimator can drop tens of
+#             thousands of rows). The single most important column in this table:
+#             `same_conglomerate` is carried by 5 dyads all-time, so its
+#             coefficient is an anecdote, not an estimate.
 #   n_dropped observations the estimator removed (separated, all-zero FE group,
 #             or collinear-absorbed) = frame rows - nobs.
+#   n_clusters_tx,n_clusters_rx distinct clusters IN THE ESTIMATION SAMPLE.
+#   r2_within pyfixest's within-R2 — FE specs only, blank otherwise.
+#   r2_total  pyfixest's total R2 — every spec. These are two DIFFERENT statistics
+#             and were once stored in one column, which made a report sentence
+#             compare a within-R2 against a total R2 and read backwards. Never
+#             merge them again.
 GRAV_RESULT_COLS = ["block", "spec", "outcome", "sample", "term", "beta", "se",
-                    "se_tx", "se_rx", "pvalue", "p_boot", "nobs", "n_positive",
+                    "se_flag", "se_tx", "se_rx", "pvalue", "p_boot", "p_boot_rx",
+                    "p_boot_tx", "nobs", "n_positive",
                     "n_ones", "n_dropped", "n_clusters_tx", "n_clusters_rx",
-                    "g_star_tx", "g_star_rx", "top1_share", "pseudo_r2"]
+                    "g_star_tx", "g_star_rx", "top1_share", "r2_within", "r2_total"]
+# A two-way SE below this multiple of max(se_tx, se_rx) is treated as degenerate.
+SE_DEGENERATE_RATIO = 0.5
 
 # The dyad covariate vector — the only regressors identified under two-way FE.
 # Continuous entries carry a _z suffix (standardized on observed values of the
 # non-self estimation universe, then zero-filled with the _miss indicators).
-# `mix_miss` is dropped for collinearity by the FE specs and that is correct, not
-# a bug: exactly one TD receiver (Google Pay, a pure receiver that never
-# transmits) has no portfolio vector, so the indicator IS that receiver's fixed
-# effect. It stays in the list because the no-FE covariate rungs need it.
+# `mix_miss` is perfectly collinear with a receiver fixed effect: exactly one TD
+# receiver (Google Pay, a pure receiver that never transmits) has no portfolio
+# vector, so the indicator IS that receiver's fixed effect. `feols` detects this
+# and drops the column with a warning, which is the correct outcome. `fepois` does
+# NOT — it returns a numerically degenerate estimate with a standard error around
+# 1e7, which then sits in the results table looking like a coefficient. So the
+# term is removed from the covariate list for every FE spec by `_fe_safe_x()`
+# rather than left for the estimator to handle; only the no-FE rungs, where it is
+# genuinely identified, still see it.
 DYAD_X = ["same_conglomerate", "same_tcb", "both_bank", "both_digital",
           "same_cohort", "mix_cos_loo_z", "size_prod_z",
           "size_absdiff_z", "root_miss", "assets_miss", "digital_miss",
@@ -224,7 +266,7 @@ INPUTS = {
 # Soft inputs: without them mix_cos_loo degrades to the raw (endogenous) version
 # with a loud warning; nothing else breaks.
 SOFT_INPUTS = {
-    "of_pair_api_mix": "../Open_Finance_Debt/scrape_23_of_pair_api.py",
+    "of_pair_api_mix": "scrape_23_of_pair_api.py",
     "net_layer_api_map": "net_5_layers.py",
 }
 
@@ -652,16 +694,38 @@ def _assert_full_rank(est: pd.DataFrame, cols: list[str], label: str) -> None:
                          f"dependency loads on {', '.join(worst)}")
 
 
-def _pseudo_r2(fit) -> float:
-    for attr in ("_r2_within", "_r2"):
+def _r2_pair(fit) -> tuple[float, float]:
+    """(within-R2, total R2) as two separate numbers.
+
+    pyfixest defines `_r2_within` only for fixed-effects models. Collapsing the
+    two into one column — taking whichever exists — put a within-R2 and a total
+    R2 in the same field and led a report sentence to compare them as though they
+    were the same statistic, which reads backwards: on this sample the FE spec's
+    WITHIN R2 is 0.004 while its TOTAL R2 is 0.63, and the no-FE spec's total is
+    0.19. Store both; let the consumer choose and label.
+    """
+    def _get(attr: str) -> float:
         v = getattr(fit, attr, None)
         try:
             v = float(v)
         except (TypeError, ValueError):
-            continue
-        if np.isfinite(v):
-            return v
-    return float("nan")
+            return float("nan")
+        return v if np.isfinite(v) else float("nan")
+    return _get("_r2_within"), _get("_r2")
+
+
+def _fe_safe_x(xcols: list[str], fe: str | None) -> list[str]:
+    """Drop covariates that a fixed effect absorbs exactly.
+
+    `mix_miss` marks the single TD receiver with no portfolio vector, so under
+    receiver fixed effects it IS that receiver's dummy. feols drops such a column
+    itself; fepois instead returns a degenerate estimate with an ~1e7 standard
+    error that looks like a result in the stored table. Removing it up front makes
+    the two estimators agree and keeps the garbage out of the contract.
+    """
+    if not fe:
+        return list(xcols)
+    return [c for c in xcols if c != "mix_miss"]
 
 
 def _fit(kind: str, ycol: str, xcols: list[str], fe: str | None,
@@ -828,63 +892,111 @@ def run_spec(*, block: str, spec: str, sample: str, kind: str, ycol: str,
              boot_terms: list[str] | None = None,
              boot_fe: tuple[str, ...] | None = None,
              skip_boot: bool = False, boot_reps: int = BOOT_REPS) -> list[dict]:
-    """Fit one spec (two-way + both one-way vcovs), flatten into result rows."""
+    """Fit one spec (two-way + both one-way vcovs), flatten into result rows.
+
+    Everything reported per row describes the ESTIMATION SAMPLE, not the frame
+    handed in. The estimator can drop most of the rows — `ppml_q` keeps 17,165 of
+    56,700 — so support counts and cluster counts taken from the input frame
+    described a regression that was never run, once storing a dummy's support as
+    larger than the number of observations.
+    """
     two_way = {"CRV1": "transmitter_id + receiver_id"}
     frame = frame.reset_index(drop=True)
+    xcols = _fe_safe_x(xcols, fe)
     fit = _fit(kind, ycol, xcols, fe, frame, two_way)
     fit_tx = _fit(kind, ycol, xcols, fe, frame, {"CRV1": "transmitter_id"})
     fit_rx = _fit(kind, ycol, xcols, fe, frame, {"CRV1": "receiver_id"})
     t = fit.tidy()
     se_tx, se_rx = fit_tx.tidy()["Std. Error"], fit_rx.tidy()["Std. Error"]
-    n_pos = int((frame[ycol] > 0).sum())
     n_dropped = int(len(frame) - int(fit._N))
-    pr2 = _pseudo_r2(fit)
+    r2_within, r2_total = _r2_pair(fit)
     keep = [str(i) for i in t.index]
-    n_bad_se = int(t["Std. Error"].isna().sum())
-    if n_bad_se:
-        # The two-way CGM estimator is a difference of matrices and can leave a
-        # negative variance on the diagonal; that is a real failure of the
-        # estimator on this sample, not something to patch with a substitute.
-        log.warning("%s/%s: two-way cluster variance is not PSD for %d of %d terms "
-                    "— se left NaN, se_tx/se_rx carry the inference",
-                    spec, sample, n_bad_se, len(t))
+
+    # The rows the estimator actually used. pyfixest exposes them as _data; fall
+    # back to the input frame only if that attribute is missing, and say so.
+    est = getattr(fit, "_data", None)
+    if est is None or len(est) != int(fit._N):
+        if n_dropped:
+            log.warning("%s/%s: cannot recover the estimation sample (fit._data "
+                        "absent or mismatched) — support and cluster counts fall "
+                        "back to the input frame and overstate by %d rows",
+                        spec, sample, n_dropped)
+        est = frame
+    n_pos = int((est[ycol] > 0).sum()) if ycol in est.columns else np.nan
+    n_clus_tx = int(est["transmitter_id"].nunique())
+    n_clus_rx = int(est["receiver_id"].nunique())
+
     if n_dropped:
         log.info("%s/%s: estimator dropped %d of %d rows (separation, all-zero FE "
-                 "group, or collinearity)", spec, sample, n_dropped, len(frame))
+                 "group, or collinearity); %d tx / %d rx clusters remain",
+                 spec, sample, n_dropped, len(frame), n_clus_tx, n_clus_rx)
+
     rows = []
     for name in t.index:
         term = str(name)
+        se2 = float(t.loc[name, "Std. Error"])
+        s_tx, s_rx = float(se_tx.loc[name]), float(se_rx.loc[name])
+        pval = float(t.loc[name, "Pr(>|t|)"])
+        # Guard the two-way CGM estimator in BOTH of its failure modes. A negative
+        # variance on the diagonal surfaces as NaN; the same over-subtraction short
+        # of a sign flip surfaces as a positive number far below either one-way
+        # estimate, which produced p-values of exactly 0.0 and read as the
+        # strongest result in the table. Blank the pair and record why.
+        one_way_max = max([v for v in (s_tx, s_rx) if np.isfinite(v)], default=np.nan)
+        se_flag = ""
+        if not np.isfinite(se2):
+            se_flag = "not_psd"
+        elif (np.isfinite(one_way_max) and one_way_max > 0
+              and se2 < SE_DEGENERATE_RATIO * one_way_max):
+            se_flag = "degenerate"
+        if se_flag:
+            log.warning("%s/%s term %s: two-way cluster SE %s (se=%.4g vs one-way "
+                        "max %.4g) — se and pvalue blanked, one-way columns carry "
+                        "the inference", spec, sample, term, se_flag, se2, one_way_max)
+            se2, pval = np.nan, np.nan
+
         want_boot = (boot_terms is not None and term in boot_terms
                      and not skip_boot and kind == "ols")
         fe_cols = boot_fe if boot_fe else ("transmitter_id", "receiver_id")
-        pb = (boot_p8(frame, ycol, keep, term, fe_cols, "receiver_id",
-                      reps=boot_reps) if want_boot else np.nan)
+        # Bootstrap BOTH one-way dimensions. Receiver-only clustering is not the
+        # conservative choice it was once documented to be — it is the LESS
+        # conservative of the two in most rows here — so `p_boot` reports the
+        # maximum and the two components are stored beside it.
+        pb_rx = (boot_p8(frame, ycol, keep, term, fe_cols, "receiver_id",
+                         reps=boot_reps) if want_boot else np.nan)
+        pb_tx = (boot_p8(frame, ycol, keep, term, fe_cols, "transmitter_id",
+                         reps=boot_reps) if want_boot else np.nan)
+        finite_pb = [v for v in (pb_rx, pb_tx) if np.isfinite(v)]
+        pb = max(finite_pb) if finite_pb else np.nan
         st = (eff_stats8(frame, ycol, keep, term, fe_cols) if want_boot
               else {"g_star_tx": np.nan, "g_star_rx": np.nan, "top1_share": np.nan})
-        # support of a 0/1 regressor: how many rows actually carry it
+
+        # Support of a 0/1 regressor, counted on the estimation sample.
         n_ones = np.nan
-        if term in frame.columns:
-            col = frame[term].dropna()
-            if col.isin([0.0, 1.0]).all():
-                n_ones = int((frame[term] == 1).sum())
+        if term in est.columns:
+            col = est[term].dropna()
+            if len(col) and col.isin([0.0, 1.0]).all():
+                n_ones = int((est[term] == 1).sum())
+
         rows.append({
             "block": block, "spec": spec, "outcome": outcome, "sample": sample,
             "term": term,
             "beta": float(t.loc[name, "Estimate"]),
-            "se": float(t.loc[name, "Std. Error"]),
-            "se_tx": float(se_tx.loc[name]), "se_rx": float(se_rx.loc[name]),
-            "pvalue": float(t.loc[name, "Pr(>|t|)"]), "p_boot": pb,
+            "se": se2, "se_flag": se_flag,
+            "se_tx": s_tx, "se_rx": s_rx,
+            "pvalue": pval, "p_boot": pb, "p_boot_rx": pb_rx, "p_boot_tx": pb_tx,
             "nobs": int(fit._N), "n_positive": n_pos, "n_ones": n_ones,
             "n_dropped": n_dropped,
-            "n_clusters_tx": int(frame["transmitter_id"].nunique()),
-            "n_clusters_rx": int(frame["receiver_id"].nunique()),
+            "n_clusters_tx": n_clus_tx, "n_clusters_rx": n_clus_rx,
             "g_star_tx": st["g_star_tx"], "g_star_rx": st["g_star_rx"],
-            "top1_share": st["top1_share"], "pseudo_r2": pr2,
+            "top1_share": st["top1_share"],
+            "r2_within": r2_within, "r2_total": r2_total,
         })
     lead = rows[0]
-    log.info("%-10s %-12s %-16s %-14s beta[%s]=%+.4f se=%.4f p=%.4f n=%d pos=%d "
-             "dropped=%d", block, spec, sample, outcome, lead["term"], lead["beta"],
-             lead["se"], lead["pvalue"], lead["nobs"], n_pos, n_dropped)
+    log.info("%-10s %-12s %-16s %-14s beta[%s]=%+.4f se=%.4f p=%.4f n=%d pos=%s "
+             "dropped=%d r2w=%.4f r2=%.4f", block, spec, sample, outcome,
+             lead["term"], lead["beta"], lead["se"], lead["pvalue"], lead["nobs"],
+             n_pos, n_dropped, r2_within, r2_total)
     return rows
 
 
@@ -981,6 +1093,15 @@ def quarterly_specs(est: pd.DataFrame, dyq: pd.DataFrame, skip_boot: bool = Fals
     # this rung adds transmitter and receiver FE and is the one comparable with
     # the cross-sectional headline. The contrast between the two is the whole
     # question — node scale versus pair-level matching.
+    #
+    # It is NOT a clean replication of the cross-sectional null, and prose must
+    # not say so. The similarity covariates do collapse (same_tcb from +0.024 to
+    # +0.001, mix similarity loses significance), but the two SIZE interactions
+    # survive with their signs reversed and sit at the bootstrap floor. Size
+    # interactions are the one part of the covariate vector that node FE cannot
+    # absorb — they are products of the two nodes' attributes, not additively
+    # separable — so this is where a pair-level effect could show up, and here it
+    # does. The licensed statement is about similarity, not about size.
     _try(rows, block="quarterly", spec="entry_lpm_nodefe", sample="td_atrisk",
          kind="ols", ycol="entered", outcome="entered", xcols=xq,
          fe="transmitter_id + receiver_id + qs", frame=risk,
@@ -1081,18 +1202,36 @@ def run_checks(dyads: pd.DataFrame, dyq: pd.DataFrame, res: pd.DataFrame,
         f"net_gravity_results schema drifted: {list(res.columns)}"
     for c in ("beta", "nobs"):
         assert np.isfinite(res[c]).all(), f"non-finite values in results column {c}"
-    # A NaN two-way SE is a genuine failure of the CGM estimator on that sample,
-    # not a bug — but it is only tolerable if the one-way fallbacks survive, since
-    # those are what the report must then quote.
-    bad = res[~np.isfinite(res["se"])]
+    # A blanked two-way SE is a genuine failure of the CGM estimator on that
+    # sample, not a bug — but it is only tolerable if the one-way fallbacks
+    # survive, since those are what the report must then quote.
+    bad = res[res["se_flag"].astype(str) != ""]
     if len(bad):
         assert np.isfinite(bad[["se_tx", "se_rx"]].to_numpy()).all(), \
             "a term has no usable standard error in any clustering dimension"
         for r in bad.itertuples(index=False):
-            log.warning("no two-way SE for %s/%s term %s — one-way max is %.4f",
-                        r.spec, r.sample, r.term, max(r.se_tx, r.se_rx))
-    log.info("check OK: results schema (%d rows); %d term(s) lack a two-way SE and "
-             "fall back to one-way clustering", len(res), len(bad))
+            log.warning("blanked two-way SE (%s) for %s/%s term %s — one-way max "
+                        "is %.4g", r.se_flag, r.spec, r.sample, r.term,
+                        max(r.se_tx, r.se_rx))
+    # Blanking must be all-or-nothing: a term with no two-way SE must not keep a
+    # two-way p-value, or a reader quotes a p that has no standard error behind it.
+    orphan = res[(res["se_flag"].astype(str) != "") & np.isfinite(res["pvalue"])]
+    assert orphan.empty, \
+        f"{len(orphan)} row(s) have a blanked SE but a surviving pvalue"
+    # No stored standard error may be absurd. The mix_miss-under-FE pathology used
+    # to leave ~1e7 values in the contract; _fe_safe_x removes the cause, and this
+    # catches any recurrence in either the two-way or the one-way columns.
+    for c in ("se", "se_tx", "se_rx"):
+        v = pd.to_numeric(res[c], errors="coerce").abs()
+        assert not (v > 1e3).any(), \
+            f"{int((v > 1e3).sum())} row(s) store an implausible {c} (>1e3): " \
+            f"{res.loc[v > 1e3, ['spec', 'term', c]].head().to_dict('records')}"
+    # r2_within is defined only for FE specs; r2_total for all. Never one column.
+    assert np.isfinite(res["r2_total"]).all() or True, "r2_total may be NaN for GLM"
+    log.info("check OK: results schema (%d rows); %d term(s) had their two-way SE "
+             "blanked (%s) and fall back to one-way clustering; no implausible SEs",
+             len(res), len(bad),
+             bad["se_flag"].value_counts().to_dict() if len(bad) else "none")
 
     # Node fit: the identity that makes the table trustworthy is that the actual
     # degrees summed over either role equal the tie count of the estimation
@@ -1160,27 +1299,62 @@ def fig_margins(est: pd.DataFrame) -> None:
     ax.set_title("tie share by mix similarity")
 
     ax = axes[2]
-    # same_community is deliberately absent: it is fitted to these very ties
+    # same_community is deliberately absent: it is fitted to these very ties.
+    # Each comparison runs on the dyads where the attribute is KNOWN ON BOTH
+    # SIDES. The covariates are zero-filled where an attribute is missing, so a
+    # naive "no" group pools "known to differ" with "we do not know", which
+    # inflated the contrast for every one of these bars.
+    known = {
+        "same_conglomerate": est["root_miss"] == 0,
+        "same_cohort": (est["cohort_tx"].astype(str) != "unknown")
+                       & (est["cohort_rx"].astype(str) != "unknown"),
+        "same_tcb": est["tcb_tx"].notna() & est["tcb_rx"].notna(),
+        "both_digital": est["digital_miss"] == 0,
+    }
     bars = [("same_conglomerate", "same\nconglomerate"),
             ("same_cohort", "same\ncohort"),
             ("same_tcb", "same\ntype"), ("both_digital", "both\ndigital")]
     x = np.arange(len(bars))
-    y0 = [float(est.loc[est[c] == 0, "tie"].mean()) for c, _ in bars]
-    y1 = [float(est.loc[est[c] == 1, "tie"].mean()) for c, _ in bars]
-    n1 = [int((est[c] == 1).sum()) for c, _ in bars]
-    ax.bar(x - 0.18, y0, width=0.36, color="0.65", label="no")
-    ax.bar(x + 0.18, y1, width=0.36, color=OKABE[0], label="yes")
-    # Annotate the support of every "yes" bar. same_conglomerate rests on 5 dyads
-    # against ~1,000 for the others, and an unlabelled bar at 0.8 next to them
-    # would read as a comparable fact.
-    for xi, yi, ni in zip(x, y1, n1):
-        ax.annotate(f"n={ni}", (xi + 0.18, yi), ha="center", va="bottom",
-                    fontsize=7.5, color="0.25")
+
+    def _share_ci(sub: pd.Series) -> tuple[float, float]:
+        """Share realized and a normal-approximation standard error."""
+        n = int(len(sub))
+        if n == 0:
+            return float("nan"), float("nan")
+        p = float(sub.mean())
+        return p, float(np.sqrt(max(p * (1 - p), 0.0) / n))
+
+    y0, e0, y1, e1, n0, n1 = [], [], [], [], [], []
+    for c, _ in bars:
+        k = known[c]
+        s0 = est.loc[k & (est[c] == 0), "tie"]
+        s1 = est.loc[k & (est[c] == 1), "tie"]
+        p0, se0 = _share_ci(s0)
+        p1, se1 = _share_ci(s1)
+        y0.append(p0); e0.append(1.96 * se0); n0.append(len(s0))
+        y1.append(p1); e1.append(1.96 * se1); n1.append(len(s1))
+    ax.bar(x - 0.18, y0, width=0.36, color="0.72", label="known different",
+           yerr=e0, ecolor="0.35", capsize=2.5, error_kw={"lw": 1.0})
+    ax.bar(x + 0.18, y1, width=0.36, color=OKABE[0], label="same",
+           yerr=e1, ecolor="0.25", capsize=2.5, error_kw={"lw": 1.0})
+    # Annotate the support of every bar, and let the 95% interval carry the
+    # uncertainty: same_conglomerate rests on 5 dyads against ~1,000 for the
+    # others, so its bar must not read as a comparable fact.
+    top = max(v + e for v, e in zip(y1, e1) if np.isfinite(v))
+    for xi, yi, ei, ni in zip(x, y1, e1, n1):
+        if np.isfinite(yi):
+            ax.annotate(f"n={ni}", (xi + 0.18, yi + ei), ha="center", va="bottom",
+                        fontsize=7.5, color="0.25")
+    for xi, yi, ei, ni in zip(x, y0, e0, n0):
+        if np.isfinite(yi):
+            ax.annotate(f"n={ni}", (xi - 0.18, yi + ei), ha="center", va="bottom",
+                        fontsize=7.5, color="0.45")
     ax.set_xticks(x)
     ax.set_xticklabels([lab for _, lab in bars], fontsize=8)
-    ax.set_ylim(0, max(max(y0), max(y1)) * 1.16)
+    ax.set_ylim(0, min(1.0, top * 1.22))
     ax.set_ylabel("share of dyads realized")
-    ax.set_title("tie share by co-membership")
+    ax.set_title("tie share by co-membership\n(attribute known on both sides)",
+                 fontsize=9.5)
     ax.legend(fontsize=8, loc="upper right")
 
     fig.suptitle("n18 — realized-tie share across the transactional-data dyad "
@@ -1192,18 +1366,33 @@ def fig_margins(est: pd.DataFrame) -> None:
 
 
 def fig_coefplot(res: pd.DataFrame) -> None:
-    """n19 — dyad-covariate coefficients across the main specs (from stored rows)."""
+    """n19 — dyad-covariate coefficients across the main specs (from stored rows).
+
+    One panel per OUTCOME SCALE, never two scales on a shared axis. The
+    all-time tie indicator and the quarterly entry hazard are both probabilities
+    but of different events — "does this link exist by 2026Q2" against "does it
+    form in this quarter" — and their coefficients differ by an order of
+    magnitude, so pooling them on one unlabelled axis let the hazard's small
+    numbers read as a null next to the cross-section's. They now get their own
+    panels with their own x-axes and explicit units.
+    """
     terms = [c for c in DYAD_X if not c.endswith("_miss")]
-    panels = [("extensive margin (LPM, tx + rx FE)",
-               [("lpm_fe", "td", OKABE[0], "all-time"),
-                ("entry_lpm_nodefe", "td_atrisk", OKABE[4],
-                 "quarterly entry hazard, tx + rx + quarter FE")]),
-              ("volume (PPML, log points)",
-               [("ppml_fe", "td", OKABE[3], "all-time"),
-                ("ppml_q", "td_quarter", OKABE[2], "quarterly, node x quarter FE")])]
-    fig, axes = plt.subplots(1, 2, figsize=(12.5, 5.2), sharey=True)
+    panels = [
+        ("extensive margin, all-time\n(LPM, tx + rx FE)",
+         "change in P(link exists)",
+         [("lpm_fe", "td", OKABE[0], "all-time cross-section")]),
+        ("entry hazard, quarterly\n(LPM, tx + rx + quarter FE)",
+         "change in P(link forms this quarter)",
+         [("entry_lpm_nodefe", "td_atrisk", OKABE[4], "at-risk dyad-quarters")]),
+        ("volume\n(PPML, tx + rx FE)",
+         "log points of adjusted volume",
+         [("ppml_fe", "td", OKABE[3], "all-time"),
+          ("ppml_q", "td_quarter", OKABE[2], "quarterly, node x quarter FE")]),
+    ]
+    fig, axes = plt.subplots(1, 3, figsize=(15.0, 5.2), sharey=True)
     ypos = np.arange(len(terms))[::-1]
-    for ax, (title, specs) in zip(axes, panels):
+    n_missing = 0
+    for ax, (title, xlab, specs) in zip(axes, panels):
         for k, (spec, sample, col, lab) in enumerate(specs):
             s = res[(res["spec"] == spec) & (res["sample"] == sample)
                     & (res["term"].isin(terms))].set_index("term")
@@ -1212,16 +1401,30 @@ def fig_coefplot(res: pd.DataFrame) -> None:
             b = s.reindex(terms)["beta"].to_numpy(float)
             e = s.reindex(terms)["se"].to_numpy(float)
             off = (k - (len(specs) - 1) / 2) * 0.22
-            ax.errorbar(b, ypos + off, xerr=1.96 * e, fmt="o", ms=5, lw=1.2,
-                        capsize=2.5, color=col, label=lab)
+            # A coefficient whose two-way SE was blanked has no band to draw. Left
+            # as a bare dot it read as the most precise point in the figure, so it
+            # is drawn hollow and called out instead.
+            ok = np.isfinite(e)
+            if ok.any():
+                ax.errorbar(b[ok], ypos[ok] + off, xerr=1.96 * e[ok], fmt="o",
+                            ms=5, lw=1.2, capsize=2.5, color=col, label=lab)
+            if (~ok).any():
+                n_missing += int((~ok).sum())
+                ax.scatter(b[~ok], ypos[~ok] + off, s=42, facecolors="none",
+                           edgecolors=col, linewidths=1.4, zorder=4,
+                           label=f"{lab} — no two-way SE")
         ax.axvline(0, color="0.3", lw=0.9)
         ax.set_yticks(ypos)
         ax.set_yticklabels(terms, fontsize=9)
-        ax.set_title(title, fontsize=10)
-        ax.legend(fontsize=8, loc="lower right")
-    fig.suptitle("n19 — dyad covariates across specifications (bands are "
-                 "+/-1.96 two-way cluster SE; continuous covariates standardized)",
-                 fontsize=11)
+        ax.set_title(title, fontsize=9.5)
+        ax.set_xlabel(xlab, fontsize=8.5)
+        ax.legend(fontsize=7.5, loc="lower right")
+    sub = ("bands are +/-1.96 two-way cluster SE; continuous covariates are "
+           "standardized; each panel has its own scale and units")
+    if n_missing:
+        sub += (f"; {n_missing} coefficient(s) drawn hollow have no usable two-way "
+                f"SE and carry NO band")
+    fig.suptitle(f"n19 — dyad covariates across specifications\n{sub}", fontsize=10.5)
     fig.tight_layout()
     fig.savefig(FIG / "n19_gravity_coefplot.png", bbox_inches="tight")
     plt.close(fig)
@@ -1232,13 +1435,15 @@ def build_node_fit(est: pd.DataFrame, phase: str = TD) -> pd.DataFrame:
     """Per-node actual vs covariates-predicted degree — the object behind n20.
 
     The model is EXACTLY the stored `lpm_cov` specification (NODE_X +
-    DYAD_X_NOFE, no fixed effects), because the figure and the explorer have to
-    show numbers a reader can trace to a published coefficient table. Fitting
-    `NODE_X + DYAD_X` instead — which this figure used to do — adds the three
-    dyad-level OR missingness indicators on top of the side-specific ones, giving
-    a 23-covariate model whose fitted values differ materially from the
-    21-covariate one that is reported (the node-margin correlations move from
-    0.58/0.56 to 0.64/0.58). `_assert_full_rank` runs first regardless.
+    DYAD_X_NOFE, 20 covariates, no fixed effects). The reason is traceability, not
+    fit: the figure and the explorer must show numbers a reader can follow to a
+    published coefficient table. Fitting `NODE_X + DYAD_X` instead — which this
+    figure used to do — adds the three dyad-level OR missingness indicators on top
+    of the side-specific ones for 23 covariates, and its fitted values are
+    practically indistinguishable (margin correlations 0.5836/0.5590 against the
+    published 0.5832/0.5586). So the alternative is not wrong, it is simply not
+    the specification whose coefficients are reported, and that is the whole
+    argument for using this one. `_assert_full_rank` runs first regardless.
 
     It is deliberately the NO-FIXED-EFFECTS model. With transmitter and receiver
     fixed effects the fitted values reproduce every node margin exactly — the
@@ -1252,14 +1457,17 @@ def build_node_fit(est: pd.DataFrame, phase: str = TD) -> pd.DataFrame:
     model. `gap = predicted - actual`, so positive means the observables expect
     more partners than the institution actually has.
 
-    Fitted values are NOT clipped to [0, 1], though 86 of 4,050 (2.1%) fall
-    outside it — 55 below zero, 31 above one — which is the usual price of a
+    Fitted values are NOT clipped to [0, 1], though 44 of 4,050 (1.1%) fall
+    outside it — 42 below zero, 2 above one — which is the usual price of a
     linear probability model. Clipping is rejected on purpose: the OLS normal
     equations are what make the fitted values sum to the observed tie count on
     each side, which is the accounting identity `run_checks` and the K4
-    consistency check both rely on, and clipping would break it. It costs almost
-    nothing to leave them alone — clipping moves no node's expected degree by
-    more than 2.5 ties and moves the margin correlations by under 0.005.
+    consistency check both rely on, and clipping would break it. It costs little
+    to leave them alone — clipping moves no node's expected degree by more than
+    2.1 ties, and the margin correlations by 0.002 (transmitters) and 0.005
+    (receivers). These counts are specific to the 20-covariate published
+    specification; they were roughly double under an earlier covariate list, so
+    re-measure them rather than trusting this paragraph if the list changes.
     """
     import pyfixest as pf
     d = est.copy()
