@@ -44,6 +44,8 @@ from utils import paths  # noqa: E402
 from utils.report_section import update_section  # noqa: E402
 
 import argparse  # noqa: E402
+import ast  # noqa: E402
+from collections.abc import Callable  # noqa: E402
 import datetime as dt  # noqa: E402
 import logging  # noqa: E402
 import math  # noqa: E402
@@ -308,8 +310,41 @@ def write_tex_tables(out_dir: Path) -> int:
     return len(TEX_TABLES)
 
 
+# Cell texts that `to_markdown`'s number parsing rewrites: anything carrying an explicit
+# sign (the "+" is dropped outright) and any unsigned decimal ending in a zero (trailing
+# zeros are dropped, so a two-decimal column loses its alignment). Plain integers and
+# decimals with a non-zero last digit survive verbatim and are left alone, which keeps the
+# guard off the raw numeric frames that md_table exists to print.
+NUMPARSE_HAZARD = re.compile(r"^[+-]\d+(?:\.\d+)?$|^\d+\.\d*0$")
+
+
+def _numparse_hazard(df: pd.DataFrame) -> tuple[str, str] | None:
+    """First (column, cell) whose already-formatted text `to_markdown` would rewrite."""
+    for c in df.columns:
+        # dtype is not the test — pandas stores text as `object` or as `str` depending on
+        # the version, and only the cell values decide whether tabulate will re-parse.
+        if pd.api.types.is_numeric_dtype(df[c]):
+            continue
+        for v in df[c]:
+            if isinstance(v, str) and NUMPARSE_HAZARD.match(v.strip()):
+                return str(c), v
+    return None
+
+
 def md_table(df: pd.DataFrame, tex: tuple[str, str] | None = None) -> str:
-    """Markdown table; with ``tex=(name, caption)`` also queue a .tex fragment."""
+    """Markdown table; with ``tex=(name, caption)`` also queue a .tex fragment.
+
+    Refuses frames whose cells are already formatted numbers: `to_markdown` re-parses
+    them and the damage shows up only in the rendered document (see `md_table_fixed`),
+    so it cannot be caught by inspecting the frame that was passed in.
+    """
+    hit = _numparse_hazard(df)
+    if hit is not None:
+        raise ValueError(
+            f"md_table() was given the pre-formatted cell {hit[1]!r} in column "
+            f"{hit[0]!r}: to_markdown re-parses cell text as a number and would drop its "
+            "sign or its trailing zeros in the rendered table only. Use md_table_fixed() "
+            "for frames whose cells are already formatted strings.")
     if tex is not None:
         register_tex(df, tex[0], tex[1])
     return df.to_markdown(index=False)
@@ -880,7 +915,7 @@ def sec3_global(T: dict) -> str:
             rows.append({"Metric": label, f"{qlast} (weekly mean)": fnum(qv, spec)})
         if rows:
             parts.append(f"**{PHASE_LABEL[ph]}** — latest full quarter {qlast}:")
-            parts.append(md_table(pd.DataFrame(rows), tex=(
+            parts.append(md_table_fixed(pd.DataFrame(rows), tex=(
                 f"net_global_{ph.split(chr(45))[0]}",
                 f"Global network structure, {PHASE_LABEL[ph]}, latest full quarter")))
 
@@ -899,7 +934,7 @@ def sec3_global(T: dict) -> str:
                 ev.append(r)
             if ev:
                 parts.append(f"Evolution ({PHASE_LABEL[ph]}, weekly means within quarter):")
-                parts.append(md_table(pd.DataFrame(ev), tex=(
+                parts.append(md_table_fixed(pd.DataFrame(ev), tex=(
                     f"net_global_evolution_{ph.split(chr(45))[0]}",
                     f"Global network structure over time, {PHASE_LABEL[ph]}")))
 
@@ -1550,7 +1585,7 @@ def sec6_meso(T: dict, name_map: dict) -> str:
         parts.append(f"**{PHASE_LABEL[ph]}** — core–periphery (Borgatti–Everett fit + "
                      "Craig–von Peter error), Louvain communities (seed=42) and "
                      "nestedness by quarter:")
-        parts.append(md_table(pd.DataFrame(rows)))
+        parts.append(md_table_fixed(pd.DataFrame(rows)))
     parts.append(
         "NODF (Almeida-Neto et al. 2008) is computed on the binary transmitter×receiver "
         "incidence view; a high and stable NODF means small receivers connect to subsets "
@@ -1994,7 +2029,7 @@ def sec8_layers(T: dict) -> str:
                 rows.append(row)
             parts.append(f"Edge-set overlap between the top layers ({PHASE_LABEL[ph]}, "
                          "Jaccard; 1 = identical pair sets):")
-            parts.append(md_table(pd.DataFrame(rows)))
+            parts.append(md_table_fixed(pd.DataFrame(rows)))
     parts.append(_layer_structure_block(T))
     return "\n\n".join(p for p in parts if p)
 
@@ -2023,7 +2058,7 @@ def _layer_structure_block(T: dict) -> str:
         "Reciprocity": [f"{v:.3f}" for v in d["reciprocity"]],
         "HHI reception": [f"{v:.3f}" for v in d["hhi_rx"]],
     })
-    out.append(md_table(tbl))
+    out.append(md_table_fixed(tbl))
     for fname, cap in (
         ("n13_layer_volume_mix.png",
          "Adjusted volume by information type over time, one panel per phase. Needs the "
@@ -2155,7 +2190,7 @@ def sec9_position(T: dict, name_map: dict) -> str:
         "out/in": [f"{v:.2f}" for v in top_sup["ratio"]],
     })
     parts.append("**The largest institutions by volume, and their balance:**")
-    parts.append(md_table(tbl))
+    parts.append(md_table_fixed(tbl))
 
     b5 = pos[pos["name"].isin(BIG5)]
     agg = pos[pos["name"].str.contains("|".join(AGGREGATORS), case=False, na=False)]
@@ -2345,8 +2380,52 @@ TERM_LABELS: list[tuple[str, str]] = [
     ("D x post", "D × post (digital level shift)"),
     ("expo_in_z x post", "exposure × post"),
 ]
-# net_7_outcomes.py stores the quarter index as 4·year + quarter; 2021Q3 is the cutoff.
-CUT21_Q = 2021 * 4 + 3
+# The pre/post split of the event study. The quarter-index convention has exactly one
+# definition — `_qidx` in net_7_outcomes.py, which net_8_gravity.py imports from there —
+# and net_7 stores the cutoff as `CUT21 = _qidx(202109)` = 8087. The value is restated
+# here rather than imported: importing net_7_outcomes drags linearmodels, matplotlib and
+# their SciPy stack into a build that otherwise needs only pandas (~16 s, and a hard
+# estimation dependency for a script whose contract is that a missing input degrades to a
+# pending note instead of crashing). It is restated but not trusted — the producer's
+# source is checked below, so the two cannot drift apart in silence.
+CUT21_Q = 8087  # net_7_outcomes.CUT21 = _qidx(202109), i.e. 2021Q3
+# The two expressions net_7_outcomes must still contain for that to be 2021Q3.
+QIDX_SOURCE = (HERE / "net_7_outcomes.py", "anomes // 100 * 4 + anomes % 100 // 3",
+               "_qidx(202109)")
+
+
+def assert_quarter_index_convention() -> None:
+    """Stop the build if net_7_outcomes has redefined the quarter index underneath it.
+
+    Re-deriving that index is the first trap of section 14.4: moving `_qidx` to
+    `Year*4 + (Quarter-1)` shifts every quarter stored in `net_outcome_results` by one,
+    a CUT21_Q left at 8087 would then split the pre-trend a quarter early, and no
+    assertion anywhere would fire. The producer's source is parsed — never imported,
+    never executed — and its two defining expressions compared with the ones assumed
+    here, so the divergence surfaces as a failed build rather than as a shifted window.
+    """
+    path, want_qidx, want_cut = QIDX_SOURCE
+    if not path.exists():          # producer absent: nothing to contradict
+        return
+    got: dict[str, str] = {}
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.FunctionDef) and node.name == "_qidx" and node.body:
+            ret = node.body[-1]
+            if isinstance(ret, ast.Return) and ret.value is not None:
+                got["_qidx"] = ast.unparse(ret.value)
+        elif isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == "CUT21" for t in node.targets):
+            got["CUT21"] = ast.unparse(node.value)
+    if got.get("_qidx") != want_qidx or got.get("CUT21") != want_cut:
+        raise AssertionError(
+            f"{path.name} no longer defines the quarter index this report assumes: "
+            f"_qidx returns {got.get('_qidx')!r} (expected {want_qidx!r}) and CUT21 is "
+            f"{got.get('CUT21')!r} (expected {want_cut!r}). CUT21_Q = {CUT21_Q} is 2021Q3 "
+            "only under the old convention — re-derive it, and re-read every quarter this "
+            "report takes out of net_outcome_results, before rebuilding.")
+
+
+assert_quarter_index_convention()
 
 
 def _term_label(t) -> str:
@@ -3361,25 +3440,93 @@ RUN_ORDER = [
     ("make_network_report.py --pdf --tex", "~1min", "assembles this document"),
 ]
 
+def _zero_adj_pairs(T: dict) -> dict[str, int] | None:
+    """Per phase: pairs that appear in the edge panel but never at positive adjusted volume.
+
+    Counted at PAIR grain, the grain the binary adjacency is built at. The count of
+    zero-volume rows is a different and larger quantity that changes with the window, so
+    it is deliberately not what the trap entry quotes. Any of the three edge panels gives
+    the same answer; the coarsest present is used.
+    """
+    need = {"phase", "transmitter_id", "receiver_id", "total_adj"}
+    for name in ("net_edges_quarter", "net_edges_month", "net_edges_week"):
+        e = T.get(name)
+        if e is None or not need <= set(e.columns) or not len(e):
+            continue
+        pair = ["transmitter_id", "receiver_id"]
+        out: dict[str, int] = {}
+        for ph, g in e.groupby("phase"):
+            adj = pd.to_numeric(g["total_adj"], errors="coerce").fillna(0)
+            out[str(ph)] = int(len(g[pair].drop_duplicates())
+                               - len(g.loc[adj > 0, pair].drop_duplicates()))
+        return out or None
+    return None
+
+
+def _ppml_tx_gap(T: dict) -> int | None:
+    """Transmitters the adjusted-volume PPML loses to separation, relative to raw volume."""
+    g = T.get("net_gravity_results")
+    if g is None or not {"spec", "n_clusters_tx"} <= set(g.columns):
+        return None
+    n = {}
+    for spec in ("ppml_raw", "ppml_fe"):
+        d = pd.to_numeric(g.loc[g["spec"].astype(str) == spec, "n_clusters_tx"],
+                          errors="coerce").dropna()
+        if not len(d):
+            return None
+        n[spec] = int(d.iloc[0])
+    gap = n["ppml_raw"] - n["ppml_fe"]
+    return gap if gap > 0 else None
+
+
+def _trap_tie_is_presence(T: dict) -> str:
+    """The 14.4 entry on adjacency, with its counts read off the stored panels.
+
+    The counts belong to the data rather than to the prose — they move with every
+    re-scrape — so they are looked up like every other number in this report, and the
+    entry falls back to the mechanism alone when the panels are absent.
+    """
+    s = ("so the binary adjacency has to be derived from whether a pair appears at all. "
+         "Deriving it as `total_adj > 0` instead silently drops every relationship whose "
+         "calls all failed")
+    z = _zero_adj_pairs(T)
+    if z:
+        order = [p for p in PHASES if p in z] + [p for p in sorted(z) if p not in PHASES]
+        named = [(PHASE_LABEL.get(p, p).split(" (")[0].lower(), z[p]) for p in order]
+        s += (" — " + " and ".join(f"{n} pairs in {lab}" for lab, n in named)
+              + f", {sum(z.values())} in all — and with them a piece of every structural "
+              "index built on that adjacency. The figure is a property of the pairs and "
+              "not of the window: counting zero-volume rows instead gives a larger number "
+              "that changes with the grain, so a check written that way will not reproduce "
+              "it")
+    s += ". "
+    k = _ppml_tx_gap(T)
+    s += ("The same distinction is why the adjusted-volume PPML of section 11.2 estimates "
+          + (f"on {k} fewer transmitters than " if k else "on fewer transmitters than ")
+          + "the raw-volume specification: for those transmitters every week on record is "
+          "all failed calls, so their fixed effect is perfectly separated and the "
+          "estimator removes their entire row block.")
+    return s
+
+
 # Rendered as section 14.4. Each entry is a property of this data or this pipeline that
 # produces a wrong answer without producing an error — the failure mode a maintainer
 # cannot discover by reading a traceback. Entries are written as statements about the
 # data, not as incident reports: keep that register when adding to the list, and do not
 # delete entries, since every one of them costs real time to rediscover. Purely
 # operational guidance (concurrency, detached jobs) belongs in 14.1, not here.
-TRAPS = [
+# An entry's body is either fixed text or a function of the loaded tables, so that an
+# entry quoting a magnitude looks it up like the rest of the report instead of carrying a
+# typed-in count that goes stale at the next refresh.
+TRAPS: list[tuple[str, str | Callable[[dict], str]]] = [
     ("The quarter index is `Year*4 + Quarter`, not `Year*4 + (Quarter-1)`",
      "so 2021Q3 is 8087. It is defined once, by `_qidx` in `net_7_outcomes.py`, and "
-     "imported by `net_8_gravity.py`. An index re-derived off by one shifts every event "
-     "window by a quarter and changes which observations count as post-treatment, without "
-     "failing any assertion or leaving a trace in the output."),
-    ("A tie is presence, not positive adjusted volume",
-     "so the binary adjacency has to be derived from whether a pair appears at all. "
-     "Deriving it as `total_adj > 0` instead deletes every relationship whose window "
-     "happened to consist of failed calls — 331 edges on this sample, enough to move "
-     "nestedness by about five points. The same distinction is why the adjusted-volume "
-     "PPML in section 11.2 estimates on 14 fewer transmitters than the raw-volume "
-     "specification."),
+     "imported from there by `net_8_gravity.py`. An index re-derived off by one shifts "
+     "every event window by a quarter and changes which observations count as "
+     "post-treatment, without failing any assertion or leaving a trace in the output — so "
+     "this report checks the producer's definition against the one it assumes instead of "
+     "re-deriving the value."),
+    ("A tie is presence, not positive adjusted volume", _trap_tie_is_presence),
     ("`api_id` in `of_endpoint_catalog.csv` identifies the endpoint, not the API family",
      "so a join on it against the API axis matches nothing and returns an empty frame "
      "rather than an error. API families are matched by normalised label, as "
@@ -3395,11 +3542,13 @@ TRAPS = [
      "so a spread taken straight from a panel and labelled in percentage points is a "
      "hundredfold understatement. The stored values are never relabelled and never "
      "printed as points without the conversion."),
-    ("The results schemas are contracts between the producing stage and this report",
-     "specifically `RESULT_COLS` (net_7) and `GRAV_RESULT_COLS` and `NODEFIT_COLS` "
-     "(net_8). The producing script asserts them and the report reads them positionally "
-     "in places, so a column renamed in one file and not the other yields a document that "
-     "renders the wrong quantities rather than one that fails to build."),
+    ("The results schemas are contracts that only the producing stage asserts",
+     "namely `RESULT_COLS` (net_7) and `GRAV_RESULT_COLS` and `NODEFIT_COLS` (net_8). "
+     "Every read on this side is by column name and falls back to `None` when the name is "
+     "absent, so a column renamed in one file and not the other does not print the wrong "
+     "quantity — it prints no quantity. The affected cells come out as em dashes and the "
+     "surrounding table, section and build all succeed, which reads as a specification "
+     "that was never estimated rather than as a schema that moved."),
     ("Infinite edge lengths corrupt `networkx.betweenness_centrality`",
      "because giving a zero-weight edge length `math.inf` makes unreachable pairs compare "
      "equal inside Brandes' algorithm. The accumulated scores then leave the unit "
@@ -3413,7 +3562,10 @@ TRAPS = [
     ("Pre-formatted table cells survive `md_table_fixed` and not `md_table`",
      "because `to_markdown` re-parses cell contents as numbers, dropping signs and "
      "trailing zeros. The corruption is invisible in the source frame and appears only in "
-     "the rendered table, so it is not caught by inspecting the panel."),
+     "the rendered table, so it is not caught by inspecting the panel. `md_table` "
+     "therefore refuses a frame whose cells are already formatted numbers and names the "
+     "offending column, which converts the silent form of this failure into a build "
+     "error."),
     ("The weeks of 2026-06-12, 06-19 and 06-26 are unreliable at endpoint level only",
      "as flagged in `net_quality_flags`. Pair-level data for the same three weeks is "
      "sound, which is why the dyad panels of section 11 use those weeks while the "
@@ -3529,7 +3681,7 @@ def sec14_repro(T: dict) -> str:
         "empty instead of failing, an index shifted by one period, a unit convention that "
         "survives relabelling. They are recorded because none of them is discoverable from "
         "the output alone.")
-    parts.append("\n".join(f"- **{k}** — {v}" for k, v in TRAPS))
+    parts.append("\n".join(f"- **{k}** — {v(T) if callable(v) else v}" for k, v in TRAPS))
     return "\n\n".join(parts)
 
 

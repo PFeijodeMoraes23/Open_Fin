@@ -918,6 +918,13 @@ def entry_crosstab(attrs: pd.DataFrame) -> pd.DataFrame:
 
 # --------------------------------------------------------------------------- checks
 def run_checks(p: pd.DataFrame, res: pd.DataFrame, min_exposed: int) -> None:
+    # Quarter-index convention, pinned to a known label<->index pair. An off-by-one
+    # re-derivation of _qidx (e.g. (anomes%100 - 1)//3, or a 1-based quarter) shifts
+    # CUT21 and every event-study window by a quarter and fails NO other assertion here.
+    assert _qidx(202109) == 8087, f"_qidx(202109) must be 8087 (2021Q3), got {_qidx(202109)}"
+    assert _qlabel(8087) == "2021Q3", f"_qlabel(8087) must be '2021Q3', got {_qlabel(8087)}"
+    log.info("check OK: quarter index convention pinned (_qidx(202109) == 8087 == 2021Q3)")
+
     dup = int(p.duplicated(["cnpj_root", "q"]).sum())
     assert dup == 0, f"net_outcome_panel has {dup} duplicated (cnpj_root, q) keys"
     log.info("check OK: (cnpj_root, q) unique over %d rows", len(p))
@@ -930,11 +937,21 @@ def run_checks(p: pd.DataFrame, res: pd.DataFrame, min_exposed: int) -> None:
     bd = res[(res.spec == "bd_triple") & (res.outcome == "spread_ann_a4") &
              (res["sample"] == "full")]
     assert len(bd) == 3, f"bd_triple must carry 3 terms (incl. D x post), got {len(bd)}"
+    # Spread outcomes are stored as DECIMAL FRACTIONS; only the renderer (fig_event_study
+    # and make_network_report) multiplies by 100 to print pp. A beta at/above 1.0 in
+    # absolute value means someone pre-scaled the outcome upstream, after which the
+    # renderer's x100 reports a 100x-inflated effect that still looks plausible.
+    # Observed max |beta| is ~0.039.
+    spr = res[res["outcome"].astype("string").str.startswith("spread", na=False)]
+    b_max = float(spr["beta"].abs().max()) if len(spr) else 0.0
+    assert b_max < 1.0, \
+        f"spread beta |{b_max}| >= 1.0 — spreads must stay decimal fractions, not pp"
     lad = res[(res.block.isin(["deposits", "spreads"])) & (res["sample"] == "full")]
     missing = lad[lad["p_boot"].isna()]["spec"].unique()
     if len(missing):
         log.warning("no bootstrap p for full-sample spec(s): %s", list(missing))
-    log.info("check OK: schema, no absorbed outcome, bd_triple has the D x post term")
+    log.info("check OK: schema, no absorbed outcome, bd_triple has the D x post term, "
+             "spread betas are decimal fractions (max |beta| %.4f < 1.0)", b_max)
 
     # The CEILING here is the roster, not the crosswalk: transactional-data has only 46
     # receiver institutions in total, of which 39 conglomerate roots reach the deposits

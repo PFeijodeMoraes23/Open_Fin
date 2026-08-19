@@ -412,6 +412,19 @@ def run_asserts(edges: pd.DataFrame, pair: pd.DataFrame,
         log.info("spot check OK: %s->%s %s %s == %s (self_loop=%s)",
                  tx, rx, phase, date, f"{truth:,}", bool(row["self_loop"].iloc[0]))
 
+    # BAD_ENDPOINT_WEEKS_FALLBACK is an ENDPOINT-tensor exclusion only (build_mix); the
+    # pair-level counts for those same weeks are sound. Applying that filter globally
+    # "for consistency" would silently drop ~7.5k good bilateral observations and every
+    # other assert here would still pass, so the selectivity is pinned in both directions.
+    for name, df in (("net_edges_week", edges), ("of_pair_week", pair)):
+        kept = set(df["date"].astype(str)) & BAD_ENDPOINT_WEEKS_FALLBACK
+        assert kept == BAD_ENDPOINT_WEEKS_FALLBACK, \
+            f"{name} is missing bad-ENDPOINT week(s) " \
+            f"{sorted(BAD_ENDPOINT_WEEKS_FALLBACK - kept)} — that exclusion is " \
+            f"endpoint-level only and must never be applied to the pair/edge panels"
+    log.info("bad-endpoint-week selectivity OK: %s still present in the pair/edge panels",
+             sorted(BAD_ENDPOINT_WEEKS_FALLBACK))
+
     # Sanity (logged checks, not part of the four hard asserts above).
     assert edges["success_share"].between(0, 1).all(), "success_share outside [0,1]"
     assert (edges["total_adj"] <= edges["total"] + 1e-9).all(), "total_adj > total"

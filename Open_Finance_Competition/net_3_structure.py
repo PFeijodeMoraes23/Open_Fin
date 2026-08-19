@@ -1070,7 +1070,7 @@ def _assert_in_range(df: pd.DataFrame, table: str, col: str, lo: float, hi: floa
     assert n_bad == 0, f"{table}.{col}: {n_bad} values outside {lo_b}{lo}, {hi}]"
 
 
-def _sanity(gw: pd.DataFrame, gq: pd.DataFrame, nm: pd.DataFrame,
+def _sanity(gw: pd.DataFrame, gq: pd.DataFrame, nm: pd.DataFrame, nq: pd.DataFrame,
             meso_sum: pd.DataFrame, dep: pd.DataFrame, rem: pd.DataFrame,
             eq: pd.DataFrame) -> None:
     for tbl, df in (("net_metrics_global_week", gw), ("net_metrics_global_quarter", gq)):
@@ -1081,6 +1081,12 @@ def _sanity(gw: pd.DataFrame, gq: pd.DataFrame, nm: pd.DataFrame,
             _assert_in_range(df, tbl, c, 0.0, 1.0)
     for c in ("dep_hhi_in", "dep_hhi_out", "top_in_share", "top_out_share"):
         _assert_in_range(nm, "net_metrics_node_month", c, 0.0, 1.0)
+    # Normalized betweenness is a share of shortest paths and CANNOT leave [0, 1]. This is
+    # the tripwire for the dist = 1/weight trap in build_node_quarter: give a zero-weight
+    # edge dist = inf instead of dropping it and Brandes ties unreachable pairs at
+    # inf == inf, which scrambles the RANKING (not just the scale) while every other
+    # check here still passes. Observed max is ~0.63, so a breach means the fix was undone.
+    _assert_in_range(nq, "net_metrics_node_quarter", "betweenness", 0.0, 1.0)
     _assert_in_range(meso_sum, "net_meso_summary_quarter", "nodf", 0.0, 100.0)
     for c in ("cvp_error_share", "core_node_share", "core_vol_share",
               "core_touch_vol_share"):
@@ -1121,6 +1127,7 @@ def _sanity(gw: pd.DataFrame, gq: pd.DataFrame, nm: pd.DataFrame,
     assert n_bad_hit == 0, f"{tbl}: {n_bad_hit} k=0 rows with a majority-hit receiver"
 
     log.info("sanity asserts passed (HHI/CR/shares in [0,1]; density in (0,1]; "
+             "betweenness in [0,1]; "
              "NODF in [0,100]; core node/volume shares in [0,1] with core_vol_share <= "
              "core_touch_vol_share; PageRank sums checked per snapshot; removal shares "
              "in [0,1], volume_share non-increasing in k, k=0 rows are the identity)")
@@ -1160,7 +1167,7 @@ def main() -> None:
     turn, surv = build_temporal(eq)
     tsum = build_temporal_summary(gw)
 
-    _sanity(gw, gq, nm, meso_sum, dep, rem_curve, eq)
+    _sanity(gw, gq, nm, nq, meso_sum, dep, rem_curve, eq)
 
     atomic_write_outputs(gw, PROC, "net_metrics_global_week",
                          sort_cols=["phase", "date"], log=log)

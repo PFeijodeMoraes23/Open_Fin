@@ -23,9 +23,31 @@ dashboard aggregates, so a violation means a scraper bug, not a data quirk.
        all-time volume per phase == of_pair_totals, the quarterly dyad panel
        reproduces net_edges_quarter per (phase, quarter), and the per-node model
        fit's actual and predicted degrees each sum to the non-self tie count
+    L  the net_3 structural panels reconcile to their own source: the per-window node
+       and edge counts stored in net_metrics_global_quarter (baseline variant),
+       net_temporal_quarter, net_metrics_node_quarter and net_meso_node_quarter equal
+       what net_edges_quarter itself contains once self-loops are dropped
+    M  bounded quantities really are bounded: every *_share / HHI / CR4 / CR8 / Gini /
+       vol_at_risk column across the net_3 panels lies in [0, 1], and so does
+       betweenness in net_metrics_node_quarter
+    N  net_removal_curve_quarter is internally coherent: volume_share is non-increasing
+       in k within each (quarter, phase, strategy), the k = 0 row is the exact intact
+       identity, and net_removal_summary_quarter's vol_at_risk_top1/3/5 equal
+       1 - volume_share at k = 1/3/5 in the curve
+    O  net_meso_summary_quarter is internally coherent: core_vol_share <=
+       core_touch_vol_share, and core_size / core_node_share agree with the is_core
+       flags and the row count of net_meso_node_quarter
 
 I/J cover the scrape_23 pair x API layer and SKIP cleanly until it exists; K covers
 net_8_gravity.py's dyad panels and SKIPs until that stage has run.
+
+L-O re-validate net_3_structure.py's STORED output. That stage has its own _sanity
+asserts and they are good ones, but they fire only when the stage re-runs — and nobody
+re-runs a multi-minute structural stage to edit a report section, so in practice the
+guard rail is dormant. These checks make the same invariants testable against whatever
+is on disk right now, cross-panel where net_3 could only check within a build, and they
+SKIP cleanly if net_3 has not run. L and N's k = 0 row additionally compare against
+net_edges_quarter, which net_3's own asserts cannot do once the process has exited.
 
 Exit codes: 0 all good (warnings allowed), 1 at least one check off by >5%.
 
@@ -50,6 +72,12 @@ import pandas as pd      # noqa: E402
 PROC = paths.PROCESSED
 REF = paths.DATA_ROOT / "reference"
 results: list[tuple[str, str, float | None, str]] = []   # (check, verdict, worst_pct, detail)
+
+# net_3_structure.BILATERAL_PHASES — the only phases that stage builds graphs for. Any
+# reconciliation against net_edges_quarter has to apply the same filter or it compares
+# a two-phase panel against a wider edge universe.
+NET3_PHASES = ("transactional-data", "payment-initiation")
+NET3_ALLTIME = "alltime"     # net_3's literal whole-sample label in the `quarter` column
 
 
 def _load(name: str) -> pd.DataFrame | None:
@@ -107,6 +135,125 @@ def _cmp(check: str, left: pd.Series, right: pd.Series, warn: float, fail: float
                        f"(floor {min_volume:,.0f} excluded {n_all - len(j)})")
     verdict = "FAIL" if worst > fail else ("WARN" if worst > warn else "OK")
     results.append((check, verdict, worst, detail))
+
+
+def _exact(check: str, left: pd.Series, right: pd.Series, tol: float = 1e-9) -> None:
+    """Compare two aligned Series that must match EXACTLY, not within a percentage.
+
+    `_cmp`'s tolerances suit two independently scraped aggregates. These are different:
+    both sides are derived by deterministic code from the same stored inputs, so any
+    difference at all is a defect — a stale panel, a half-written file, a moved join
+    key. One node missing out of a hundred is a 1% deviation that `_cmp` would wave
+    through as OK, and it is exactly the symptom a rebuild-order bug produces.
+
+    The worst relative deviation is still reported in the percentage column so a
+    failure is diagnosable at a glance, but the verdict is binary. Keys present on only
+    one side are counted and fail too: a window that exists in one panel and not the
+    other is the same defect wearing a different hat.
+    """
+    j = pd.concat([left.rename("a"), right.rename("b")], axis=1)
+    n_unmatched = int(j[["a", "b"]].isna().any(axis=1).sum())
+    j = j.dropna()
+    if j.empty:
+        results.append((check, "SKIP", None,
+                        f"no overlapping keys ({n_unmatched} one-sided)"))
+        return
+    d = (j["a"] - j["b"]).abs()
+    n_bad = int((d > tol).sum())
+    rel = 100 * (d / j["b"].abs().replace(0, pd.NA))
+    worst = float(rel.dropna().max()) if rel.notna().any() else 0.0
+    verdict = "FAIL" if (n_bad or n_unmatched) else "OK"
+    detail = (f"{n_bad} of {len(j)} keys differ (worst |dev| {worst:.4f}%)"
+              if n_bad else f"all {len(j)} keys identical")
+    if n_unmatched:
+        detail += f"; {n_unmatched} key(s) present on only one side"
+    results.append((check, verdict, worst if n_bad else 0.0, detail))
+
+
+def _norm(df: pd.DataFrame, cols: tuple[str, ...]) -> pd.DataFrame:
+    """Copy of `df` with key columns coerced to plain str.
+
+    Parquet hands back pyarrow-backed strings and CSV hands back object dtype. An index
+    built from a mix of the two does not align, so every cross-panel check would
+    silently degrade to SKIP — the same failure mode `_load` normalises `date` for.
+    """
+    out = df.copy()
+    for c in cols:
+        if c in out.columns:
+            out[c] = out[c].astype(str)
+    return out
+
+
+def _as_bool(s: pd.Series) -> pd.Series:
+    """Robust bool coercion: a CSV round-trip stores flags as 'True'/'False' strings."""
+    if s.dtype == bool:
+        return s
+    return s.astype(str).str.strip().str.lower().isin(("true", "1", "1.0"))
+
+
+def _window_counts(eqt: pd.DataFrame) -> tuple[pd.Series, pd.Series]:
+    """Node and edge counts per (quarter, phase) implied by net_edges_quarter itself.
+
+    Mirrors net_3_structure._prep_edges exactly — bilateral phases only, self-loops
+    dropped, rows collapsed to unique directed (transmitter, receiver) pairs — plus the
+    per-phase "alltime" window that build_meso and build_removal add. This is the
+    reference every net_3 panel's stored n_nodes / n_edges has to reproduce.
+    """
+    e = _norm(eqt, ("quarter", "phase"))
+    e = e[e["phase"].isin(NET3_PHASES) & ~_as_bool(e["self_loop"])]
+    ends = pd.concat([
+        e[["quarter", "phase", "transmitter_id"]].rename(columns={"transmitter_id": "org"}),
+        e[["quarter", "phase", "receiver_id"]].rename(columns={"receiver_id": "org"})])
+    uniq = e[["quarter", "phase", "transmitter_id", "receiver_id"]].drop_duplicates()
+    nodes = ends.groupby(["quarter", "phase"])["org"].nunique().astype(float)
+    edges = uniq.groupby(["quarter", "phase"]).size().astype(float)
+    a_nodes = ends.groupby("phase")["org"].nunique().astype(float)
+    a_edges = (e[["phase", "transmitter_id", "receiver_id"]].drop_duplicates()
+               .groupby("phase").size().astype(float))
+    for s, a in ((nodes, a_nodes), (edges, a_edges)):
+        for ph, v in a.items():
+            s.loc[(NET3_ALLTIME, ph)] = float(v)
+    return nodes, edges
+
+
+def _stack(df: pd.DataFrame, keys: list[str], cols: tuple[str, ...]) -> pd.Series:
+    """Long-form Series keyed (*keys, column name) over `cols`.
+
+    Lets one results row cover several count columns at once while still naming the
+    offending column in the key, instead of emitting a near-identical row per metric.
+    """
+    parts = []
+    for c in cols:
+        s = pd.to_numeric(df.set_index(keys)[c], errors="coerce").astype(float)
+        s.index = pd.MultiIndex.from_tuples([(*k, c) for k in s.index],
+                                            names=[*keys, "metric"])
+        parts.append(s)
+    return pd.concat(parts)
+
+
+def _lookup(index: pd.MultiIndex, src: dict[str, pd.Series], n_key: int = 2) -> pd.Series:
+    """Reference Series aligned to `index`, picking a source per the trailing key level."""
+    return pd.Series([src[k[-1]].get(k[:n_key], float("nan")) for k in index], index=index)
+
+
+def _bounded_cols(df: pd.DataFrame) -> list[str]:
+    """Columns whose values are shares by construction and must therefore be in [0, 1].
+
+    Name-pattern driven so a column added to net_3 later is covered automatically. The
+    exclusions are deliberate: assortativity, modularity and the Borgatti-Everett
+    correlations are in [-1, 1], and NODF is on a 0-100 scale — none of them is a share
+    despite reading like one.
+    """
+    out = []
+    for c in df.columns:
+        lc = str(c).lower()
+        if lc in ("assort_out_in", "modularity", "nodf") or lc.startswith("be_corr"):
+            continue
+        if (lc.endswith("_share") or lc.startswith("share_") or lc.startswith("gini")
+                or lc.startswith("vol_at_risk") or "hhi" in lc
+                or "cr4" in lc or "cr8" in lc):
+            out.append(c)
+    return out
 
 
 def main() -> int:
@@ -324,6 +471,230 @@ def main() -> int:
     else:
         results.append(("K4. net_gravity_nodefit vs net_dyads", "SKIP", None,
                         "panel missing (net_8_gravity.py not run yet)"))
+
+    # ---- L-O: net_3_structure.py's stored panels -------------------------- #
+    # Every check below is one of net_3's own _sanity invariants, re-asked of the file
+    # on disk. Nothing here re-runs a graph algorithm: the point is to catch a stale or
+    # half-written panel, not to recompute betweenness.
+    n3 = {name: _load(name) for name in
+          ("net_metrics_global_week", "net_metrics_global_quarter",
+           "net_metrics_node_month", "net_metrics_node_quarter",
+           "net_meso_node_quarter", "net_meso_summary_quarter",
+           "net_removal_curve_quarter", "net_removal_summary_quarter",
+           "net_edge_dependency_quarter", "net_temporal_quarter")}
+    src = _window_counts(eqt) if eqt is not None else None
+    src_by = {"n_nodes": src[0], "n_edges": src[1]} if src else None
+    absent = "panel missing (net_3_structure.py not run yet)"
+
+    # L1/L2 — the two panels that store a window's node and edge counts must reproduce
+    #         what net_edges_quarter actually holds. This is the check that catches a
+    #         net_3 output left behind by a later net_2 rebuild: every metric in those
+    #         panels is conditioned on this node set, so if the counts have moved,
+    #         nothing downstream of them is current either.
+    for tag, panel, keys in (("L1", "net_metrics_global_quarter", ["quarter", "phase"]),
+                             ("L2", "net_temporal_quarter", ["quarter", "phase"])):
+        df = n3[panel]
+        if df is None or src_by is None:
+            results.append((f"{tag}. {panel} counts vs net_edges_quarter", "SKIP", None,
+                            absent if df is None else "net_edges_quarter missing"))
+            continue
+        d = _norm(df, ("quarter", "phase"))
+        if "variant" in d.columns:              # only the baseline variant is the raw graph
+            d = d[d["variant"] == "baseline"]
+        left = _stack(d, keys, ("n_nodes", "n_edges"))
+        # Neither panel has "alltime" rows, so the reference is the quarter windows only;
+        # a genuinely missing quarter still surfaces as a one-sided key.
+        ref = {m: s[s.index.get_level_values("quarter") != NET3_ALLTIME]
+               for m, s in src_by.items()}
+        right = _stack(pd.DataFrame(ref).reset_index(), keys, ("n_nodes", "n_edges"))
+        _exact(f"{tag}. {panel} counts vs net_edges_quarter", left, right)
+
+    # L3 — the node-grain panels carry one row per node per window, so their row counts
+    #      are the same invariant seen from the other side. net_meso_node_quarter also
+    #      covers the "alltime" windows; net_metrics_node_quarter does not.
+    if src_by is not None and any(n3[p] is not None for p in
+                                  ("net_metrics_node_quarter", "net_meso_node_quarter")):
+        parts, refs = [], []
+        for panel, alltime in (("net_metrics_node_quarter", False),
+                               ("net_meso_node_quarter", True)):
+            df = n3[panel]
+            if df is None:
+                continue
+            s = _norm(df, ("quarter", "phase")).groupby(["quarter", "phase"]).size().astype(float)
+            r = src_by["n_nodes"]
+            if not alltime:
+                r = r[r.index.get_level_values("quarter") != NET3_ALLTIME]
+            for series, sink in ((s, parts), (r, refs)):
+                t = series.copy()
+                t.index = pd.MultiIndex.from_tuples([(*k, panel) for k in t.index],
+                                                    names=["quarter", "phase", "panel"])
+                sink.append(t)
+        _exact("L3. node-grain row counts vs net_edges_quarter",
+               pd.concat(parts), pd.concat(refs))
+    else:
+        results.append(("L3. node-grain row counts vs net_edges_quarter", "SKIP", None,
+                        "net_edges_quarter missing" if src_by is None else absent))
+
+    # M1 — every share-like column in [0, 1], across all ten net_3 panels at once. One
+    #      row rather than forty: the useful output is "which column, how far out", and
+    #      a unit flip (x100 or x10,000, the HHI convention net_3 deliberately does NOT
+    #      use) shows up as an excursion of hundreds of percentage points.
+    scanned = {p: df for p, df in n3.items() if df is not None}
+    if scanned:
+        worst_pp, n_cols, n_vals, offend = 0.0, 0, 0, []
+        for panel, df in sorted(scanned.items()):
+            for c in _bounded_cols(df):
+                v = pd.to_numeric(df[c], errors="coerce").dropna()   # NaN shares are documented
+                if v.empty:
+                    continue
+                n_cols += 1
+                n_vals += len(v)
+                exc = max(0.0, float(v.max()) - 1.0, -float(v.min()))
+                if exc > 1e-9:
+                    offend.append(f"{panel}.{c} (worst {exc * 100:+.2f}pp, "
+                                  f"{int(((v < 0) | (v > 1)).sum())} values)")
+                worst_pp = max(worst_pp, exc)
+        results.append(("M1. net_3 share/HHI/CR/Gini columns in [0,1]",
+                        "FAIL" if offend else "OK", worst_pp * 100,
+                        "; ".join(offend) if offend else
+                        f"{n_cols} columns / {n_vals:,} values across "
+                        f"{len(scanned)} panels all within [0,1]"))
+    else:
+        results.append(("M1. net_3 share/HHI/CR/Gini columns in [0,1]", "SKIP", None, absent))
+
+    # M2 — betweenness in [0, 1], checked on its own because the failure mode is
+    #      specific and silent: zero-adjusted-weight edges given dist = inf make every
+    #      unreachable pair tie at inf inside Brandes, which corrupts the predecessor
+    #      DAG and returns scores orders of magnitude out of range with the RANKING
+    #      scrambled. net_3 drops those edges; a regression there would land here.
+    nqp = n3["net_metrics_node_quarter"]
+    if nqp is not None and "betweenness" in nqp.columns:
+        b = pd.to_numeric(nqp["betweenness"], errors="coerce")
+        v = b.dropna()
+        exc = max(0.0, float(v.max()) - 1.0, -float(v.min())) if len(v) else 0.0
+        n_out = int(((v < -1e-9) | (v > 1 + 1e-9)).sum())
+        n_nan = int(b.isna().sum())
+        results.append(("M2. betweenness in [0,1]",
+                        "FAIL" if (n_out or n_nan) else "OK", exc * 100,
+                        f"{n_out} of {len(v)} scores outside [0,1] (worst {exc * 100:+.2f}pp)"
+                        if n_out else
+                        f"{len(v)} scores in [{v.min():.4f}, {v.max():.4f}], "
+                        f"{int((v > 0).sum())} nonzero, {n_nan} NaN"))
+    else:
+        results.append(("M2. betweenness in [0,1]", "SKIP", None, absent))
+
+    # N1 — deleting one more node can only remove volume, never add it, so volume_share
+    #      is non-increasing in k within each (quarter, phase, strategy). True of the
+    #      `random` strategy too: each draw is monotone, so the mean across draws is.
+    rcq = n3["net_removal_curve_quarter"]
+    if rcq is not None:
+        grp = (_norm(rcq, ("quarter", "phase", "strategy"))
+               .sort_values("k").groupby(["quarter", "phase", "strategy"])["volume_share"])
+        inc = grp.apply(lambda s: float(pd.to_numeric(s, errors="coerce").diff().max()))
+        inc = inc.fillna(0.0)
+        bad = inc[inc > 1e-12]
+        worst = max(float(inc.max()), 0.0)
+        results.append(("N1. removal volume_share non-increasing in k",
+                        "FAIL" if len(bad) else "OK", worst * 100,
+                        f"{len(bad)} of {len(inc)} (quarter, phase, strategy) groups rise "
+                        f"(worst +{worst * 100:.4f}pp): {list(bad.index[:3])}" if len(bad)
+                        else f"all {len(inc)} (quarter, phase, strategy) curves monotone"))
+    else:
+        results.append(("N1. removal volume_share non-increasing in k", "SKIP", None, absent))
+
+    # N2 — k = 0 is the intact graph, so it is an identity, not a measurement:
+    #      volume_share exactly 1, no receiver yet cut below half its inflow, and the
+    #      node count equal to the window's intact node count read off net_edges_quarter.
+    if rcq is not None:
+        z = _norm(rcq, ("quarter", "phase", "strategy"))
+        z = z[pd.to_numeric(z["k"], errors="coerce") == 0]
+        n_vol = int((pd.to_numeric(z["volume_share"], errors="coerce") - 1.0).abs().gt(1e-9).sum())
+        n_hit = int(pd.to_numeric(z["recv_majority_hit"], errors="coerce").gt(0).sum())
+        parts = [f"{len(z)} k=0 rows", f"{n_vol} with volume_share != 1",
+                 f"{n_hit} with a majority-hit receiver"]
+        n_node = 0
+        if src_by is not None:
+            exp = z.set_index(["quarter", "phase"]).index.map(src_by["n_nodes"].get)
+            n_node = int((pd.to_numeric(z["n_nodes_left"], errors="coerce").to_numpy()
+                          != pd.Series(exp, dtype="float64").to_numpy()).sum())
+            miss = int(pd.Series(exp, dtype="float64").isna().sum())
+            parts.append(f"{n_node} with n_nodes_left != intact node count"
+                         + (f" ({miss} window(s) absent from net_edges_quarter)" if miss else ""))
+        results.append(("N2. removal k=0 row is the intact identity",
+                        "FAIL" if (n_vol or n_hit or n_node) else "OK", None,
+                        "; ".join(parts)))
+    else:
+        results.append(("N2. removal k=0 row is the intact identity", "SKIP", None, absent))
+
+    # N3 — the summary panel is a pure derivation of the curve panel, so it must be
+    #      reproducible from it: vol_at_risk_topK == 1 - volume_share at k = K. Windows
+    #      too small to reach k = K legitimately have no curve row and are skipped;
+    #      a NaN summary value where the curve DOES have that k is a real defect and
+    #      surfaces as a one-sided key.
+    rsq = n3["net_removal_summary_quarter"]
+    if rcq is not None and rsq is not None:
+        keys = ["quarter", "phase", "strategy"]
+        cur = _norm(rcq, tuple(keys))
+        cur["k"] = pd.to_numeric(cur["k"], errors="coerce")
+        s_left, s_right = [], []
+        for kk in (1, 3, 5):
+            ref = cur[cur["k"] == kk].set_index(keys)["volume_share"]
+            ref = 1.0 - pd.to_numeric(ref, errors="coerce")
+            col = f"vol_at_risk_top{kk}"
+            got = pd.to_numeric(_norm(rsq, tuple(keys)).set_index(keys)[col],
+                                errors="coerce").reindex(ref.index)
+            for series, sink in ((got, s_left), (ref, s_right)):
+                t = series.copy()
+                t.index = pd.MultiIndex.from_tuples([(*k, col) for k in t.index],
+                                                    names=[*keys, "metric"])
+                sink.append(t)
+        _exact("N3. vol_at_risk_top1/3/5 vs the removal curve",
+               pd.concat(s_left), pd.concat(s_right))
+    else:
+        results.append(("N3. vol_at_risk_top1/3/5 vs the removal curve", "SKIP", None, absent))
+
+    # O1 — a core-core edge also TOUCHES the core, so the internal share can never
+    #      exceed the touching share. A violation means the two blocks were computed
+    #      off different node masks or different denominators.
+    msq = n3["net_meso_summary_quarter"]
+    if msq is not None:
+        cvs = pd.to_numeric(msq["core_vol_share"], errors="coerce")
+        ctv = pd.to_numeric(msq["core_touch_vol_share"], errors="coerce")
+        gap = (cvs - ctv).dropna()
+        bad = gap[gap > 1e-9]
+        worst = float(bad.max()) if len(bad) else 0.0
+        results.append(("O1. core_vol_share <= core_touch_vol_share",
+                        "FAIL" if len(bad) else "OK", worst * 100,
+                        f"{len(bad)} of {len(gap)} windows inverted "
+                        f"(worst +{worst * 100:.4f}pp)" if len(bad) else
+                        f"all {len(gap)} windows ordered (median headroom "
+                        f"{float((ctv - cvs).median()) * 100:.1f}pp)"))
+    else:
+        results.append(("O1. core_vol_share <= core_touch_vol_share", "SKIP", None, absent))
+
+    # O2 — the summary's core_size and core_node_share are the node panel's is_core
+    #      flags counted up. net_3 can only assert core_node_share is in [0, 1] within
+    #      one build; comparing it against the stored flags is strictly stronger and is
+    #      what catches the two panels drifting to different vintages.
+    mnq = n3["net_meso_node_quarter"]
+    if msq is not None and mnq is not None:
+        keys = ["quarter", "phase"]
+        nodes = _norm(mnq, ("quarter", "phase"))
+        n_win = nodes.groupby(keys).size().astype(float)
+        n_core = _as_bool(nodes["is_core"]).groupby([nodes["quarter"], nodes["phase"]]).sum().astype(float)
+        s = _norm(msq, ("quarter", "phase")).set_index(keys)
+        left = pd.concat([
+            pd.to_numeric(s["core_size"], errors="coerce").astype(float),
+            pd.to_numeric(s["core_node_share"], errors="coerce").astype(float)])
+        left.index = pd.MultiIndex.from_tuples(
+            [(*k, m) for m in ("core_size", "core_node_share") for k in s.index],
+            names=[*keys, "metric"])
+        right = _lookup(left.index, {"core_size": n_core,
+                                     "core_node_share": (n_core / n_win).dropna()})
+        _exact("O2. core_size / core_node_share vs net_meso_node_quarter", left, right)
+    else:
+        results.append(("O2. core_size / core_node_share vs net_meso_node_quarter",
+                        "SKIP", None, absent))
 
     # ---- report ---------------------------------------------------------- #
     width = max(len(r[0]) for r in results) + 2
