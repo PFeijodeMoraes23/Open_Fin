@@ -1278,15 +1278,15 @@ def fig_margins(est: pd.DataFrame) -> None:
     ax = axes[0]
     d = est[(est["amiss_tx"] == 0) & (est["amiss_rx"] == 0)].copy()
     d["txq"] = pd.qcut(d["la_tx"], 5, labels=False, duplicates="drop")
-    d["rxt"] = pd.qcut(d["la_rx"], 3, labels=["small rx", "mid rx", "large rx"],
-                       duplicates="drop")
+    d["rxt"] = pd.qcut(d["la_rx"], 3, duplicates="drop",
+                       labels=["Small receiver", "Mid receiver", "Large receiver"])
     for i, (lab, s) in enumerate(d.groupby("rxt", observed=True)):
         m = s.groupby("txq")["tie"].mean()
         ax.plot(m.index + 1, m.to_numpy(), marker="o", ms=5, color=OKABE[i],
                 label=str(lab))
-    ax.set_xlabel("transmitter size quintile (log assets)")
-    ax.set_ylabel("share of dyads realized")
-    ax.set_title("tie share by size")
+    ax.set_xlabel("Transmitter size quintile (log assets)")
+    ax.set_ylabel("Share of dyads realized")
+    ax.set_title("Tie share by size")
     ax.legend(fontsize=8)
 
     ax = axes[1]
@@ -1294,9 +1294,9 @@ def fig_margins(est: pd.DataFrame) -> None:
     d["mq"] = pd.qcut(d["mix_cos_loo"], 5, labels=False, duplicates="drop")
     m = d.groupby("mq")["tie"].mean()
     ax.plot(m.index + 1, m.to_numpy(), marker="s", ms=6, color=OKABE[2])
-    ax.set_xlabel("product-mix similarity quintile (leave-one-out cosine)")
-    ax.set_ylabel("share of dyads realized")
-    ax.set_title("tie share by mix similarity")
+    ax.set_xlabel("Product-mix similarity quintile (leave-one-out cosine)")
+    ax.set_ylabel("Share of dyads realized")
+    ax.set_title("Tie share by mix similarity")
 
     ax = axes[2]
     # same_community is deliberately absent: it is fitted to these very ties.
@@ -1311,9 +1311,9 @@ def fig_margins(est: pd.DataFrame) -> None:
         "same_tcb": est["tcb_tx"].notna() & est["tcb_rx"].notna(),
         "both_digital": est["digital_miss"] == 0,
     }
-    bars = [("same_conglomerate", "same\nconglomerate"),
-            ("same_cohort", "same\ncohort"),
-            ("same_tcb", "same\ntype"), ("both_digital", "both\ndigital")]
+    bars = [("same_conglomerate", "Same\nconglomerate"),
+            ("same_cohort", "Same\ncohort"),
+            ("same_tcb", "Same\ntype"), ("both_digital", "Both\ndigital")]
     x = np.arange(len(bars))
 
     def _share_ci(sub: pd.Series) -> tuple[float, float]:
@@ -1333,9 +1333,9 @@ def fig_margins(est: pd.DataFrame) -> None:
         p1, se1 = _share_ci(s1)
         y0.append(p0); e0.append(1.96 * se0); n0.append(len(s0))
         y1.append(p1); e1.append(1.96 * se1); n1.append(len(s1))
-    ax.bar(x - 0.18, y0, width=0.36, color="0.72", label="known different",
+    ax.bar(x - 0.18, y0, width=0.36, color="0.72", label="Known different",
            yerr=e0, ecolor="0.35", capsize=2.5, error_kw={"lw": 1.0})
-    ax.bar(x + 0.18, y1, width=0.36, color=OKABE[0], label="same",
+    ax.bar(x + 0.18, y1, width=0.36, color=OKABE[0], label="Same",
            yerr=e1, ecolor="0.25", capsize=2.5, error_kw={"lw": 1.0})
     # Annotate the support of every bar, and let the 95% interval carry the
     # uncertainty: same_conglomerate rests on 5 dyads against ~1,000 for the
@@ -1352,17 +1352,33 @@ def fig_margins(est: pd.DataFrame) -> None:
     ax.set_xticks(x)
     ax.set_xticklabels([lab for _, lab in bars], fontsize=8)
     ax.set_ylim(0, min(1.0, top * 1.22))
-    ax.set_ylabel("share of dyads realized")
-    ax.set_title("tie share by co-membership\n(attribute known on both sides)",
+    ax.set_ylabel("Share of dyads realized")
+    ax.set_title("Tie share by co-membership\n(attribute known on both sides)",
                  fontsize=9.5)
     ax.legend(fontsize=8, loc="upper right")
 
-    fig.suptitle("n18 — realized-tie share across the transactional-data dyad "
+    fig.suptitle("n18 — Realized-tie share across the transactional-data dyad "
                  "universe (4,050 non-self cells; descriptive)", fontsize=11)
     fig.tight_layout()
     fig.savefig(FIG / "n18_gravity_margins.png", bbox_inches="tight")
     plt.close(fig)
     log.info("wrote %s", FIG / "n18_gravity_margins.png")
+
+
+# Display names for the n19 y axis ONLY. `terms` keeps its RAW identifiers because
+# it drives res["term"].isin(terms) and s.reindex(terms) — renaming there would
+# silently empty the panels. The lookup falls back to the identifier so a newly
+# added covariate appears on the axis rather than vanishing from the figure.
+DYAD_LABELS = {
+    "same_conglomerate": "Same conglomerate",
+    "same_tcb": "Same institution type",
+    "both_bank": "Both banks",
+    "both_digital": "Both digital",
+    "same_cohort": "Same founding cohort",
+    "mix_cos_loo_z": "Product-mix similarity (z)",
+    "size_prod_z": "Size product (log assets, z)",
+    "size_absdiff_z": "Size difference (log assets, z)",
+}
 
 
 def fig_coefplot(res: pd.DataFrame) -> None:
@@ -1378,16 +1394,16 @@ def fig_coefplot(res: pd.DataFrame) -> None:
     """
     terms = [c for c in DYAD_X if not c.endswith("_miss")]
     panels = [
-        ("extensive margin, all-time\n(LPM, tx + rx FE)",
-         "change in P(link exists)",
-         [("lpm_fe", "td", OKABE[0], "all-time cross-section")]),
-        ("entry hazard, quarterly\n(LPM, tx + rx + quarter FE)",
-         "change in P(link forms this quarter)",
-         [("entry_lpm_nodefe", "td_atrisk", OKABE[4], "at-risk dyad-quarters")]),
-        ("volume\n(PPML, tx + rx FE)",
-         "log points of adjusted volume",
-         [("ppml_fe", "td", OKABE[3], "all-time"),
-          ("ppml_q", "td_quarter", OKABE[2], "quarterly, node x quarter FE")]),
+        ("Extensive margin, all-time\n(LPM, tx + rx FE)",
+         "Change in P(link exists)",
+         [("lpm_fe", "td", OKABE[0], "All-time cross-section")]),
+        ("Entry hazard, quarterly\n(LPM, tx + rx + quarter FE)",
+         "Change in P(link forms this quarter)",
+         [("entry_lpm_nodefe", "td_atrisk", OKABE[4], "At-risk dyad-quarters")]),
+        ("Volume\n(PPML, tx + rx FE)",
+         "Log points of adjusted volume",
+         [("ppml_fe", "td", OKABE[3], "All-time"),
+          ("ppml_q", "td_quarter", OKABE[2], "Quarterly, node x quarter FE")]),
     ]
     fig, axes = plt.subplots(1, 3, figsize=(15.0, 5.2), sharey=True)
     ypos = np.arange(len(terms))[::-1]
@@ -1415,16 +1431,25 @@ def fig_coefplot(res: pd.DataFrame) -> None:
                            label=f"{lab} — no two-way SE")
         ax.axvline(0, color="0.3", lw=0.9)
         ax.set_yticks(ypos)
-        ax.set_yticklabels(terms, fontsize=9)
+        ax.set_yticklabels([DYAD_LABELS.get(t, t) for t in terms], fontsize=9)
         ax.set_title(title, fontsize=9.5)
         ax.set_xlabel(xlab, fontsize=8.5)
-        ax.legend(fontsize=7.5, loc="lower right")
-    sub = ("bands are +/-1.96 two-way cluster SE; continuous covariates are "
+        # The legend sits BELOW the axes, wholly outside the data area. At
+        # loc="lower right" the Volume panel's four entries covered the error
+        # bars of the bottom two covariates, and every in-axes corner is only
+        # empty until the next data refresh — "best" included, since it scores
+        # against drawn artists and would silently move again. Anchoring outside
+        # makes the collision structurally impossible rather than merely absent
+        # in this render. All three panels share the anchor so the legends read
+        # as one band instead of landing in three different corners.
+        ax.legend(fontsize=7.5, loc="upper center", bbox_to_anchor=(0.5, -0.18),
+                  frameon=False, borderaxespad=0.0)
+    sub = ("Bands are +/-1.96 two-way cluster SE; continuous covariates are "
            "standardized; each panel has its own scale and units")
     if n_missing:
         sub += (f"; {n_missing} coefficient(s) drawn hollow have no usable two-way "
                 f"SE and carry NO band")
-    fig.suptitle(f"n19 — dyad covariates across specifications\n{sub}", fontsize=10.5)
+    fig.suptitle(f"n19 — Dyad covariates across specifications\n{sub}", fontsize=10.5)
     fig.tight_layout()
     fig.savefig(FIG / "n19_gravity_coefplot.png", bbox_inches="tight")
     plt.close(fig)
@@ -1507,17 +1532,18 @@ def fig_fit(nodefit: pd.DataFrame) -> None:
     for ax, (role, lab, col) in zip(axes, panels):
         g = nf[nf["role"] == role]
         if g.empty:
-            ax.text(0.5, 0.5, f"no {role} rows", ha="center", va="center",
+            ax.text(0.5, 0.5, f"No {role} rows", ha="center", va="center",
                     transform=ax.transAxes)
             continue
         r = float(g["actual"].corr(g["predicted"]))
         ax.scatter(g["actual"], g["predicted"], s=24, color=col, alpha=0.6)
         lim = max(float(g["actual"].max()), float(g["predicted"].max())) * 1.05
         ax.plot([0, lim], [0, lim], color="0.4", lw=1.0, ls="--")
-        ax.set_xlabel(f"actual {lab}")
-        ax.set_ylabel(f"predicted {lab}")
-        ax.set_title(f"{lab}: corr = {r:.2f} (n = {len(g)})", fontsize=10)
-    fig.suptitle("n20 — node margins predicted by observables alone (no fixed "
+        ax.set_xlabel(f"Actual {lab}")
+        ax.set_ylabel(f"Predicted {lab}")
+        ax.set_title(f"{lab[:1].upper()}{lab[1:]}: corr = {r:.2f} (n = {len(g)})",
+                     fontsize=10)
+    fig.suptitle("n20 — Node margins predicted by observables alone (no fixed "
                  "effects; the FE model reproduces the margins exactly by "
                  "construction)", fontsize=11)
     fig.tight_layout()

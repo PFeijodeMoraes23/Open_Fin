@@ -82,6 +82,19 @@ HTML_DIR = paths.OPEN_FINANCE / "Drafts" / "Open_Finance_Competition"
 
 OKABE = ["#0072B2", "#E69F00", "#009E73", "#D55E00", "#CC79A7", "#56B4E9", "#F0E442"]
 GRAY = "#999999"
+# ---- bank type: a cross-paper contract, NOT an Okabe-Ito choice -------------
+# B (brick-and-mortar / incumbent) and D (digital) are colored EXACTLY as the
+# sibling Deposit Competition paper colors them: Egan_et_al_2025_Rep/desc_2.py
+# defines B_COLOR = "#1565C0" / D_COLOR = "#E64A19", and the same pair is used in
+# its analysis_3_additional_figures.py, analysis_2_account_vs_volume_figure.py,
+# diag_entry_dynamics.py and diag_phi_mc_recovery.py. A reader holding both papers
+# must never see blue mean "incumbent" in one and "digital" in the other, so these
+# two hexes are deliberately NOT taken from the OKABE list the rest of this file
+# uses — do not "fix" them back to it. net_7_outcomes.py imports this dict (and
+# BD_NAME) rather than repeating the mapping; the explorer's choke-edge highlight
+# was moved off #D55E00 because D's #E64A19 made the two indistinguishable.
+BD_COLOR = {"B": "#1565C0", "D": "#E64A19"}
+BD_NAME = {"B": "brick-and-mortar", "D": "digital"}
 PHASES = ["transactional-data", "payment-initiation"]
 PHASE_SHORT = {"transactional-data": "TD", "payment-initiation": "PI"}
 PHASE_COLOR = {"transactional-data": OKABE[0], "payment-initiation": OKABE[1]}
@@ -89,17 +102,24 @@ ALPHA_DEFAULT = 0.05
 N9_QUARTERS = ["2023Q1", "2023Q3", "2024Q2", "2025Q1", "2025Q3", "2026Q2"]
 
 # ---- node-removal curves (n21 and the Node removal tab) --------------------
-# Display order, label and colour for the removal strategies. `random` is the
-# benchmark and wears the neutral grey the rest of the file reserves for
+# Display order, label and color for the removal strategies. `random` is the
+# benchmark and wears the neutral gray the rest of the file reserves for
 # "no information"; the four targeted rankings get Okabe-Ito hues.
 REMOVAL_STRATS = (
-    ("out_strength", "by out-strength", OKABE[0]),
-    ("total_strength", "by total strength", OKABE[3]),
-    ("pagerank_send", "by transmitting PageRank", OKABE[2]),
-    ("core_first", "core first", OKABE[4]),
-    ("random", "random (mean of 100 draws)", GRAY),
+    ("out_strength", "By out-strength", OKABE[0]),
+    ("total_strength", "By total strength", OKABE[3]),
+    ("pagerank_send", "By transmitting PageRank", OKABE[2]),
+    ("core_first", "Core first", OKABE[4]),
+    ("random", "Random (mean of 100 draws)", GRAY),
 )
 REMOVAL_STRAT_LABEL = {k: lab for k, lab, _ in REMOVAL_STRATS}
+# The heading over the order-of-removal table. It is a complete title fragment
+# rather than a strategy label, because the table used to build its heading by
+# splicing REMOVAL_STRAT_LABEL["out_strength"] into the middle of a sentence
+# ("Order of removal, by out-strength — ..."), which left a label in the label tier
+# doing duty as a clause and made it impossible to capitalise with the rest.
+REMOVAL_ORDER_KEY = "out_strength"
+REMOVAL_ORDER_TITLE = "Order of removal, ranked by out-strength"
 # The two rules that govern every sentence written about these curves. They lead
 # the figure and the tab rather than sitting in a footnote, for the same reason
 # the betweenness caveat does: the natural reading of an attack curve is a
@@ -395,8 +415,12 @@ def _layout(H: nx.DiGraph) -> dict:
     Kamada-Kawai on the undirected topology, not weighted spring. spring_layout reads
     edge weight as spring STRENGTH, so the heavy core (log-volumes differ by orders of
     magnitude) collapses to a blob while single-edge pendants are flung to the frame
-    corner — measured IQR-area/full-area 0.017 vs 0.107 for KK on this graph. Falls back
-    to spring only if KK fails (needs scipy and a connected graph).
+    corner. Measured on the transactional-data backbone of 2025Q3-2026Q2, as
+    IQR-box area over full bounding-box area: 0.0035 for spring weighted by log
+    volume against 0.107 for Kamada-Kawai, and spring weighted by raw volume
+    collapses outright to 0.000. The fallback below passes no `weight=`, so it runs
+    unweighted (0.018) and is safer than the pathology this note describes; it is
+    reached only if KK fails, which needs scipy and a connected graph.
     """
     U = H.to_undirected()
     try:
@@ -461,22 +485,22 @@ def fig_network_map(qe: pd.DataFrame, names: dict, phase: str, window: list[str]
     # Labels are offset off their marker and de-overlapped (see _place_labels); drawn in
     # strength order so the hubs a reader looks for first are the ones that get named.
     top15 = sorted(nodelist, key=lambda v: -strength.get(v, 0.0))[:15]
-    n_unlabelled = _place_labels(fig, ax, pos, top15,
-                                 {v: _trunc(names.get(v, str(v)), 22) for v in top15},
-                                 sizes=dict(zip(nodelist, sizes)))
+    n_unlabeled = _place_labels(fig, ax, pos, top15,
+                                {v: _trunc(names.get(v, str(v)), 22) for v in top15},
+                                sizes=dict(zip(nodelist, sizes)))
     ax.set_title(f"{PHASE_SHORT[phase]} information-transmission backbone, "
                  f"{window[0]}–{window[-1]}\n"
-                 f"disparity filter α={alpha:g}: {B.number_of_edges()} of "
+                 f"Disparity filter α={alpha:g}: {B.number_of_edges()} of "
                  f"{G.number_of_edges()} edges, {n} of {G.number_of_nodes()} nodes")
-    note = ("node = org (size ∝ √strength over the window, colour = Louvain community, "
-            "seed 42);\nedge width ∝ log adjusted volume, arrowheads on the top decile "
-            "of edges; self-loops excluded\n"
-            f"labelled: the {len(top15)} orgs with the largest strength"
-            + (f" ({n_unlabelled} left unlabelled for want of space)"
-               if n_unlabelled else ""))
+    note = ("Node = org (size ∝ √strength over the window, color = Louvain community, "
+            "seed 42); edge width ∝ log adjusted volume,\narrowheads on the top decile "
+            "of edges; self-loops excluded.\n"
+            f"Labeled: the {len(top15)} orgs with the largest strength"
+            + (f" ({n_unlabeled} left unlabeled for want of space)"
+               if n_unlabeled else "") + ".")
     if dropped_c:
-        note += (f"\ngiant component shown; {dropped_n} node(s) in {dropped_c} detached "
-                 f"component(s) omitted")
+        note += (f"\nGiant component shown; {dropped_n} node(s) in {dropped_c} detached "
+                 f"component(s) omitted.")
     ax.text(0.01, 0.01, note, transform=ax.transAxes, fontsize=7, color="#555555",
             va="bottom")
     ax.set_axis_off()
@@ -549,11 +573,11 @@ def fig_adjacency_heatmap(ew: pd.DataFrame, names: dict, meso: pd.DataFrame | No
     ax.set_yticklabels(ylabels, fontsize=4.5)
     ax.set_xticks(range(len(cols)))
     ax.set_xticklabels(xlabels, fontsize=4.5, rotation=90)
-    ax.set_xlabel("receivers (core first, then strength desc)")
-    ax.set_ylabel("transmitters (core first, then strength desc)")
+    ax.set_xlabel("Receivers (core first, then descending strength)")
+    ax.set_ylabel("Transmitters (core first, then descending strength)")
     ax.set_title("TD all-time adjacency, log1p(adjusted calls)\n"
                  f"Borgatti–Everett core = {len(core)} orgs (r = {r_be:.2f}); "
-                 "red lines = core/periphery split")
+                 "red lines mark the core/periphery split")
     fig.colorbar(im, ax=ax, shrink=0.5, label="log1p(adjusted calls, all-time)")
     _save(fig, "n7_adjacency_heatmap.png")
 
@@ -648,14 +672,14 @@ def fig_flows_top(qe: pd.DataFrame, names: dict, window: list[str]) -> None:
         ax.text(xr_bar + bar_w + 0.008, rx_top[j] - h / 2,
                 f"{_trunc(names.get(r, str(r)))} ({_human(rx_sum[j])})",
                 ha="left", va="center", fontsize=7)
-    ax.text(xl_bar, 1.005, "transmitters", fontsize=9, ha="left")
-    ax.text(xr_bar + bar_w, 1.005, "receivers", fontsize=9, ha="right")
+    ax.text(xl_bar, 1.005, "Transmitters", fontsize=9, ha="left")
+    ax.text(xr_bar + bar_w, 1.005, "Receivers", fontsize=9, ha="right")
     ax.set_xlim(-0.30, 1.30)
     ax.set_ylim(0.0, 1.04)
     ax.set_axis_off()
     ax.set_title(f"Top-15 transmitters → top-15 receivers, adjusted volume, "
                  f"{window[0]}–{window[-1]} ({PHASE_SHORT[phase]})\n"
-                 f"ribbons below {thr / total:.1%} of total omitted")
+                 f"Ribbons below {thr / total:.1%} of the total are omitted")
     _save(fig, "n8_flows_top.png")
 
 
@@ -717,15 +741,15 @@ def fig_temporal_maps(qe: pd.DataFrame, names: dict, alpha: float) -> None:
     fig.suptitle(f"TD disparity backbones (α={alpha:g}) by quarter, frozen union layout "
                  "(seed 42) — growth reads as fill-in", y=1.0, fontsize=13)
     # Panels carry no axes, so the encoding has to be stated somewhere: without this the
-    # reader cannot tell what the two node colours or the node sizes mean.
+    # reader cannot tell what the two node colors or the node sizes mean.
     n_comm = len(set(color_of.values()))
     fig.text(0.5, -0.005,
-             "Same node position in every panel. Node colour = one of the "
+             "Same node position in every panel. Node color = one of the "
              f"{n_comm} Louvain communities of the union backbone, ranked by community "
              "strength (blue heaviest, then orange);\nnode size ∝ √(adjusted-call "
              "strength) on a scale shared by all panels; edge width ∝ log volume. "
-             "Self-loops excluded; a node is absent from a panel if it has no "
-             "backbone edge that quarter.",
+             "Self-loops are excluded, and a node is absent from a panel when it has "
+             "no backbone edge in that quarter.",
              ha="center", va="top", fontsize=8.5, color="#555555", linespacing=1.5)
     _save(fig, "n9_temporal_maps.png")
 
@@ -767,7 +791,7 @@ def fig_concentration(gw: pd.DataFrame, nm: pd.DataFrame) -> None:
         ax_b.plot(x, g["median"], color=c, lw=1.2, label=f"{PHASE_SHORT[phase]} median")
         ax_b.plot(x, g["p90"], color=c, lw=1.2, ls="--", label=f"{PHASE_SHORT[phase]} p90")
     ax_b.set_title("(b) receiver dependency HHI across transmitters, monthly")
-    ax_b.set_ylabel("dependency HHI (0–1)")
+    ax_b.set_ylabel("Dependency HHI (0–1)")
     ax_b.legend(fontsize=7)
 
     td = gw[gw["phase"] == "transactional-data"].sort_values("date")
@@ -775,7 +799,7 @@ def fig_concentration(gw: pd.DataFrame, nm: pd.DataFrame) -> None:
     ax_c.plot(x, td[cr4_tx], color=OKABE[0], lw=1.2, label="CR4 transmission")
     ax_c.plot(x, td[cr4_rx], color=OKABE[0], lw=1.2, ls="--", label="CR4 reception")
     ax_c.set_title("(c) weekly CR4, TD")
-    ax_c.set_ylabel("share of volume")
+    ax_c.set_ylabel("Share of volume")
     ax_c.legend(fontsize=7)
 
     tdm = nm[(nm["phase"] == "transactional-data")].dropna(subset=[top_in])
@@ -784,9 +808,9 @@ def fig_concentration(gw: pd.DataFrame, nm: pd.DataFrame) -> None:
         xm = pd.to_datetime(g.index)
         ax_d.fill_between(xm, g[0.25], g[0.75], color=OKABE[0], alpha=0.25,
                           lw=0, label="p25–p75")
-        ax_d.plot(xm, g[0.5], color=OKABE[0], lw=1.4, label="median")
+        ax_d.plot(xm, g[0.5], color=OKABE[0], lw=1.4, label="Median")
     ax_d.set_title("(d) top-counterparty share of receiver inflow, TD monthly")
-    ax_d.set_ylabel("top transmitter share")
+    ax_d.set_ylabel("Top transmitter share")
     ax_d.legend(fontsize=7)
 
     for ax in axes.flat:
@@ -809,19 +833,19 @@ def fig_degree_distributions(qe: pd.DataFrame, window: list[str]) -> None:
         win = qe[(qe["phase"] == phase) & (qe["quarter"].isin(window))]
         G = build_graph(win)
         ax_deg, ax_str = axes[row]
-        _ccdf(ax_deg, [d for _, d in G.in_degree()], OKABE[0], "in-degree")
-        _ccdf(ax_deg, [d for _, d in G.out_degree()], OKABE[3], "out-degree")
+        _ccdf(ax_deg, [d for _, d in G.in_degree()], OKABE[0], "In-degree")
+        _ccdf(ax_deg, [d for _, d in G.out_degree()], OKABE[3], "Out-degree")
         ax_deg.set_title(f"{PHASE_SHORT[phase]} degree CCDF, {window[0]}–{window[-1]}")
-        ax_deg.set_xlabel("degree (distinct counterparties)")
+        ax_deg.set_xlabel("Degree (distinct counterparties)")
         ax_deg.set_ylabel("P(X ≥ x), share of orgs")
         ax_deg.legend(fontsize=8)
-        _ccdf(ax_str, [s for _, s in G.in_degree(weight="w")], OKABE[0], "in-strength")
-        _ccdf(ax_str, [s for _, s in G.out_degree(weight="w")], OKABE[3], "out-strength")
+        _ccdf(ax_str, [s for _, s in G.in_degree(weight="w")], OKABE[0], "In-strength")
+        _ccdf(ax_str, [s for _, s in G.out_degree(weight="w")], OKABE[3], "Out-strength")
         ax_str.set_title(f"{PHASE_SHORT[phase]} strength CCDF, {window[0]}–{window[-1]}")
-        ax_str.set_xlabel("strength (adjusted calls over the window)")
+        ax_str.set_xlabel("Strength (adjusted calls over the window)")
         ax_str.set_ylabel("P(X ≥ x), share of orgs")
         ax_str.legend(fontsize=8)
-    fig.suptitle("Complementary CDFs over organisations, self-loops excluded "
+    fig.suptitle("Complementary CDFs over organizations, self-loops excluded "
                  "(both axes log)", y=1.0, fontsize=12)
     _save(fig, "n11_degree_distributions.png")
 
@@ -886,7 +910,7 @@ def fig_edge_survival(es: pd.DataFrame, tq: pd.DataFrame) -> None:
         # Pool on a BALANCED sub-panel: same cohorts at every horizon. Pooling over
         # whoever is still observed makes the aggregate rise at long horizons (only the
         # sturdy 2023Q1 cohort survives to k=13), which would read as edges resurrecting.
-        # Horizon K chosen to maximise cohorts x K.
+        # Horizon K chosen to maximize cohorts x K.
         kmax = td.groupby(td[cohort_c].astype(str))[age_c].max()
         kmax = kmax[kmax.index.isin(cohorts)]
         K = max(range(1, int(kmax.max()) + 1), key=lambda k: k * int((kmax >= k).sum()))
@@ -894,11 +918,11 @@ def fig_edge_survival(es: pd.DataFrame, tq: pd.DataFrame) -> None:
         p = (td[td[cohort_c].astype(str).isin(keep) & (td[age_c] <= K)]
              .groupby(age_c, as_index=False)[["n_at_risk", "n_alive", "n_active"]].sum())
         ax1.plot(p[age_c], p["n_alive"] / p["n_at_risk"], color="#222222", lw=2.2,
-                 zorder=5, label=f"pooled survival, {len(keep)} cohorts balanced to "
+                 zorder=5, label=f"Pooled survival, {len(keep)} cohorts balanced to "
                                  f"k={K}: active every quarter since entry")
         ax1.plot(p[age_c], p["n_active"] / p["n_at_risk"], color="#222222", lw=1.6,
                  ls=":", zorder=5,
-                 label="pooled prevalence, same cohorts: active in that quarter "
+                 label="Pooled prevalence, same cohorts: active in that quarter "
                        "(re-entry allowed)")
         pooled = p
     sm = ScalarMappable(norm=norm, cmap=cmap)
@@ -906,16 +930,16 @@ def fig_edge_survival(es: pd.DataFrame, tq: pd.DataFrame) -> None:
     ticks = [0, mid, len(cohorts) - 1]
     cbar = fig.colorbar(sm, ax=ax1, ticks=ticks)
     cbar.ax.set_yticklabels([cohorts[0], cohorts[mid], cohorts[-1]])
-    cbar.set_label("entry cohort")
+    cbar.set_label("Entry cohort")
     if pooled is not None:
         h, lab = ax1.get_legend_handles_labels()
         h.append(Line2D([], [], color=cmap(norm(len(cohorts) // 2)), lw=1.3))
-        lab.append("one cohort (colour = entry quarter)")
+        lab.append("One cohort (color = entry quarter)")
         ax1.legend(h, lab, fontsize=7, loc="lower left")
     ax1.set_title("TD edge survival by first-appearance cohort\n"
                   "(last cohort dropped: right-censored)")
-    ax1.set_xlabel("quarters since first appearance")
-    ax1.set_ylabel("share of the cohort's edges still present")
+    ax1.set_xlabel("Quarters since first appearance")
+    ax1.set_ylabel("Share of the cohort's edges still present")
     ax1.set_ylim(0, 1.02)
 
     tq = tq[tq["quarter"] != "alltime"].copy()
@@ -929,7 +953,7 @@ def fig_edge_survival(es: pd.DataFrame, tq: pd.DataFrame) -> None:
         ax2.plot(x, sub[jac_c], color=PHASE_COLOR[phase], lw=1.4, marker="o",
                  ms=3, label=PHASE_SHORT[phase])
     ax2.set_title("Quarter-on-quarter edge-set Jaccard similarity")
-    ax2.set_xlabel("quarter")
+    ax2.set_xlabel("Quarter")
     ax2.set_ylabel("|E_t ∩ E_{t-1}| / |E_t ∪ E_{t-1}|")
     ax2.set_ylim(0, 1.02)
     ax2.xaxis.set_major_locator(mdates.MonthLocator(bymonth=(1, 7)))
@@ -956,7 +980,7 @@ def fig_removal_curves(rc: pd.DataFrame) -> None:
     the share of nodes left in the largest weakly connected component. The random
     benchmark is the mean of 100 draws with a +/-1 sd band, so the gap between a
     targeted curve and the band IS the concentration result: if removal order did
-    not matter the coloured lines would sit inside the grey.
+    not matter the colored lines would sit inside the gray.
 
     Nothing here is a cascade — see REMOVAL_CAVEAT, which is printed on the figure.
     """
@@ -966,8 +990,8 @@ def fig_removal_curves(rc: pd.DataFrame) -> None:
         return
     d = rc[rc["quarter"].astype(str) == q]
     fig, axes = plt.subplots(2, 2, figsize=(12.5, 8.5), sharex=True)
-    panels = (("volume_share", "share of the quarter's adjusted volume still served"),
-              ("gwcc_share", "share of nodes in the largest weak component"))
+    panels = (("volume_share", "Share of the quarter's adjusted volume still served"),
+              ("gwcc_share", "Share of nodes in the largest weak component"))
     for row, phase in enumerate(PHASES):
         dp = d[d["phase"] == phase]
         for col, (metric, ylab) in enumerate(panels):
@@ -985,7 +1009,7 @@ def fig_removal_curves(rc: pd.DataFrame) -> None:
                                         np.clip(s[metric] - sd, 0.0, 1.0),
                                         np.clip(s[metric] + sd, 0.0, 1.0),
                                         color=colr, alpha=0.25, lw=0,
-                                        label="random ±1 sd (clipped)")
+                                        label="Random ±1 sd (clipped)")
                     ax.plot(s["k"], s[metric], color=colr, lw=1.8, ls="--", label=lab)
                 else:
                     ax.plot(s["k"], s[metric], color=colr, lw=1.5, marker="o", ms=2.5,
@@ -1071,7 +1095,7 @@ def load_node_context() -> tuple[pd.DataFrame, dict, dict]:
             log.info("explorer: exposure attached to %d orgs", len(expo))
 
     # net_8 node fit. Stored long by role (an institution can be both a
-    # transmitter and a receiver), summed here because a node carries one colour;
+    # transmitter and a receiver), summed here because a node carries one color;
     # the per-role split is kept for the hover text.
     fit: dict[str, dict] = {}
     r = PROC / "net_gravity_nodefit.parquet"
@@ -1094,11 +1118,11 @@ def load_node_context() -> tuple[pd.DataFrame, dict, dict]:
                      min((v["gap"] for v in fit.values()), default=0.0),
                      max((v["gap"] for v in fit.values()), default=0.0))
         else:
-            log.warning("explorer: net_gravity_nodefit lacks %s — fit colouring skipped",
+            log.warning("explorer: net_gravity_nodefit lacks %s — fit coloring skipped",
                         sorted(need - set(nf.columns)))
     else:
         log.info("explorer: no net_gravity_nodefit (run net_8_gravity.py) — the fit "
-                 "colouring is omitted from the HTML")
+                 "coloring is omitted from the HTML")
     return attrs, expo, fit
 
 
@@ -1111,27 +1135,33 @@ def load_node_context() -> tuple[pd.DataFrame, dict, dict]:
 # are constants rather than inline literals: each one appears in exactly one place
 # and is reused by the hover card, the legend and the side panel, so the three can
 # never drift apart.
+# Every note is a COMPLETE, self-punctuated sentence. They used to be clauses
+# spliced in after an em dash ("... not an estimated effect — section 10 ..."),
+# which meant the same fragment had to read correctly in a legend, in a caption and
+# in a dossier caveat at once, and left every call site owning the trailing period.
+# Standalone sentences travel; fragments do not.
 EXPLORER_NOTES = {
-    "expo": ("a property of the sample, not an estimated effect — section 10 "
-             "concludes this design cannot read exposure as an effect"),
-    "fit": ("a property of the model, not of the institution — section 11 finds "
-            "that observable attributes barely predict which links form, so a "
-            "large gap is the common case, not a distinction"),
-    "fit_scope": ("the gravity model is all-time and transactional-data only, "
-                  "while this canvas is a {window} disparity backbone of BOTH "
-                  "phases — a node can therefore carry a fit gap without having "
-                  "any transactional-data edge in the picture, and vice versa"),
-    "comm": "a topological grouping, not an institutional one (seed 42)",
-    "core": ("a heuristic Borgatti-Everett fit on this window's graph — read the "
-             "level, not the exact membership"),
-    "cohort": ("first appearance in the dashboard is CONNECTION timing, not "
-               "founding; the earliest cohort is left-censored because the panel "
-               "itself starts then"),
+    "expo": ("This is a property of the sample, not an estimated effect: section 10 "
+             "concludes that this design cannot read exposure as an effect."),
+    "fit": ("This is a property of the model, not of the institution. Section 11 "
+            "finds that observable attributes barely predict which links form, so a "
+            "large gap is the common case rather than a distinction."),
+    "fit_scope": ("The gravity model is all-time and transactional-data only, while "
+                  "this canvas is a {window} disparity backbone of BOTH phases. A "
+                  "node can therefore carry a fit gap without having any "
+                  "transactional-data edge in the picture, and vice versa."),
+    "comm": ("Louvain communities are a topological grouping, not an institutional "
+             "one (seed 42)."),
+    "core": ("This is a heuristic Borgatti-Everett fit on this window's graph. Read "
+             "the level, not the exact membership."),
+    "cohort": ("First appearance in the dashboard is CONNECTION timing, not "
+               "founding. The earliest cohort is left-censored, because the panel "
+               "itself starts then."),
 }
 
-# Design tokens plus component rules. Chrome is neutral grey throughout; the
+# Design tokens plus component rules. Chrome is neutral gray throughout; the
 # Okabe-Ito palette is reserved for data (nodes, edges, legends) so that no
-# interface furniture ever wears a colour a reader might decode.
+# interface furniture ever wears a color a reader might decode.
 EXPLORER_CSS = """
 :root{
   --bg:#ffffff; --surface:#fafafa; --surface-2:#f2f2f4; --surface-3:#e9e9ee;
@@ -1261,7 +1291,7 @@ div.outerBorder{all:unset!important; position:absolute!important; inset:0!import
 # edge style from scratch on every change, as a pure function of OFSTATE plus the
 # immutable build-time facts in OFDATA. It never reads pyvis's `allNodes` /
 # `nodeColors` snapshots, which are taken once at draw time and would silently
-# revert the active colour scheme the moment anything restored from them. That is
+# revert the active color scheme the moment anything restored from them. That is
 # also why selection, scheme, phase filter and the choke overlay can be combined
 # in any order without interfering.
 EXPLORER_JS = r"""
@@ -1308,7 +1338,7 @@ function ofRefresh(){
     var bw = 1, bcol = "rgba(20,20,25,0.22)";
     if (sel === id){ bw = 3; bcol = "#1b1b20"; }
     // The fit-gap scheme carries its sign in the node border as well as the hue,
-    // so the over/under distinction survives colour-vision deficiency instead of
+    // so the over/under distinction survives color-vision deficiency instead of
     // resting on a diverging ramp alone.
     if (OFSTATE.scheme === "fit" && lit){
       var f = ofNode(id) && ofNode(id).fit;
@@ -1337,7 +1367,14 @@ function ofRefresh(){
     var touches = !sel || (e.from === sel || e.to === sel);
     var base = d.rgba || "rgba(120,120,130,0.35)";
     var col = base, w = d.w0 || 1;
-    if (OFSTATE.choke && d.ck){ col = "#D55E00"; w = (d.w0 || 1) + 1.6; }
+    // Choke highlight. NOT the Okabe orange it used to be (#D55E00): once bank
+    // type D took the Deposit Competition hue #E64A19, a choke edge and a digital
+    // node were near-identical — CIEDE2000 dE 8.5 for normal vision and 0.5 under
+    // deuteranopia (Vienot 1999 simulation) — so the overlay read as "digital".
+    // #AD1457 keeps the alert reading and stays >= 13 dE from EVERY node color in
+    // EVERY scheme, for normal vision and both red-green dichromacies, and lifts
+    // the line's contrast on white from 3.9:1 to 7.0:1.
+    if (OFSTATE.choke && d.ck){ col = "#AD1457"; w = (d.w0 || 1) + 1.6; }
     if (sel && !touches) col = col.replace(/rgba\(([^)]+),[^,)]+\)/, "rgba($1,0.05)");
     eUpd.push({id:e.id, hidden:!shown, color:{color:col}, width:w});
   }
@@ -1371,7 +1408,7 @@ function ofSetQuarter(v){
   OFSTATE.q = parseInt(v, 10);
   var lab = document.getElementById("ofqlab");
   var qs = (OFDATA.meta && OFDATA.meta.quarters) || [];
-  if (lab) lab.textContent = OFSTATE.q < 0 ? "all"
+  if (lab) lab.textContent = OFSTATE.q < 0 ? "All"
     : (qs[OFSTATE.q] || String(OFSTATE.q));
   // Freeze the layout on first scrub: nodes must not migrate while edges appear
   // and disappear, or the reader reads motion as change in the data.
@@ -1382,7 +1419,7 @@ function ofSetQuarter(v){
     }
     OFSTATE.physics = false;
     var pb = document.getElementById("ofphys");
-    if (pb){ pb.textContent = "resume layout"; pb.setAttribute("aria-pressed", "true"); }
+    if (pb){ pb.textContent = "Resume layout"; pb.setAttribute("aria-pressed", "true"); }
   }
   ofRefresh();
 }
@@ -1398,7 +1435,7 @@ function ofTogglePhysics(){
     network.setOptions({physics:{enabled:OFSTATE.physics}});
   var b = document.getElementById("ofphys");
   if (b){
-    b.textContent = OFSTATE.physics ? "pause layout" : "resume layout";
+    b.textContent = OFSTATE.physics ? "Pause layout" : "Resume layout";
     b.setAttribute("aria-pressed", String(!OFSTATE.physics));
   }
 }
@@ -1409,7 +1446,7 @@ function ofReset(){
   var qi = document.getElementById("ofq");
   if (qi) qi.value = "-1";
   var ql = document.getElementById("ofqlab");
-  if (ql) ql.textContent = "all";
+  if (ql) ql.textContent = "All";
   if (typeof network !== "undefined") network.unselectAll();
   var b = document.getElementById("ofchoke");
   if (b) b.setAttribute("aria-pressed", "false");
@@ -1457,21 +1494,22 @@ function ofDossier(id){
     var e = document.createElement("p"); e.className = "ofempty";
     e.textContent = "Click a node on the canvas — or search above — to see its "
       + "roles, volumes, counterparties and the attribute layers behind the "
-      + "colour schemes. Selecting a node also dims everything outside its "
-      + "immediate neighbourhood.";
+      + "color schemes. Selecting a node also dims everything outside its "
+      + "immediate neighborhood.";
     p.appendChild(e);
     return;
   }
   var h2 = document.createElement("h2"); h2.textContent = n.name; p.appendChild(h2);
   var sb = document.createElement("p"); sb.className = "ofsub";
-  sb.textContent = (n.ident && n.ident.length) ? n.ident.join(" · ") : "attributes unmatched";
+  sb.textContent = (n.ident && n.ident.length) ? n.ident.join(" · ")
+    : "Attributes unmatched";
   p.appendChild(sb);
 
   ofSecTitle(p, "Position in the drawn window");
-  ofRow(p, "roles", n.roles || "—");
-  ofRow(p, "out (adj calls)", ofHuman(n.out));
-  ofRow(p, "in (adj calls)", ofHuman(n.inn));
-  ofRow(p, "inflow HHI", n.dep === null ? "n/a" : Number(n.dep).toFixed(3));
+  ofRow(p, "Roles", n.roles || "—");
+  ofRow(p, "Out (adj calls)", ofHuman(n.out));
+  ofRow(p, "In (adj calls)", ofHuman(n.inn));
+  ofRow(p, "Inflow HHI", n.dep === null ? "n/a" : Number(n.dep).toFixed(3));
   if (n.top_in && n.top_in.length){
     ofSecTitle(p, "Top inbound");
     var ul = document.createElement("ul");
@@ -1498,10 +1536,10 @@ function ofDossier(id){
       ofRow(p, n.extra[q][0], n.extra[q][1]);
   }
   ofSecTitle(p, "Structural position");
-  ofRow(p, "community", (n.comm === null || n.comm === undefined) ? "—"
+  ofRow(p, "Community", (n.comm === null || n.comm === undefined) ? "—"
         : ("#" + (n.comm + 1) + " of " + (OFDATA.meta.n_comms || "?")));
-  ofRow(p, "core (this window)", n.core === null ? "—" : (n.core ? "core" : "periphery"));
-  ofRow(p, "first seen", n.first || "—");
+  ofRow(p, "Core (this window)", n.core === null ? "—" : (n.core ? "Core" : "Periphery"));
+  ofRow(p, "First seen", n.first || "—");
   if (n.kcore){
     // A different statement from the row above it: that core is a two-block fit on
     // the drawn window, this is the deepest k-core the node survives in its phase's
@@ -1518,7 +1556,7 @@ function ofDossier(id){
        on. This is exposure, not rerouting, and it is not a step on the cumulative
        attack curve in the Node removal tab — each figure deletes this node alone from
        the intact graph. */
-    var rlab = {td:"transactional data", pi:"payment initiation"};
+    var rlab = {td:"Transactional data", pi:"Payment initiation"};
     ofSecTitle(p, "If removed"
       + (OFDATA.meta.risk_quarter ? " — " + OFDATA.meta.risk_quarter : ""));
     ["td", "pi"].forEach(function(rp){
@@ -1563,13 +1601,13 @@ function ofDossier(id){
   if (n.betw){
     var bd = document.createElement("details"); bd.className = "oftv";
     var bs = document.createElement("summary");
-    bs.textContent = "betweenness (potential brokerage only)";
+    bs.textContent = "Betweenness (potential brokerage only)";
     bd.appendChild(bs);
     var wrap = document.createElement("div");
     for (var ph in n.betw){
       var rr = document.createElement("div"); rr.className = "ofrow";
       var bb = document.createElement("b");
-      bb.textContent = ph === "td" ? "transactional data" : "payment initiation";
+      bb.textContent = ph === "td" ? "Transactional data" : "Payment initiation";
       var ss = document.createElement("span");
       ss.textContent = Number(n.betw[ph]).toFixed(4);
       rr.appendChild(bb); rr.appendChild(ss); wrap.appendChild(rr);
@@ -1584,22 +1622,23 @@ function ofDossier(id){
     + "censoring boundary rather than an observed start.");
   if (n.expo){
     ofSecTitle(p, "Section 10 exposure");
-    ofRow(p, "in-share exposure", Number(n.expo.z).toFixed(2) + " SD");
+    ofRow(p, "In-share exposure", Number(n.expo.z).toFixed(2) + " SD");
     ofCaveat(p, "One of " + n.expo.n + " conglomerates carrying section 10's "
-      + "identifying variation — " + OFDATA.notes.expo + ".");
+      + "identifying variation. " + OFDATA.notes.expo);
   }
   if (n.fit){
     ofSecTitle(p, "Section 11 gravity fit");
-    if (n.fit.tx) ofRow(p, "as transmitter",
-      ofFmtN(n.fit.tx[0]) + " actual vs " + Number(n.fit.tx[1]).toFixed(1) + " expected");
-    if (n.fit.rx) ofRow(p, "as receiver",
-      ofFmtN(n.fit.rx[0]) + " actual vs " + Number(n.fit.rx[1]).toFixed(1) + " expected");
-    ofRow(p, "largest gap", ofSigned(n.fit.lead) + " ties (" + n.fit.lead_role + ")");
-    ofCaveat(p, "The colour shows the LARGER of the two margins, carrying its sign; "
-      + "the two are never added, because a node mispredicted in opposite "
-      + "directions on its two roles would then look on-target. This grades the "
-      + "model, not the institution — " + OFDATA.notes.fit + ".");
-    ofCaveat(p, "Scope: " + OFDATA.notes.fit_scope + ".");
+    if (n.fit.tx) ofRow(p, "As transmitter",
+      ofFmtN(n.fit.tx[0]) + " actual against " + Number(n.fit.tx[1]).toFixed(1)
+      + " expected");
+    if (n.fit.rx) ofRow(p, "As receiver",
+      ofFmtN(n.fit.rx[0]) + " actual against " + Number(n.fit.rx[1]).toFixed(1)
+      + " expected");
+    ofRow(p, "Largest gap", ofSigned(n.fit.lead) + " ties (" + n.fit.lead_role + ")");
+    ofCaveat(p, "The color shows the LARGER of the two margins, carrying its sign. "
+      + "The two are never added, because a node mispredicted in opposite "
+      + "directions on its two roles would then look on-target. " + OFDATA.notes.fit);
+    ofCaveat(p, "Scope: " + OFDATA.notes.fit_scope);
   }
 }
 
@@ -1682,8 +1721,8 @@ function ofInit(){
     }
   });
   var t = document.getElementById("text");
-  if (t && t.textContent && t.textContent.indexOf("stabilising") < 0)
-    t.textContent = "stabilising layout — " + t.textContent;
+  if (t && t.textContent && t.textContent.indexOf("Stabilizing") < 0)
+    t.textContent = "Stabilizing layout — " + t.textContent;
   ofDossier(null);
   ofRefresh();
   if (typeof ofBuildTabs === "function") ofBuildTabs();
@@ -1697,11 +1736,11 @@ else ofInit();
 # Exposure admission threshold. The old filter was `v > 0`, which let values as
 # small as 1e-9 SD into the panel: sixteen drawn nodes printed "0.00 SD" while the
 # hover called them carriers of section 10's identifying variation and the ramp
-# painted them the colour the legend defines as "not in the panel". A node now
+# painted them the color the legend defines as "not in the panel". A node now
 # qualifies only if its exposure survives the two decimals the interface prints.
 EXPO_MIN_SD = 0.005
 # Fit-gap ramp. Blue-to-vermillion is the most separable diverging pair available
-# under the common colour-vision deficiencies; the pair used before
+# under the common color-vision deficiencies; the pair used before
 # (bluish-green/reddish-purple) was among the worst, and once interpolated toward a
 # neutral midpoint its sign was unreadable for a third of the drawn nodes. These
 # are also the bank-type hues, which is acceptable because only one scheme is ever
@@ -1711,7 +1750,7 @@ FIT_UNDER, FIT_OVER = (0, 114, 178), (213, 94, 0)
 FIT_MID = (244, 244, 246)
 # "No data" must not be confusable with "near zero". The previous pair differed by
 # a CIE76 delta-E of 2.4 — indistinguishable on a white canvas — so two of the four
-# legend keys said different things in the same colour.
+# legend keys said different things in the same color.
 FIT_NODATA = "#b9b9c0"
 
 
@@ -1720,13 +1759,13 @@ def _rgb_css(t: tuple[int, int, int]) -> str:
 
 
 def _louvain_index(G: nx.DiGraph) -> dict:
-    """node -> community index, ranked heaviest-first (same order as the colours).
+    """node -> community index, ranked heaviest-first (same order as the colors).
 
-    `louvain_color_map` returns node -> hex colour, which is what the canvas needs
+    `louvain_color_map` returns node -> hex color, which is what the canvas needs
     and exactly the wrong thing for a dossier row: printing it showed readers
     "#009E73" where they expected a community. Communities are ranked by total
-    strength here on the same rule the colour map uses, so index 0 is the heaviest
-    and the number a reader sees agrees with the colour they are looking at.
+    strength here on the same rule the color map uses, so index 0 is the heaviest
+    and the number a reader sees agrees with the color they are looking at.
     """
     if G.number_of_edges() == 0:
         return {}
@@ -1891,24 +1930,24 @@ def _node_record(v, names: dict, A: dict, expo: dict, fit: dict, Gall, full: dic
     if a.get("segmento_tb"):
         ident.append(str(a["segmento_tb"]))
     if a.get("tcb"):
-        ident.append(f"tcb {a['tcb']}")
+        ident.append(f"TCB {a['tcb']}")
     if bd:
-        ident.append("digital" if bd == "D" else "brick-and-mortar")
+        ident.append("Digital" if bd == "D" else "Brick-and-mortar")
 
     extra: list[tuple[str, str]] = []
     if a.get("sr"):
-        extra.append(("prudential segment", str(a["sr"])))
+        extra.append(("Prudential segment", str(a["sr"])))
     la = pd.to_numeric(a.get("log_total_assets"), errors="coerce")
     if la is not None and np.isfinite(la if la is not None else np.nan):
-        extra.append(("log total assets", f"{float(la):.1f}"))
-    for flag, lab in (("is_coop", "cooperative"), ("has_ip", "payment institution"),
-                      ("is_state_owned", "state-owned")):
+        extra.append(("Log total assets", f"{float(la):.1f}"))
+    for flag, lab in (("is_coop", "Cooperative"), ("has_ip", "Payment institution"),
+                      ("is_state_owned", "State-owned")):
         if a.get(flag) is True:
-            extra.append((lab, "yes"))
+            extra.append((lab, "Yes"))
     if a.get("situacao") and str(a["situacao"]) != "A":
         extra.append(("IF.Data situacao", str(a["situacao"])))
     if a.get("data_inicio_atividade"):
-        extra.append(("founded", str(a["data_inicio_atividade"])))
+        extra.append(("Founded", str(a["data_inicio_atividade"])))
 
     roles = []
     for phase in PHASES:
@@ -1972,7 +2011,7 @@ def _node_record(v, names: dict, A: dict, expo: dict, fit: dict, Gall, full: dic
         roles_f = f.get("roles", {})
         tx = roles_f.get("transmitter")
         rx = roles_f.get("receiver")
-        # Colour by the LARGER of the two margins, keeping its sign. Adding them
+        # Color by the LARGER of the two margins, keeping its sign. Adding them
         # let a node badly mispredicted in opposite directions on its two roles
         # read as on-target — the opposite of what figure n20 shows by keeping the
         # margins as separate points.
@@ -2010,13 +2049,13 @@ def _title_from_record(rec: dict) -> str:
 
 
 def _fit_colour_scheme(drawn_nodes, fit: dict, full: dict) -> tuple[dict, float, int]:
-    """Fit-gap colours, plus the scale limit and how many nodes set it.
+    """Fit-gap colors, plus the scale limit and how many nodes set it.
 
     The limit is taken over drawn nodes that are IN THE MODEL'S UNIVERSE, i.e.
     that actually carry a transactional-data edge in the drawn window. The
     gravity numbers are all-time and transactional-data only while the canvas is a
     last-four-quarters backbone of both phases, so without that restriction the
-    scale could be — and was — normalised by a payment-initiation-only transmitter
+    scale could be — and was — normalized by a payment-initiation-only transmitter
     with no transactional-data presence anywhere in the picture.
     """
     td_graph = full["transactional-data"]
@@ -2073,18 +2112,18 @@ SERIES_COL = {"td": "#0072B2", "pi": "#E69F00"}
 # OPPOSITE side. Used by both the Concentration tab and the node dossier, so the
 # two surfaces name and explain these scores identically.
 CENTRAL_BLOCKS = (
-    ("pr_recv", "receiving importance (PageRank)",
+    ("pr_recv", "Receiving importance (PageRank)",
      "Traffic arriving here, weighted by how important its sources are. The "
      "receiving side of the graph."),
-    ("authority", "authority score (pulling from important transmitters)",
+    ("authority", "Authority score (pulling from important transmitters)",
      "HITS authority: high when an institution pulls from many institutions that "
      "are themselves important transmitters. Edges run transmitter → receiver, so "
      "this is the receiving side and belongs beside receiving PageRank, not "
      "beside the hub score."),
-    ("pr_send", "transmitting importance (PageRank)",
+    ("pr_send", "Transmitting importance (PageRank)",
      "Traffic leaving here, weighted by how important its destinations are. The "
      "transmitting side of the graph."),
-    ("hub", "hub score (serving important receivers)",
+    ("hub", "Hub score (serving important receivers)",
      "HITS hub: high when an institution serves many institutions that are "
      "themselves important receivers. The transmitting side, and the mirror of "
      "the authority score above."),
@@ -2123,10 +2162,10 @@ def _series_payload() -> dict | None:
             sorted(gq["variant"].astype(str).unique())[0]
         gq = gq[gq["variant"].astype(str) == pick]
     quarters = sorted(gq["quarter"].astype(str).unique())
-    fields = [("density", "density", 4), ("reciprocity", "reciprocity", 4),
-              ("hhi_tx", "transmission HHI", 4), ("hhi_rx", "reception HHI", 4),
+    fields = [("density", "Density", 4), ("reciprocity", "Reciprocity", 4),
+              ("hhi_tx", "Transmission HHI", 4), ("hhi_rx", "Reception HHI", 4),
               ("cr4_tx", "CR4 transmission", 4), ("cr4_rx", "CR4 reception", 4),
-              ("n_nodes", "active institutions", 0), ("n_edges", "directed edges", 0)]
+              ("n_nodes", "Active institutions", 0), ("n_edges", "Directed edges", 0)]
     out: dict = {"q": quarters, "series": {}, "labels": {}, "phases": {},
                  "src": "net_metrics_global_quarter"}
     for col, lab, nd in fields:
@@ -2144,7 +2183,7 @@ def _series_payload() -> dict | None:
 
     tq = _load_opt("net_temporal_quarter")
     if tq is not None and "jaccard_prev" in tq.columns:
-        out["labels"]["jaccard_prev"] = "edge-set Jaccard vs previous quarter"
+        out["labels"]["jaccard_prev"] = "Edge-set Jaccard against the previous quarter"
         out["series"]["jaccard_prev"] = {}
         for phase, key in PHASE_KEY.items():
             d = tq[tq["phase"] == phase].set_index(tq.loc[tq["phase"] == phase,
@@ -2155,9 +2194,9 @@ def _series_payload() -> dict | None:
 
     ms = _load_opt("net_meso_summary_quarter")
     if ms is not None:
-        for col, lab, nd in (("core_size", "fitted core size", 0),
-                             ("modularity", "modularity", 4),
-                             ("nodf", "nestedness (NODF)", 2)):
+        for col, lab, nd in (("core_size", "Fitted core size", 0),
+                             ("modularity", "Modularity", 4),
+                             ("nodf", "Nestedness (NODF)", 2)):
             if col not in ms.columns:
                 continue
             out["labels"][col] = lab
@@ -2312,7 +2351,7 @@ def _choke_payload(names: dict) -> dict | None:
     for r in d.sort_values("share_in", ascending=False).itertuples(index=False):
         rows.append([_trunc(names.get(r.transmitter_id, str(r.transmitter_id)), 30),
                      _trunc(names.get(r.receiver_id, str(r.receiver_id)), 30),
-                     PHASE_KEY.get(str(r.phase), str(r.phase)),
+                     PHASE_SHORT.get(str(r.phase), str(r.phase)),
                      _jr(r.share_in, 3), _jr(r.w_adj, 0)])
     return {"quarter": q, "rows": rows, "src": "net_edge_dependency_quarter"}
 
@@ -2357,7 +2396,7 @@ def _removal_payload(names: dict, qe: pd.DataFrame | None = None) -> dict | None
         "quarter": q, "k": [str(k) for k in ks],
         "labels": {k: lab for k, lab, _ in REMOVAL_STRATS},
         "colors": {k: c for k, _, c in REMOVAL_STRATS},
-        "order_by": REMOVAL_STRAT_LABEL["out_strength"],
+        "order_title": REMOVAL_ORDER_TITLE,
         "curves": {}, "band": {}, "removed": {}, "summary": {}, "split": {},
         "caveat": REMOVAL_CAVEAT, "two_sided": REMOVAL_TWO_SIDED,
         "src": "net_removal_curve_quarter",
@@ -2394,7 +2433,7 @@ def _removal_payload(names: dict, qe: pd.DataFrame | None = None) -> dict | None
         # The order the out-strength attack removed institutions in. `volume_share`
         # is what SURVIVES after that step, so the at-risk column is cumulative and
         # only the first row is a single-institution number — the caption says so.
-        att = dp[(dp["strategy"] == "out_strength") & (dp["k"] > 0)].sort_values("k")
+        att = dp[(dp["strategy"] == REMOVAL_ORDER_KEY) & (dp["k"] > 0)].sort_values("k")
         out["removed"][key] = [
             [int(r.k), _trunc(names.get(str(r.removed_org), str(r.removed_org)), 30),
              _jr(1.0 - float(r.volume_share), 4), _jr(r.volume_share, 4),
@@ -2431,6 +2470,449 @@ def _removal_payload(names: dict, qe: pd.DataFrame | None = None) -> dict | None
         out["src"] += ",net_removal_summary_quarter"
     log.info("explorer: removal curves for %s (%d k-steps, %d phases)",
              q, len(ks), len(out["curves"]))
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# Era comparison — 2023-2024 against 2025-2026
+# --------------------------------------------------------------------------- #
+# A calendar split, and nothing more: no stage of this pipeline marks a policy date
+# at the boundary, so a difference between the two eras describes two windows and
+# never identifies a cause. The eras are DERIVED, never listed: the two phases do
+# not open together — transactional data starts in 2023Q1, payment initiation in
+# 2023Q2 — so a hardcoded "2023Q1-2024Q4" would silently promise a payment-initiation
+# quarter that does not exist. Every block reports the quarters its own panel
+# actually carries for that phase.
+ERA_CUT = "2025Q1"
+ERA_KEYS = ("A", "B")
+_ERA_QRE = re.compile(r"^\d{4}Q[1-4]$")
+
+# (column, label, decimals) for each era table. The labels are the table's own, so
+# a reader never has to know a stored column name to read a row.
+ERA_GLOBAL_FIELDS = (
+    ("n_nodes", "Active institutions", 0),
+    ("n_edges", "Directed edges", 0),
+    ("density", "Density", 4),
+    ("reciprocity", "Reciprocity", 4),
+    ("gscc_share", "Share of nodes in the largest strong component", 4),
+    ("hhi_tx", "Transmission HHI", 4),
+    ("hhi_rx", "Reception HHI", 4),
+    ("cr4_tx", "CR4 transmission", 4),
+    ("cr4_rx", "CR4 reception", 4),
+    ("gini_out", "Gini of transmitted volume", 4),
+    ("gini_in", "Gini of received volume", 4),
+)
+# The mini-series exists to show whether an era-end snapshot is representative of
+# its era, so it carries the four measures the tables headline and no more; the
+# Overview tab is where the full set of quarterly series lives.
+ERA_SERIES_FIELDS = (
+    ("n_nodes", "Active institutions", 0),
+    ("density", "Density", 3),
+    ("hhi_rx", "Reception HHI", 3),
+    ("cr4_rx", "CR4 reception", 3),
+)
+ERA_MESO_FIELDS = (
+    ("core_size", "Fitted core size", 0),
+    ("core_node_share", "Core share of institutions", 4),
+    ("core_vol_share", "Core share of volume", 4),
+    ("core_touch_vol_share", "Volume touching the core", 4),
+    ("be_correlation", "Borgatti-Everett correlation", 4),
+    ("modularity", "Modularity", 4),
+    ("nodf", "Nestedness (NODF)", 2),
+)
+ERA_REMOVAL_FIELDS = (
+    ("vol_at_risk_top1", "Volume at risk, largest institution", 4),
+    ("vol_at_risk_top3", "Volume at risk, largest three", 4),
+    ("vol_at_risk_top5", "Volume at risk, largest five", 4),
+    ("k_half_volume", "Institutions removed to halve volume", 0),
+)
+ERA_DEP_FIELDS = (
+    ("n_receivers", "Receivers active in the quarter", 0),
+    ("n_majority", "Receivers over half-dependent on one transmitter", 0),
+    ("share_receivers", "Share of receivers so dependent", 3),
+    ("share_volume", "Share of the phase's volume on those edges", 4),
+)
+ERA_TEMPORAL_FIELDS = (
+    ("n_entry_nodes", "Institutions appearing for the first time", 0),
+    ("n_entry_edges", "Relationships appearing for the first time", 0),
+    ("n_final_exit_nodes", "Institutions seen for the last time", 0),
+    ("n_final_exit_edges", "Relationships seen for the last time", 0),
+)
+ERA_TOP_FIELDS = (("pr_recv", "Receiving importance (PageRank)"),
+                  ("pr_send", "Transmitting importance (PageRank)"))
+
+
+def _era_of(q) -> str | None:
+    """'A' up to 2024Q4, 'B' from 2025Q1; None for a grain that is not a quarter."""
+    q = str(q)
+    if not _ERA_QRE.match(q):
+        return None                     # 'alltime' and any other non-quarter grain
+    return "A" if q < ERA_CUT else "B"
+
+
+def _era_split(df: pd.DataFrame | None, col: str = "quarter") -> pd.DataFrame | None:
+    """Drop non-quarter grains, attach each row's era, and sort by quarter."""
+    if df is None or not len(df) or col not in df.columns:
+        return None
+    d = df.copy()
+    d[col] = d[col].astype(str)
+    d["_era"] = d[col].map(_era_of)
+    d = d[d["_era"].notna()].sort_values(col)
+    return d if len(d) else None
+
+
+def _era_windows(d: pd.DataFrame, col: str = "quarter") -> dict | None:
+    """{'A': ('2023Q2', '2024Q4'), 'B': (...)} for the quarters THIS frame carries.
+
+    None when either era is empty: a phase observed on only one side of the cut has
+    nothing to compare, and printing one column beside a blank one would read as a
+    collapse to zero rather than as an absence.
+    """
+    out = {}
+    for e in ERA_KEYS:
+        qs = sorted(d.loc[d["_era"] == e, col].astype(str).unique())
+        if not qs:
+            return None
+        out[e] = (qs[0], qs[-1])
+    return out
+
+
+def _era_num(x):
+    """float, or None for anything missing or not finite."""
+    v = pd.to_numeric(x, errors="coerce")
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if np.isfinite(f) else None
+
+
+def _era_fmt(v, nd: int) -> str:
+    if v is None:
+        return "—"
+    return f"{v:,.0f}" if nd == 0 else f"{v:.{nd}f}"
+
+
+def _era_delta(a, b, nd: int) -> str:
+    """Signed change, with no signed zero: a change that rounds away is not a fall."""
+    if a is None or b is None:
+        return "—"
+    d = b - a
+    if round(d, nd) == 0:
+        return f"{0:,.0f}" if nd == 0 else f"{0:.{nd}f}"
+    return f"{d:+,.0f}" if nd == 0 else f"{d:+.{nd}f}"
+
+
+def _era_table(d: pd.DataFrame, fields, col: str = "quarter") -> dict:
+    """Per phase: the era-end value, the era mean and the change, one row per field.
+
+    Both the endpoint and the mean are shipped, because an endpoint on its own
+    invites a reader to take one quarter for an era. The endpoint is read at the
+    era's last quarter even when that quarter is missing the field, so the value
+    under the printed heading is always that quarter's: a dash means the panel has
+    no number there, never a number borrowed from an earlier quarter.
+    """
+    out: dict = {}
+    for phase, key in PHASE_KEY.items():
+        dp = d[d["phase"] == phase]
+        if not len(dp):
+            continue
+        wins = _era_windows(dp, col)
+        if wins is None:
+            log.info("eras: %s is absent from one of the two eras — block skipped",
+                     phase)
+            continue
+        rows = []
+        for c, lab, nd in fields:
+            if c not in dp.columns:
+                continue
+            end, mean = {}, {}
+            for e in ERA_KEYS:
+                s = pd.to_numeric(dp.loc[dp["_era"] == e, c], errors="coerce")
+                end[e] = _era_num(s.iloc[-1]) if len(s) else None
+                mean[e] = _era_num(s.mean()) if len(s) else None
+            rows.append([lab, _era_fmt(end["A"], nd), _era_fmt(mean["A"], nd),
+                         _era_fmt(end["B"], nd), _era_fmt(mean["B"], nd),
+                         _era_delta(end["A"], end["B"], nd)])
+        if rows:
+            out[key] = {"rows": rows,
+                        "windows": {e: f"{wins[e][0]}–{wins[e][1]}" for e in ERA_KEYS},
+                        "ends": {e: wins[e][1] for e in ERA_KEYS}}
+    return out
+
+
+def _era_series(d: pd.DataFrame, fields, col: str = "quarter") -> dict:
+    """The quarterly path behind the era tables, on one x axis shared by both phases.
+
+    A phase with no row in a quarter ships None there rather than a zero, which is
+    what draws payment initiation as starting a quarter later than transactional
+    data instead of as having collapsed in 2023Q1.
+    """
+    quarters = sorted(d[col].astype(str).unique())
+    out: dict = {"q": quarters, "labels": {}, "nd": {}, "series": {}}
+    for c, lab, nd in fields:
+        if c not in d.columns:
+            continue
+        out["labels"][c] = lab
+        out["nd"][c] = nd
+        out["series"][c] = {}
+        for phase, key in PHASE_KEY.items():
+            dp = d[d["phase"] == phase]
+            if not len(dp):
+                continue
+            s = dp.set_index(dp[col].astype(str))[c]
+            out["series"][c][key] = [_jr(s.get(q), max(nd, 1)) for q in quarters]
+    return out
+
+
+def _era_dependency_frame(dep: pd.DataFrame) -> pd.DataFrame:
+    """Per quarter and phase: how concentrated receivers' inflows are.
+
+    `choke_flag` is net_3's own test — a receiver drawing more than half its inflow
+    from one transmitter, across all information types — so this counts RECEIVERS
+    rather than edges. The volume sitting on those edges is reported beside the
+    count, because a rising count on shrinking volume is a different story from a
+    rising count on rising volume.
+    """
+    rows = []
+    dep = dep.assign(_flag=dep["choke_flag"].astype(bool),
+                     _w=pd.to_numeric(dep["w_adj"], errors="coerce").fillna(0.0))
+    for (phase, q), d in dep.groupby(["phase", "quarter"], sort=True):
+        n_recv = int(d["receiver_id"].nunique())
+        n_maj = int(d.loc[d["_flag"], "receiver_id"].nunique())
+        vol = float(d["_w"].sum())
+        rows.append({"phase": phase, "quarter": str(q), "n_receivers": n_recv,
+                     "n_majority": n_maj,
+                     "share_receivers": (n_maj / n_recv) if n_recv else np.nan,
+                     "share_volume": (float(d.loc[d["_flag"], "_w"].sum()) / vol)
+                     if vol > 0 else np.nan})
+    return pd.DataFrame(rows)
+
+
+def _era_top(nm: pd.DataFrame, names: dict) -> dict:
+    """Top ten by receiving and by transmitting PageRank at each era's LAST month.
+
+    The month bound is derived from ERA_CUT rather than typed, so the quarterly and
+    the monthly grain cannot drift apart: era A ends at the last month before the
+    cut quarter starts, which is why payment initiation's era A is read at the same
+    month as transactional data's even though its panel begins four months later.
+    """
+    cut_month = pd.Period(ERA_CUT, freq="Q").start_time.strftime("%Y-%m")
+    out: dict = {}
+    for phase, key in PHASE_KEY.items():
+        dp = nm[nm["phase"] == phase]
+        if not len(dp):
+            continue
+        months = sorted(dp["month"].astype(str).unique())
+        a = [m for m in months if m < cut_month]
+        b = [m for m in months if m >= cut_month]
+        if not a or not b:
+            continue
+        block: dict = {"months": {"A": a[-1], "B": b[-1]}, "tables": {}}
+        for c, lab in ERA_TOP_FIELDS:
+            if c not in dp.columns:
+                continue
+            side = {}
+            for e, m in (("A", a[-1]), ("B", b[-1])):
+                dm = dp[dp["month"].astype(str) == m]
+                side[e] = [[_trunc(names.get(r.org_id, str(r.org_id)), 30),
+                            _jr(getattr(r, c), 4)]
+                           for r in dm.nlargest(10, c).itertuples(index=False)]
+            rows = []
+            for i in range(max(len(side["A"]), len(side["B"]))):
+                ra = side["A"][i] if i < len(side["A"]) else [None, None]
+                rb = side["B"][i] if i < len(side["B"]) else [None, None]
+                rows.append([i + 1, ra[0], ra[1], rb[0], rb[1]])
+            if rows:
+                block["tables"][c] = {"label": lab, "rows": rows}
+        if block["tables"]:
+            out[key] = block
+    return out
+
+
+def _era_temporal(tq: pd.DataFrame) -> dict:
+    """First-ever and last-ever appearances, summed over each era.
+
+    net_3 emits two notions of turnover; the true entry/exit pair is the one used
+    here, so nothing is counted twice when an institution goes quiet and returns.
+    Era A's opening quarter counts every institution then present as an entry — the
+    panel starts there — and the caption says so, rather than letting a reader take
+    a censoring boundary for a wave of arrivals.
+    """
+    d = _era_split(tq)
+    if d is None:
+        return {}
+    out: dict = {}
+    for phase, key in PHASE_KEY.items():
+        dp = d[d["phase"] == phase]
+        if not len(dp):
+            continue
+        wins = _era_windows(dp)
+        if wins is None:
+            continue
+        rows = []
+        for c, lab, nd in ERA_TEMPORAL_FIELDS:
+            if c not in dp.columns:
+                continue
+            tot = {e: _era_num(pd.to_numeric(dp.loc[dp["_era"] == e, c],
+                                             errors="coerce").sum())
+                   for e in ERA_KEYS}
+            rows.append([lab, _era_fmt(tot["A"], nd), _era_fmt(tot["B"], nd),
+                         _era_delta(tot["A"], tot["B"], nd)])
+        if rows:
+            out[key] = {"rows": rows,
+                        "windows": {e: f"{wins[e][0]}–{wins[e][1]}" for e in ERA_KEYS},
+                        "opened": wins["A"][0]}
+    return out
+
+
+def _era_layers(ls: pd.DataFrame) -> dict:
+    """Information-type mix per era, and an honest account of what moved underneath.
+
+    The layer sets are NOT the same in the two eras: a category that is only labeled
+    from some quarter onward moves volume out of whatever bucket held it before, so
+    an era-over-era share is partly a statement about the mapping. The per-phase note
+    names the categories on each side, so a reader can tell a share that moved
+    because traffic moved from a share that moved because a label arrived.
+    """
+    if "grain" not in ls.columns or "total_adj" not in ls.columns:
+        return {}
+    cat = ls[ls["layer_type"].astype(str).str.contains("categ|semantic", case=False,
+                                                       na=False)] \
+        if "layer_type" in ls.columns else ls
+    if not len(cat):
+        cat = ls
+    d = _era_split(cat, "grain")
+    if d is None:
+        return {}
+    out: dict = {}
+    for phase, key in PHASE_KEY.items():
+        dp = d[d["phase"] == phase]
+        if not len(dp):
+            continue
+        wins = _era_windows(dp, "grain")
+        if wins is None:
+            continue
+        bars, keys = {}, {}
+        for e in ERA_KEYS:
+            de = dp[dp["_era"] == e]
+            g = pd.to_numeric(de["total_adj"], errors="coerce").groupby(
+                de["layer_key"].astype(str)).sum().sort_values(ascending=False)
+            tot = float(g.sum())
+            keys[e] = sorted(g.index)
+            bars[e] = ([[str(k), _jr(float(v) / tot, 4), _human(float(v))]
+                        for k, v in g.head(8).items()] if tot > 0 else [])
+        only_a = [k for k in keys["A"] if k not in keys["B"]]
+        only_b = [k for k in keys["B"] if k not in keys["A"]]
+        note = ("Each chart is a share of its own era's adjusted volume, so the two "
+                "sum to 100% separately and are not a split of one total. Era A "
+                f"carries {len(keys['A'])} information "
+                f"{'type' if len(keys['A']) == 1 else 'types'} and era B carries "
+                f"{len(keys['B'])}.")
+        if only_a or only_b:
+            parts = []
+            if only_a:
+                parts.append(f"{', '.join(only_a)} appears only in era A")
+            if only_b:
+                parts.append(f"{', '.join(only_b)} appears only in era B")
+            note += (" The two sets differ: " + " and ".join(parts)
+                     + ". A share that moves between the eras can therefore reflect "
+                       "a category being labeled rather than traffic changing hands, "
+                       "so the two columns are not like-for-like.")
+        else:
+            note += (" Both eras carry the same categories, so the shares are "
+                     "comparable.")
+        out[key] = {"bars": bars,
+                    "windows": {e: f"{wins[e][0]}–{wins[e][1]}" for e in ERA_KEYS},
+                    "note": note}
+    return out
+
+
+def _eras_payload(names: dict) -> dict | None:
+    """Everything comparable between 2023-2024 and 2025-2026, per phase and era.
+
+    Sliced out of the same stored panels the other tabs read, never re-estimated:
+    nothing in this block is a model and nothing in it is an effect. Each sub-block
+    degrades on its own — a missing panel drops that block and leaves the rest of the
+    tab standing — which is the contract `_removal_payload` and `_layers_payload`
+    already keep.
+    """
+    gq = _load_opt("net_metrics_global_quarter")
+    if gq is None or not len(gq):
+        return None
+    variant = None
+    if "variant" in gq.columns:
+        # The baseline weighting is the one the report's structure tables quote; the
+        # collapsed and ex-conglomerate variants answer a different question.
+        vs = set(gq["variant"].astype(str))
+        variant = "baseline" if "baseline" in vs else sorted(vs)[0]
+        gq = gq[gq["variant"].astype(str) == variant]
+    g = _era_split(gq)
+    if g is None:
+        return None
+    structure = _era_table(g, ERA_GLOBAL_FIELDS)
+    if not structure:
+        log.info("eras: no phase spans both eras in net_metrics_global_quarter — "
+                 "the Eras tab is omitted")
+        return None
+    out: dict = {"cut": ERA_CUT, "variant": variant,
+                 "src": "net_metrics_global_quarter",
+                 "structure": structure,
+                 "series": _era_series(g, ERA_SERIES_FIELDS)}
+
+    ms = _era_split(_load_opt("net_meso_summary_quarter"))
+    if ms is not None:
+        meso = _era_table(ms, ERA_MESO_FIELDS)
+        if meso:
+            out["meso"] = meso
+            out["src"] += ",net_meso_summary_quarter"
+
+    rs = _load_opt("net_removal_summary_quarter")
+    if rs is not None and "strategy" in rs.columns:
+        # One strategy, named in the caption. The out-strength attack is the ranking
+        # the Node removal tab already walks through, and stacking strategies into
+        # one table would invite a reader to compare rows answering different
+        # questions.
+        rsd = _era_split(rs[rs["strategy"].astype(str) == "out_strength"])
+        if rsd is not None:
+            removal = _era_table(rsd, ERA_REMOVAL_FIELDS)
+            if removal:
+                out["removal"] = removal
+                out["src"] += ",net_removal_summary_quarter"
+
+    dep = _load_opt("net_edge_dependency_quarter")
+    if dep is not None and "choke_flag" in dep.columns and len(dep):
+        dd = _era_split(_era_dependency_frame(dep))
+        if dd is not None:
+            dtab = _era_table(dd, ERA_DEP_FIELDS)
+            if dtab:
+                out["dependency"] = dtab
+                out["src"] += ",net_edge_dependency_quarter"
+
+    nm = _load_opt("net_metrics_node_month")
+    if nm is not None and len(nm):
+        top = _era_top(nm, names)
+        if top:
+            out["top"] = top
+            out["src"] += ",net_metrics_node_month"
+
+    tq = _load_opt("net_temporal_quarter")
+    if tq is not None and len(tq):
+        temporal = _era_temporal(tq)
+        if temporal:
+            out["temporal"] = temporal
+            out["src"] += ",net_temporal_quarter"
+
+    ls = _load_opt("net_layer_summary")
+    if ls is not None and len(ls):
+        layers = _era_layers(ls)
+        if layers:
+            out["layers"] = layers
+            out["src"] += ",net_layer_summary"
+
+    log.info("eras: cut at %s, blocks %s, structure windows %s", ERA_CUT,
+             ",".join(k for k in out if k not in ("cut", "variant", "src")),
+             {k: v["windows"] for k, v in structure.items()})
     return out
 
 
@@ -2503,9 +2985,9 @@ EXPLORER_AGG = ("KLAVI", "PLUGGY", "BELVO", "QUANTO", "FINNET", "MUEVY",
 def _bloc_of(name: str) -> str | None:
     up = str(name).upper()
     if any(k in up for k in EXPLORER_BIG5):
-        return "big five"
+        return "Big five"
     if any(k in up for k in EXPLORER_AGG):
-        return "aggregators / initiators"
+        return "Aggregators / initiators"
     return None
 
 
@@ -2543,17 +3025,18 @@ def _sec9_payload(Gall, names: dict, full: dict, window: list[str]) -> dict | No
     bilateral = bil_off / (2 * tot) if tot > 0 else float("nan")
 
     tiles = [
-        ["institutions active", f"{len(nodes)}",
+        ["Institutions active", f"{len(nodes)}",
          f"of {Gall.number_of_nodes()} in the window graph"],
-        ["both supply and consume", f"{len(both)}",
+        ["Both supply and consume", f"{len(both)}",
          f"{100 * len(both) / max(len(nodes), 1):.0f}% of active institutions"],
-        ["flow cancelling at the institution", f"{100 * cancel:.1f}%",
-         "supply and consumption offsetting inside the same institution"],
-        ["offsetting bilaterally", f"{100 * bilateral:.1f}%",
-         "between the same two institutions; the gap nets out via third parties"],
+        ["Flow canceling at the institution", f"{100 * cancel:.1f}%",
+         "Supply and consumption offsetting inside the same institution."],
+        ["Offsetting bilaterally", f"{100 * bilateral:.1f}%",
+         "Between the same two institutions; the gap nets out through third "
+         "parties."],
     ]
     blocs = []
-    for bloc in ("big five", "aggregators / initiators"):
+    for bloc in ("Big five", "Aggregators / initiators"):
         sup = sum(out_s.get(v, 0.0) for v in nodes
                   if _bloc_of(names.get(v, str(v))) == bloc)
         con = sum(in_s.get(v, 0.0) for v in nodes
@@ -2581,7 +3064,7 @@ def _sec9_payload(Gall, names: dict, full: dict, window: list[str]) -> dict | No
 
 # (spec, sample, table title, footnote) — mirrors the ladders section 11 prints.
 GRAV_LADDERS = [
-    ("lpm_fe", "td", "Does a link exist — LPM, transmitter + receiver FE",
+    ("lpm_fe", "td", "Does a link exist — LPM with transmitter and receiver FE",
      "The headline. Under node fixed effects only pair-level covariates are "
      "identified; support counts the dyads carrying a 0/1 covariate, and "
      "same-conglomerate rests on five of them."),
@@ -2589,12 +3072,12 @@ GRAV_LADDERS = [
      "The same covariates plus the node attributes the fixed effects were "
      "absorbing. These turn significant, which is the point: the covariates are "
      "informative about the network and uninformative about pairing."),
-    ("ppml_fe", "td", "Volume — PPML over the full grid, tx + rx FE",
+    ("ppml_fe", "td", "Volume — PPML over the full grid, with tx and rx FE",
      "Coefficients are proportional effects on adjusted volume. A blank two-way "
      "standard error means the estimator failed on that term and the one-way "
      "column carries the inference."),
     ("entry_lpm_nodefe", "td_atrisk",
-     "Entry hazard — quarterly, tx + rx + quarter FE",
+     "Entry hazard — quarterly, with tx, rx and quarter FE",
      "The panel analogue of the headline, on the at-risk dyad-quarters. The "
      "similarity covariates collapse here; the two size interactions do not, and "
      "the section's null does not cover them."),
@@ -2614,54 +3097,69 @@ OUT_LADDERS = [
      "an exposure dose. It cannot.", 100),
 ]
 GRAV_TERM_LABELS = {
-    "same_conglomerate": "same conglomerate", "same_tcb": "same institution type",
-    "both_bank": "both commercial banks", "both_digital": "both digital",
-    "same_cohort": "same founding cohort",
-    "mix_cos_loo_z": "product-mix similarity (SD)",
-    "size_prod_z": "size product (SD)", "size_absdiff_z": "size gap (SD)",
-    "same_community": "same Louvain community",
+    "same_conglomerate": "Same conglomerate", "same_tcb": "Same institution type",
+    "both_bank": "Both commercial banks", "both_digital": "Both digital",
+    "same_cohort": "Same founding cohort",
+    "mix_cos_loo_z": "Product-mix similarity (SD)",
+    "size_prod_z": "Size product (SD)", "size_absdiff_z": "Size gap (SD)",
+    "same_community": "Same Louvain community",
 }
+# Headwords stay lowercase, in the way a dictionary's do; the definitions are
+# complete sentences, because they are also spoken by the tabs and the dossier.
 EXPLORER_GLOSSARY = {
-    "adjusted call": "a dashboard API call weighted by the transmitter's weekly "
-                     "server-side success share, so failed traffic is discounted",
-    "disparity backbone": "edges that survive a local significance test at the "
-                          "transmitter or the receiver; a display filter, so a "
-                          "node's drawn degree is not its degree",
-    "HHI": "Herfindahl index of shares, 0 to 1; higher is more concentrated",
-    "CR4": "combined share of the four largest, 0 to 1",
-    "Jaccard": "overlap of two sets: shared elements over total distinct elements",
-    "core (Borgatti-Everett)": "a heuristic partition into a densely connected core "
-                               "and a sparse periphery; read the level, not the "
-                               "exact membership",
-    "NODF": "nestedness: whether sparse participants' partners are subsets of "
-            "denser participants' partners",
-    "choke edge": "a receiver drawing more than half its inflow from a single "
-                  "transmitter in the quarter",
-    "wild cluster bootstrap": "a resampling p-value that does not trust the "
-                              "asymptotics of a small number of clusters; where it "
-                              "disagrees with the analytic p, believe it",
-    "volume at risk": "the share of a quarter's adjusted volume that would stop "
-                      "being served if named institutions were removed. Two-sided: "
-                      "deletion takes the institution's inbound and outbound edges "
-                      "together, so it is not a supply share, and nothing reroutes "
-                      "into the gap",
-    "attack curve": "volume or connectivity plotted against the number of "
+    "adjusted call": "A dashboard API call weighted by the transmitter's weekly "
+                     "server-side success share, so that failed traffic is "
+                     "discounted.",
+    "disparity backbone": "The edges that survive a local significance test at the "
+                          "transmitter or at the receiver. It is a display filter, "
+                          "so a node's drawn degree is not its degree.",
+    "HHI": "The Herfindahl index of shares, from 0 to 1; higher is more "
+           "concentrated.",
+    "CR4": "The combined share of the four largest, from 0 to 1.",
+    "Jaccard": "The overlap of two sets: shared elements over total distinct "
+               "elements.",
+    "core (Borgatti-Everett)": "A heuristic partition into a densely connected core "
+                               "and a sparse periphery. Read the level, not the "
+                               "exact membership.",
+    "NODF": "Nestedness: whether sparse participants' partners are subsets of "
+            "denser participants' partners.",
+    "choke edge": "A receiver drawing more than half its inflow from a single "
+                  "transmitter in the quarter.",
+    "wild cluster bootstrap": "A resampling p-value that does not trust the "
+                              "asymptotics of a small number of clusters. Where it "
+                              "disagrees with the analytic p, believe it.",
+    "volume at risk": "The share of a quarter's adjusted volume that would stop "
+                      "being served if named institutions were removed. It is "
+                      "two-sided: deletion takes the institution's inbound and "
+                      "outbound edges together, so it is not a supply share, and "
+                      "nothing reroutes into the gap.",
+    "attack curve": "Volume or connectivity plotted against the number of "
                     "institutions deleted, under a ranking fixed on the intact "
-                    "graph. It measures exposure and fragmentation, never cascade: "
-                    "an Open Finance call is a bilateral pull, so there is no load "
-                    "to shed onto a substitute",
-    "hub score (HITS)":"high for a transmitter that serves many important "
-                        "receivers; the transmitting side of the graph, and the "
-                        "companion of transmitting PageRank",
-    "authority score (HITS)": "high for a receiver that pulls from many important "
-                              "transmitters; the receiving side of the graph, and "
-                              "the companion of receiving PageRank",
-    "betweenness": "how often a node sits on shortest paths. Potential brokerage only: an Open Finance call is answered by the institution holding the data, never relayed onward, so this is topology, not intermediation",
-    "support": "how many rows carry a 0/1 covariate in the estimation sample — the "
-               "column that decides whether a coefficient can bear any weight",
+                    "graph. It measures exposure and fragmentation, never a "
+                    "cascade: an Open Finance call is a bilateral pull, so there is "
+                    "no load to shed onto a substitute.",
+    "hub score (HITS)": "High for a transmitter that serves many important "
+                        "receivers. It is the transmitting side of the graph, and "
+                        "the companion of transmitting PageRank.",
+    "authority score (HITS)": "High for a receiver that pulls from many important "
+                              "transmitters. It is the receiving side of the graph, "
+                              "and the companion of receiving PageRank.",
+    "betweenness": "How often a node sits on shortest paths. It is potential "
+                   "brokerage only: an Open Finance call is answered by the "
+                   "institution holding the data and is never relayed onward, so "
+                   "this is topology rather than intermediation.",
+    "support": "How many rows carry a 0/1 covariate in the estimation sample. It is "
+               "the column that decides whether a coefficient can bear any weight.",
+    "era A": "Every quarter up to and including 2024Q4. Transactional data covers "
+             "2023Q1 to 2024Q4 and payment initiation covers 2023Q2 to 2024Q4, "
+             "because the two phases do not open together.",
+    "era B": "Every quarter from 2025Q1 onward, which both phases cover in full.",
+    "era-end snapshot": "The value in the last quarter of an era, shown beside the "
+                        "era mean so that a reader can see whether that one quarter "
+                        "is representative of the window behind it.",
 }
 
-# Findings-section styling. Chrome only: no rule here sets a data colour — those
+# Findings-section styling. Chrome only: no rule here sets a data color — those
 # arrive from the payload so the same hue always means the same phase.
 EXPLORER_TABS_CSS = """
 #offind{grid-area:find; margin-top:4px}
@@ -2817,7 +3315,7 @@ function ofTipHide(){ if (OFTIP) OFTIP.style.display = "none"; }
 /* --------------------------------------------------------------- table view -- */
 function ofTableView(parent, head, rows, caption){
   var d = document.createElement("details"); d.className = "oftv";
-  var s = document.createElement("summary"); s.textContent = "table view";
+  var s = document.createElement("summary"); s.textContent = "Table view";
   d.appendChild(s);
   var t = document.createElement("table");
   var thead = document.createElement("thead"), tr = document.createElement("tr");
@@ -2856,7 +3354,7 @@ function ofLine(parent, cfg){
   ofDiv("ofcardt", card, cfg.title);
   var live = cfg.series.filter(function(s){
     return s.y.some(function(v){ return v !== null && isFinite(v); }); });
-  if (!live.length){ ofDiv("ofempty", card, "no data in this panel"); return card; }
+  if (!live.length){ ofDiv("ofempty", card, "No data in this panel"); return card; }
   if (live.length >= 2){
     var lg = ofDiv("oflg", card);
     live.forEach(function(s){
@@ -2948,7 +3446,7 @@ function ofLine(parent, cfg){
   hit.addEventListener("pointerleave", function(){
     cross.setAttribute("opacity", 0); ofTipHide(); });
   if (cfg.note) ofDiv("ofcap", card, cfg.note);
-  ofTableView(card, [cfg.xname || "quarter"].concat(live.map(function(s){ return s.name; })),
+  ofTableView(card, [cfg.xname || "Quarter"].concat(live.map(function(s){ return s.name; })),
               cfg.x.map(function(lab, i){
                 return [lab].concat(live.map(function(s){
                   var v = s.y[i];
@@ -2962,7 +3460,7 @@ function ofBars(parent, cfg){
   // cfg: {title, rows:[[label, value, extraLabel]], fmt, color, note}
   var card = ofDiv("ofcard", parent);
   ofDiv("ofcardt", card, cfg.title);
-  if (!cfg.rows.length){ ofDiv("ofempty", card, "no data in this panel"); return card; }
+  if (!cfg.rows.length){ ofDiv("ofempty", card, "No data in this panel"); return card; }
   var W = 660, rowH = 26, m = {t:6, r:130, b:6, l:158};
   var H = m.t + m.b + rowH * cfg.rows.length;
   var pw = W - m.l - m.r;
@@ -2986,13 +3484,13 @@ function ofBars(parent, cfg){
     var hitr = ofEl("rect", {x:0, y:y, width:W, height:rowH, fill:"transparent"}, svg);
     hitr.addEventListener("pointermove", function(ev){
       ofTipShow(ev.clientX, ev.clientY, r[0],
-        [[cfg.valueName || "value", cfg.fmt ? cfg.fmt(r[1]) : String(r[1]),
+        [[cfg.valueName || "Value", cfg.fmt ? cfg.fmt(r[1]) : String(r[1]),
           cfg.color || SERIES_TD]].concat(r[2] ? [[r[2][0], r[2][1], INK3]] : []));
     });
     hitr.addEventListener("pointerleave", ofTipHide);
   });
   if (cfg.note) ofDiv("ofcap", card, cfg.note);
-  ofTableView(card, [cfg.catName || "category", cfg.valueName || "value"],
+  ofTableView(card, [cfg.catName || "Category", cfg.valueName || "Value"],
               cfg.rows.map(function(r){
                 return [r[0], cfg.fmt ? cfg.fmt(r[1]) : r[1]]; }));
   return card;
@@ -3004,7 +3502,7 @@ function ofHeat(parent, cfg){
   var card = ofDiv("ofcard", parent);
   ofDiv("ofcardt", card, cfg.title);
   var n = cfg.keys.length;
-  if (!n){ ofDiv("ofempty", card, "no data in this panel"); return card; }
+  if (!n){ ofDiv("ofempty", card, "No data in this panel"); return card; }
   var cell = 46, m = {t:8, l:132, r:8, b:74};
   var W = m.l + cell*n + m.r, H = m.t + cell*n + m.b;
   var svg = ofEl("svg", {viewBox:"0 0 " + W + " " + H, class:"ofsvg ofheat",
@@ -3040,7 +3538,7 @@ function ofHeat(parent, cfg){
                                  height:cell, fill:"transparent"}, svg);
         hitc.addEventListener("pointermove", function(ev){
           ofTipShow(ev.clientX, ev.clientY, cfg.keys[rr] + " ↔ " + cfg.keys[cc],
-            [["shared edges (Jaccard)",
+            [["Shared edges (Jaccard)",
               (vv === null || !isFinite(vv)) ? "—" : vv.toFixed(3), "#0072B2"]]);
         });
         hitc.addEventListener("pointerleave", ofTipHide);
@@ -3093,8 +3591,8 @@ function ofScatter(parent, cfg){
       var h = ofEl("circle", {cx:X(p[0]), cy:Y(p[1]), r:12, fill:"transparent"}, svg);
       h.addEventListener("pointermove", function(ev){
         ofTipShow(ev.clientX, ev.clientY, p[2],
-          [["actual", String(p[0]), "#0072B2"],
-           ["expected", Number(p[1]).toFixed(1), INK3]]);
+          [["Actual", String(p[0]), "#0072B2"],
+           ["Expected", Number(p[1]).toFixed(1), INK3]]);
       });
       h.addEventListener("pointerleave", ofTipHide);
     });
@@ -3111,7 +3609,7 @@ function ofScatter(parent, cfg){
   cfg.panels.forEach(function(pn){ pn.pts.forEach(function(p){
     rows.push([pn.name, p[2], p[0], Number(p[1]).toFixed(1),
                (p[1]-p[0] >= 0 ? "+" : "") + (p[1]-p[0]).toFixed(1)]); }); });
-  ofTableView(card, ["margin", "institution", "actual", "expected", "gap"], rows);
+  ofTableView(card, ["Margin", "Institution", "Actual", "Expected", "Gap"], rows);
   return card;
 }
 
@@ -3119,7 +3617,7 @@ function ofScatter(parent, cfg){
 function ofPlainTable(parent, title, head, rows, note){
   var card = ofDiv("ofcard", parent);
   ofDiv("ofcardt", card, title);
-  if (!rows.length){ ofDiv("ofempty", card, "no rows"); return card; }
+  if (!rows.length){ ofDiv("ofempty", card, "No rows"); return card; }
   var t = document.createElement("table"); t.className = "ofdt";
   var thead = document.createElement("thead"), tr = document.createElement("tr");
   head.forEach(function(h){ var th = document.createElement("th");
@@ -3150,7 +3648,7 @@ var SERIES_TD = "#0072B2", SERIES_PI = "#E69F00";
 
 function ofSrc(parent, src){
   var d = ofDiv("ofsrc", parent);
-  d.textContent = "source: " + src;
+  d.textContent = "Source: " + src;
   return d;
 }
 function ofPending(parent, what, script){
@@ -3162,9 +3660,9 @@ function ofPending(parent, what, script){
 function ofSeries(block, key, name){
   var s = [];
   if (block[key] && block[key].td)
-    s.push({k:"td", name:"transactional data", color:SERIES_TD, y:block[key].td});
+    s.push({k:"td", name:"Transactional data", color:SERIES_TD, y:block[key].td});
   if (block[key] && block[key].pi)
-    s.push({k:"pi", name:"payment initiation", color:SERIES_PI, y:block[key].pi});
+    s.push({k:"pi", name:"Payment initiation", color:SERIES_PI, y:block[key].pi});
   return s;
 }
 
@@ -3207,12 +3705,12 @@ function ofTabPosition(host){
   });
   if (P.blocs && P.blocs.length)
     ofPlainTable(host, "Supply against consumption, by bloc",
-      ["bloc", "share of outflow", "share of inflow", "out / in"], P.blocs,
+      ["Bloc", "Share of outflow", "Share of inflow", "Out / in"], P.blocs,
       "Shares of adjusted call volume in the drawn window. A bloc that supplies "
       + "more than it consumes has a ratio above one.");
   if (P.top && P.top.length)
     ofPlainTable(host, "Largest institutions by two-sided position",
-      ["institution", "supplies", "consumes", "out / in"], P.top,
+      ["Institution", "Supplies", "Consumes", "Out / in"], P.top,
       "Percent of the phase's adjusted volume in the drawn window.");
   ofSrc(host, P.src);
 }
@@ -3244,7 +3742,7 @@ function ofTabConcentration(host){
       if (!blocks) return;
       for (var col in blocks){
         ofPlainTable(host, blocks[col].label + " — " + lab[ph] + ", " + C.month,
-                     ["institution", "score"], blocks[col].rows,
+                     ["Institution", "Score"], blocks[col].rows,
                      blocks[col].note || null);
       }
     });
@@ -3269,7 +3767,7 @@ function ofTabConcentration(host){
       + "it is collapsed for that reason, not to save space.");
     var det = document.createElement("details"); det.className = "oftv";
     var sm = document.createElement("summary");
-    sm.textContent = "show betweenness rankings (" + B.quarter + ")";
+    sm.textContent = "Show betweenness rankings (" + B.quarter + ")";
     det.appendChild(sm);
     var lab2 = {td:"transactional data", pi:"payment initiation"};
     ["td", "pi"].forEach(function(ph){
@@ -3278,7 +3776,7 @@ function ofTabConcentration(host){
       h4.textContent = lab2[ph]; det.appendChild(h4);
       var t = document.createElement("table"); t.className = "ofdt";
       var th = document.createElement("thead"), tr = document.createElement("tr");
-      ["institution", "betweenness"].forEach(function(x){
+      ["Institution", "Betweenness"].forEach(function(x){
         var c = document.createElement("th"); c.textContent = x; tr.appendChild(c); });
       th.appendChild(tr); t.appendChild(th);
       var tb = document.createElement("tbody");
@@ -3296,14 +3794,14 @@ function ofTabConcentration(host){
   }
   if (K){
     ofPlainTable(host, "Choke edges, " + K.quarter,
-      ["transmitter", "receiver", "phase", "share of receiver inflow", "adj calls"],
+      ["Transmitter", "Receiver", "Phase", "Share of receiver inflow", "Adj calls"],
       K.rows.map(function(r){
         return [r[0], r[1], r[2], (r[3]*100).toFixed(1) + "%",
                 Number(r[4]).toLocaleString()]; }),
       "A receiver drawing more than half its inflow from one transmitter, in the "
-      + "latest quarter and across all information types. Not comparable with the "
-      + "per-layer dependence in section 8, which slices the same volume finer. "
-      + "Toggle “choke edges” in the toolbar to see these on the canvas.");
+      + "latest quarter and across all information types. It is not comparable "
+      + "with the per-layer dependence in section 8, which slices the same volume "
+      + "finer. Toggle “Choke edges” in the toolbar to see these on the canvas.");
     ofSrc(host, K.src);
   }
 }
@@ -3329,8 +3827,8 @@ function ofTabRemoval(host){
   var metrics = [
     ["volume_share", "Volume still served as institutions are removed", 2,
      "Share of the quarter's adjusted volume still carried by surviving pairs "
-     + "after k whole-node deletions. The grey ribbon is ±1 sd across the 100 "
-     + "random draws, clipped at 1 because a share cannot exceed it: a coloured "
+     + "after k whole-node deletions. The gray ribbon is ±1 sd across the 100 "
+     + "random draws, clipped at 1 because a share cannot exceed it: a colored "
      + "line far below the ribbon means removal ORDER matters, which is the "
      + "concentration result. Nothing reroutes into the gap."],
     ["gwcc_share", "Largest weak component as institutions are removed", 2,
@@ -3358,16 +3856,15 @@ function ofTabRemoval(host){
     var sp = R.split[ph];
     if (sp)
       ofPlainTable(host, "What the first deletion costs — " + lab[ph] + ", " + R.quarter,
-        ["institution", "it transmits", "it pulls", "total at risk"],
+        ["Institution", "It transmits", "It pulls", "Total at risk"],
         [[sp.name, ofPct(sp.out), ofPct(sp["in"]), ofPct(sp.tot)]],
         "The two halves of a single whole-node deletion, computed from the same "
         + "edge panel. They add to the headline figure, which is why that figure "
         + "must not be quoted as a supply share.");
     if (R.removed[ph] && R.removed[ph].length)
-      ofPlainTable(host, "Order of removal, " + R.order_by + " — " + lab[ph]
-                   + ", " + R.quarter,
-        ["k", "institution", "cumulative volume at risk", "volume still served",
-         "receivers below half their inflow", "share of receivers"],
+      ofPlainTable(host, R.order_title + " — " + lab[ph] + ", " + R.quarter,
+        ["k", "Institution", "Cumulative volume at risk", "Volume still served",
+         "Receivers below half their inflow", "Share of receivers"],
         R.removed[ph].map(function(r){
           return [r[0], r[1], ofPct(r[2]), ofPct(r[3]), r[4], ofPct(r[5])]; }),
         "The ranking is computed ONCE on the intact graph and then applied "
@@ -3377,11 +3874,11 @@ function ofTabRemoval(host){
         + "inflow has fallen under half of what it was intact.");
     if (R.summary[ph] && R.summary[ph].length)
       ofPlainTable(host, "Removal summary — " + lab[ph] + ", " + R.quarter,
-        ["strategy", "at risk, top 1", "at risk, top 3", "at risk, top 5",
-         "k to halve volume", "mean component share", "receivers below half, k=3"],
+        ["Strategy", "At risk, top 1", "At risk, top 3", "At risk, top 5",
+         "k to halve volume", "Mean component share", "Receivers below half, k=3"],
         R.summary[ph].map(function(r){
           return [r[0], ofPct(r[1]), ofPct(r[2]), ofPct(r[3]),
-                  r[4] === null ? "not within k≤30" : r[4], Number(r[5]).toFixed(3),
+                  r[4] === null ? "Not within k≤30" : r[4], Number(r[5]).toFixed(3),
                   r[6]]; }),
         "The first three columns are volume at risk — two-sided, see above. "
         + "“k to halve volume” is the first k at which less than half the volume "
@@ -3409,7 +3906,7 @@ function ofTabLayers(host){
                       return [r[0], r[1], ["transmitters", String(r[2])]]; }),
                     fmt:function(v){ return (v*100).toFixed(1) + "%"; },
                     color:ph === "td" ? SERIES_TD : SERIES_PI,
-                    catName:"information type", valueName:"volume share"});
+                    catName:"Information type", valueName:"Volume share"});
     if (L.overlap && L.overlap[ph])
       ofHeat(host, {title:"Edge-set overlap between types — " + lab[ph],
                     keys:L.overlap[ph].keys, grid:L.overlap[ph].grid,
@@ -3458,7 +3955,7 @@ function ofLadder(host, block, spec, sample, title, terms, labels, scale, note){
   }
   if (!rows.length) return null;
   return ofPlainTable(host, title,
-    ["covariate", "b", "SE (2-way)", "SE (1-way)", "p", "p (wild boot)", "support"],
+    ["Covariate", "b", "SE (2-way)", "SE (1-way)", "p", "p (wild boot)", "Support"],
     rows, note);
 }
 
@@ -3476,12 +3973,12 @@ function ofTabGravity(host){
       if (byRole[r[1]]) byRole[r[1]].push([r[2], r[3], r[0]]); });
     var panels = [];
     if (byRole.transmitter.length)
-      panels.push({name:"out-degree (transmitters)", pts:byRole.transmitter});
+      panels.push({name:"Out-degree (transmitters)", pts:byRole.transmitter});
     if (byRole.receiver.length)
-      panels.push({name:"in-degree (receivers)", pts:byRole.receiver});
+      panels.push({name:"In-degree (receivers)", pts:byRole.receiver});
     if (panels.length)
       ofScatter(host, {title:"How far the observable attributes get",
-        panels:panels, xlab:"actual partners", ylab:"expected by the model",
+        panels:panels, xlab:"Actual partners", ylab:"Expected by the model",
         note:"Each point is an institution: actual partner count against the count "
            + "the covariates-only model expects. The diagonal is where the model "
            + "would be exactly right. The fixed-effects specifications reproduce "
@@ -3513,24 +4010,150 @@ function ofTabAbout(host){
   var rows = [];
   var P = OFDATA.provenance || {};
   for (var k in P) rows.push([k, P[k][0], P[k][1]]);
-  ofPlainTable(host, "Provenance", ["shown here", "stored panel", "produced by"],
+  ofPlainTable(host, "Provenance", ["Shown here", "Stored panel", "Produced by"],
                rows);
   var g = OFDATA.glossary || {};
   var grows = [];
   for (var t in g) grows.push([t, g[t]]);
-  if (grows.length) ofPlainTable(host, "What the terms mean", ["term", "definition"],
+  if (grows.length) ofPlainTable(host, "What the terms mean", ["Term", "Definition"],
                                  grows);
   var meta = OFDATA.meta;
   ofPlainTable(host, "This build",
-    ["property", "value"],
-    [["window", meta.window], ["disparity alpha", String(meta.alpha)],
-     ["institutions drawn", String(meta.n_nodes)],
-     ["backbone edges", String(meta.n_edges)], ["built", meta.built]]);
+    ["Property", "Value"],
+    [["Window", meta.window], ["Disparity alpha", String(meta.alpha)],
+     ["Institutions drawn", String(meta.n_nodes)],
+     ["Backbone edges", String(meta.n_edges)], ["Built", meta.built]]);
+}
+
+/* --------------------------------------------------------------------- eras -- */
+/* One tab, two calendar windows, everything the stored panels can answer twice.
+   The canvas, OFSTATE and the other tabs are untouched by anything in here: this
+   is a reader of OFDATA.eras and nothing else. */
+var OFERAPH = {td:"transactional data", pi:"payment initiation"};
+
+function ofEraTables(host, block, stem, note){
+  if (!block) return;
+  ["td", "pi"].forEach(function(ph){
+    var b = block[ph];
+    if (!b || !b.rows || !b.rows.length) return;
+    ofPlainTable(host, stem + " — " + OFERAPH[ph] + ", " + b.windows.A
+                 + " against " + b.windows.B,
+      ["Measure", "Era A end, " + b.ends.A, "Era A mean",
+       "Era B end, " + b.ends.B, "Era B mean", "Change at the era end"],
+      b.rows, note);
+  });
+}
+
+function ofTabEras(host){
+  var E = OFDATA.eras;
+  if (!E){ ofPending(host, "The era comparison", "net_3_structure.py"); return; }
+  ofDiv("ofintro", host, "Two calendar eras, side by side. Era A is every quarter "
+    + "up to and including 2024Q4, and era B is " + E.cut + " onward. The boundary "
+    + "is a date and nothing more: no stage of this pipeline marks a policy change "
+    + "there, so a difference between the two columns describes two windows and "
+    + "does not identify a cause. The two phases do not open together either — "
+    + "transactional data starts in 2023Q1 and payment initiation in 2023Q2 — so "
+    + "every block below prints the quarters it actually covers for that phase "
+    + "rather than a shared label.");
+  ofDiv("ofintro", host, "What this tab cannot split. The Gravity §11 and Outcomes "
+    + "§10 estimates are fitted once on the whole sample and have no era version, "
+    + "so those two tabs are unchanged by anything here. The edge-set overlap "
+    + "heatmap in Layers §8 is all-time only, because net_layer_overlap carries no "
+    + "grain column to slice. The canvas above still draws the recent window, and "
+    + "opening this tab does not change what it shows.");
+
+  if (E.series && E.series.q && E.series.q.length){
+    // One caption above the row rather than the same sentence under four cards.
+    ofDiv("ofcap", host, "The quarterly path behind the tables below. Everything "
+      + "left of " + E.cut + " is era A. A gap at the start of the "
+      + "payment-initiation line is the phase not yet existing, not a fall to zero.");
+    var grid = ofDiv("ofgrid", host);
+    for (var k in E.series.series){
+      ofLine(grid, {title:E.series.labels[k] || k, x:E.series.q,
+                    series:ofSeries(E.series.series, k), nd:E.series.nd[k]});
+    }
+  }
+
+  ofEraTables(host, E.structure, "Structure",
+    "Counts and shares computed on each quarter's own graph. The era mean sits "
+    + "beside the era-end value so a reader can see whether that last quarter is "
+    + "representative of the era behind it.");
+  ofEraTables(host, E.meso, "Core and periphery",
+    "A Borgatti-Everett fit and a Louvain partition, refitted every quarter. Read "
+    + "the level rather than the exact membership, and remember that a core "
+    + "fitted on a larger graph is not the same set of institutions.");
+  ofEraTables(host, E.removal, "Exposure to node removal",
+    "Institutions ranked by out-strength on the intact graph and deleted whole, so "
+    + "each figure cuts the institution's inbound and outbound edges together and "
+    + "is not a supply share. Nothing reroutes into the gap; these are shares that "
+    + "would stop being served, never a cascade.");
+  ofEraTables(host, E.dependency, "Receivers dependent on one transmitter",
+    "A receiver counts when it draws more than half its inflow from a single "
+    + "transmitter in that quarter, across all information types. The volume row "
+    + "is there because a rising count on shrinking volume is a different story "
+    + "from a rising count on rising volume.");
+
+  if (E.top){
+    ["td", "pi"].forEach(function(ph){
+      var b = E.top[ph];
+      if (!b) return;
+      for (var c in b.tables){
+        var t = b.tables[c];
+        ofPlainTable(host, t.label + " — " + OFERAPH[ph] + ", " + b.months.A
+                     + " against " + b.months.B,
+          ["Rank", "Era A institution", "Score", "Era B institution", "Score"],
+          t.rows,
+          "The last month of each era, ranked independently, so the two columns "
+          + "are two separate top tens rather than one list moving. Scores are "
+          + "PageRank on that month's whole graph, not on the drawn backbone.");
+      }
+    });
+  }
+
+  if (E.temporal){
+    ["td", "pi"].forEach(function(ph){
+      var b = E.temporal[ph];
+      if (!b || !b.rows.length) return;
+      ofPlainTable(host, "Entry and exit — " + OFERAPH[ph] + ", " + b.windows.A
+                   + " against " + b.windows.B,
+        ["Count over the era", "Era A, " + b.windows.A, "Era B, " + b.windows.B,
+         "Change"], b.rows,
+        "First-ever and last-ever appearances, so nothing is counted twice when an "
+        + "institution goes quiet and returns. Era A is inflated at its opening "
+        + "quarter, " + b.opened + ", where every institution then present counts "
+        + "as an arrival because the panel itself starts there; a last-ever "
+        + "appearance in the final observed quarter is right-censored and is not "
+        + "counted as an exit.");
+    });
+  }
+
+  if (E.layers){
+    ["td", "pi"].forEach(function(ph){
+      var b = E.layers[ph];
+      if (!b) return;
+      var g = ofDiv("ofgrid", host);
+      ["A", "B"].forEach(function(e){
+        var rows = b.bars[e] || [];
+        if (!rows.length) return;
+        ofBars(g, {title:"Information-type mix, era " + e + " — " + OFERAPH[ph]
+                     + ", " + b.windows[e],
+                   rows:rows.map(function(r){
+                     return [r[0], r[1], ["Adjusted calls", r[2]]]; }),
+                   fmt:function(v){ return (v*100).toFixed(1) + "%"; },
+                   color:ph === "td" ? SERIES_TD : SERIES_PI,
+                   catName:"Information type",
+                   valueName:"Share of the era's volume",
+                   note:b.note});
+      });
+    });
+  }
+  ofSrc(host, E.src);
 }
 
 /* ------------------------------------------------------------------ router --- */
 var OFTABS = [
   ["overview", "Overview", ofTabOverview],
+  ["eras", "Eras", ofTabEras],
   ["position", "Position §9", ofTabPosition],
   ["conc", "Concentration §5", ofTabConcentration],
   ["removal", "Node removal", ofTabRemoval],
@@ -3584,7 +4207,7 @@ def _assemble_html(net, *, payload: dict, schemes: dict, legends: dict,
     html = html.replace("<html>", '<!DOCTYPE html>\n<html lang="en">', 1)
     # Drop the unbound utility block. It is dead weight, and it is the only code
     # that reads pyvis's draw-time `nodeColors` / `allNodes` snapshots — reading
-    # them would revert whichever colour scheme the viewer had chosen.
+    # them would revert whichever color scheme the viewer had chosen.
     html = re.sub(r"<script[^>]*>\s*function neighbourhoodHighlight.*?</script>",
                   "", html, count=1, flags=re.S)
     # The header no longer uses the placeholder; remove both copies of it.
@@ -3649,9 +4272,10 @@ def make_explorer(qe: pd.DataFrame, names: dict, window: list[str], alpha: float
 
     attrs, expo, fit = load_node_context()
     A = attrs.set_index("org_id").to_dict("index") if not attrs.empty else {}
-    # Bank-type palette: the economically meaningful split the static maps cannot show
-    # (n5 colours by Louvain community, which is topological, not institutional).
-    BD_COLOR = {"B": "#D55E00", "D": "#0072B2"}      # brick-and-mortar / digital
+    # Bank type is the economically meaningful split the static maps cannot show
+    # (n5 colors by Louvain community, which is topological, not institutional). The
+    # hues are the module-level BD_COLOR — one definition, shared with net_7 and with
+    # the Deposit Competition paper — and are deliberately not redefined here.
     emax = max(expo.values()) if expo else 0.0
 
     drawn_nodes = set(backbone["transactional-data"]) | set(backbone["payment-initiation"])
@@ -3670,7 +4294,7 @@ def make_explorer(qe: pd.DataFrame, names: dict, window: list[str], alpha: float
     rcq = _load_opt("net_removal_curve_quarter")
     risk = (_at_risk_map(qe, _removal_quarter(rcq))
             if rcq is not None and len(rcq) and _removal_quarter(rcq) else {})
-    # The core fit feeds the node dossiers as well as its own colour scheme, so it
+    # The core fit feeds the node dossiers as well as its own color scheme, so it
     # is computed once here rather than after the node loop.
     core_set: set = set()
     core_r = float("nan")
@@ -3717,8 +4341,8 @@ def make_explorer(qe: pd.DataFrame, names: dict, window: list[str], alpha: float
     lo, hi = (min(all_lw), max(all_lw)) if all_lw else (0.0, 1.0)
     edge_rgba = {"transactional-data": "rgba(0,114,178,0.35)",
                  "payment-initiation": "rgba(230,159,0,0.45)"}
-    # Every edge carries its phase, base width, colour and choke status as DATA
-    # (`ofd`), not only inside a colour string. The runtime filters and recolours
+    # Every edge carries its phase, base width, color and choke status as DATA
+    # (`ofd`), not only inside a color string. The runtime filters and recolours
     # from those fields; before this, phase existed only in an rgba value and in
     # the tooltip text, so nothing about an edge could be queried or filtered.
     n_choke = 0
@@ -3737,7 +4361,7 @@ def make_explorer(qe: pd.DataFrame, names: dict, window: list[str], alpha: float
                               "q": qmask.get((str(u), str(v), phase), 0)})
     log.info("explorer: %d of the drawn edges are choke edges", n_choke)
 
-    # ---- colour schemes -----------------------------------------------------
+    # ---- color schemes -----------------------------------------------------
     # Bank type is the default because it is the split the paper is about;
     # community and core are topological; exposure marks where section 10's
     # identifying variation sits; the fit gap shows where section 11's
@@ -3752,21 +4376,22 @@ def make_explorer(qe: pd.DataFrame, names: dict, window: list[str], alpha: float
     n_bd = sum(1 for v in drawn_nodes
                if str(A.get(v, {}).get("is_digital_D")) in ("B", "D"))
     schemes["bd"] = cols_bd
-    legends["bd"] = (f'{sw % BD_COLOR["B"]}brick-and-mortar{sw % BD_COLOR["D"]}digital'
-                     f'{sw % GRAY}unclassified '
+    legends["bd"] = (f'{sw % BD_COLOR["B"]}B ({BD_NAME["B"]})'
+                     f'{sw % BD_COLOR["D"]}D ({BD_NAME["D"]})'
+                     f'{sw % GRAY}Unclassified '
                      f'({len(drawn_nodes) - n_bd} of {len(drawn_nodes)})')
 
     schemes["comm"] = {str(v): color_of.get(v, GRAY) for v in drawn_nodes}
-    legends["comm"] = (f'<span>Louvain communities — {EXPLORER_NOTES["comm"]}.</span>')
+    legends["comm"] = f'<span>{EXPLORER_NOTES["comm"]}</span>'
 
     # Core/periphery: the same Borgatti-Everett fit the static maps use.
     if core_set:
         n_core = sum(1 for v in drawn_nodes if v in core_set)
         schemes["core"] = {str(v): ("#1b1b20" if v in core_set else "#d7d7dd")
                            for v in drawn_nodes}
-        legends["core"] = (f'{sw % "#1b1b20"}core ({n_core}){sw % "#d7d7dd"}periphery '
+        legends["core"] = (f'{sw % "#1b1b20"}Core ({n_core}){sw % "#d7d7dd"}Periphery '
                            f'({len(drawn_nodes) - n_core})'
-                           f'<span>&nbsp;— {EXPLORER_NOTES["core"]}.</span>')
+                           f'<span>&nbsp;&nbsp;{EXPLORER_NOTES["core"]}</span>')
 
     # Entry cohort: year of first appearance anywhere in the dashboard.
     COHORT_COL = {"2023": "#0072B2", "2024": "#56B4E9",
@@ -3783,7 +4408,8 @@ def make_explorer(qe: pd.DataFrame, names: dict, window: list[str], alpha: float
             schemes["cohort"] = cols_coh
             keys = "".join(f'{sw % COHORT_COL[y]}{y} ({seen_years[y]})'
                            for y in sorted(seen_years) if y in COHORT_COL)
-            legends["cohort"] = (f'{keys}<span>&nbsp;— {EXPLORER_NOTES["cohort"]}.</span>')
+            legends["cohort"] = (f'{keys}<span>&nbsp;&nbsp;'
+                                 f'{EXPLORER_NOTES["cohort"]}</span>')
 
     if expo:
         emax_eff = max(expo.values())
@@ -3796,11 +4422,11 @@ def make_explorer(qe: pd.DataFrame, names: dict, window: list[str], alpha: float
         schemes["expo"] = {str(v): (_heat(expo[str(v)]) if str(v) in expo else FIT_NODATA)
                            for v in drawn_nodes}
         legends["expo"] = (
-            f'{sw % _heat(emax_eff)}larger share{sw % _heat(0)}smaller'
-            f'{sw % FIT_NODATA}not in the deposit panel'
-            f'<span>&nbsp;— share of the identifying variation behind section 10 '
-            f'({n_expo} of {len(drawn_nodes)} drawn nodes qualify at '
-            f'{EXPO_MIN_SD:g} SD or more); {EXPLORER_NOTES["expo"]}.</span>')
+            f'{sw % _heat(emax_eff)}Larger share{sw % _heat(0)}Smaller'
+            f'{sw % FIT_NODATA}Not in the deposit panel'
+            f'<span>&nbsp;&nbsp;Share of the identifying variation behind section '
+            f'10; {n_expo} of {len(drawn_nodes)} drawn nodes qualify at '
+            f'{EXPO_MIN_SD:g} SD or more. {EXPLORER_NOTES["expo"]}</span>')
 
     if fit:
         cols_fit, fit_lim, n_univ = _fit_colour_scheme(drawn_nodes, fit, full)
@@ -3808,16 +4434,16 @@ def make_explorer(qe: pd.DataFrame, names: dict, window: list[str], alpha: float
         if fit_lim > 0:
             schemes["fit"] = cols_fit
             legends["fit"] = (
-                f'{sw % _rgb_css(FIT_UNDER)}under-predicted'
-                f'{sw % _rgb_css(FIT_MID)}near zero'
-                f'{sw % _rgb_css(FIT_OVER)}over-predicted'
-                f'{sw % FIT_NODATA}not in the model'
-                f'<span>&nbsp;— expected minus actual partner count, '
-                f'±{fit_lim:.0f} ties, from the larger of a node\'s two role '
-                f'margins (never their sum). Sign is repeated in the node border, '
-                f'so it survives colour-vision deficiency. {n_fit} of '
-                f'{len(drawn_nodes)} drawn nodes have a fit; the scale is set by '
-                f'the {n_univ} that also carry a transactional-data edge here. '
+                f'{sw % _rgb_css(FIT_UNDER)}Under-predicted'
+                f'{sw % _rgb_css(FIT_MID)}Near zero'
+                f'{sw % _rgb_css(FIT_OVER)}Over-predicted'
+                f'{sw % FIT_NODATA}Not in the model'
+                f'<span>&nbsp;&nbsp;Expected minus actual partner count, '
+                f'±{fit_lim:.0f} ties, taken from the larger of a node\'s two role '
+                f'margins and never from their sum. The sign is repeated in the '
+                f'node border, so it survives color-vision deficiency. {n_fit} of '
+                f'{len(drawn_nodes)} drawn nodes have a fit, and the scale is set '
+                f'by the {n_univ} that also carry a transactional-data edge here. '
                 f'This grades the MODEL, not the institution.</span>')
 
     # ---- header and toolbar -------------------------------------------------
@@ -3827,20 +4453,20 @@ def make_explorer(qe: pd.DataFrame, names: dict, window: list[str], alpha: float
         f'<h1>Open Finance information-transmission network — '
         f'{window[0]}–{window[-1]}</h1>'
         '<p>Disparity-filter backbone of both bilateral phases. Node size is '
-        '&#8733; &#8730;(in+out adjusted calls); node colour starts as bank type and '
-        'changes with the scheme buttons below. Edge colour is the phase — '
-        '<b style="color:#0072B2">blue = transactional data</b>, '
-        '<b style="color:#E69F00">orange = payment initiation</b> — width &#8733; log '
+        '&#8733; &#8730;(in+out adjusted calls), and node color starts as bank type '
+        'and changes with the scheme buttons below. Edge color is the phase — '
+        '<b style="color:#0072B2">blue edges = transactional data</b>, '
+        '<b style="color:#E69F00">orange edges = payment initiation</b> — width is &#8733; log '
         'volume, and the arrow points transmitter &#8594; receiver. Click a node to '
-        'open its dossier and dim everything outside its immediate neighbourhood; '
+        'open its dossier and dim everything outside its immediate neighborhood; '
         'press Esc or click the background to clear. Self-loops are excluded.</p>'
         f'<div id="ofmeta"><span>{len(drawn_nodes)} institutions</span>'
         f'<span>{sum(backbone[p].number_of_edges() for p in PHASES)} backbone edges</span>'
         f'<span>&#945; = {alpha:g}</span><span>built {built}</span></div>'
         '</header>')
 
-    scheme_labels = {"bd": "bank type", "comm": "community", "core": "core",
-                     "cohort": "entry cohort", "expo": "§10 exposure",
+    scheme_labels = {"bd": "Bank type", "comm": "Community", "core": "Core",
+                     "cohort": "Entry cohort", "expo": "§10 exposure",
                      "fit": "§11 fit gap"}
     btns = "".join(
         f'<button data-k="{k}" aria-pressed="{"true" if k == "bd" else "false"}" '
@@ -3849,32 +4475,32 @@ def make_explorer(qe: pd.DataFrame, names: dict, window: list[str], alpha: float
     phase_btns = "".join(
         f'<button data-p="{p}" aria-pressed="{"true" if p == "both" else "false"}" '
         f'onclick="ofSetPhase(\'{p}\')">{lab}</button>'
-        for p, lab in (("both", "both"), ("transactional-data", "TD"),
+        for p, lab in (("both", "Both"), ("transactional-data", "TD"),
                        ("payment-initiation", "PI")))
     toolbar_html = (
         '<nav id="oftoolbar">'
         '<span id="ofsearchwrap">'
         '<input id="ofsearch" type="search" placeholder="Find an institution&#8230;  ( / )" '
         'autocomplete="off" spellcheck="false"><div id="ofsug"></div></span>'
-        f'<span class="oflab">colour</span><span class="ofseg" id="ofscheme">{btns}</span>'
-        f'<span class="oflab">phase</span><span class="ofseg" id="ofphase">{phase_btns}</span>'
+        f'<span class="oflab">Color</span><span class="ofseg" id="ofscheme">{btns}</span>'
+        f'<span class="oflab">Phase</span><span class="ofseg" id="ofphase">{phase_btns}</span>'
         '<button class="ofbtn" id="ofchoke" aria-pressed="false" '
-        'onclick="ofToggleChoke()">choke edges</button>'
+        'onclick="ofToggleChoke()">Choke edges</button>'
         '<button class="ofbtn" id="ofphys" aria-pressed="false" '
-        'onclick="ofTogglePhysics()">pause layout</button>'
-        '<button class="ofbtn" onclick="ofFit()">fit</button>'
-        '<button class="ofbtn" onclick="ofReset()">reset</button>'
-        f'<label id="ofqwrap"><span class="oflab">quarter</span>'
+        'onclick="ofTogglePhysics()">Pause layout</button>'
+        '<button class="ofbtn" onclick="ofFit()">Fit</button>'
+        '<button class="ofbtn" onclick="ofReset()">Reset</button>'
+        f'<label id="ofqwrap"><span class="oflab">Quarter</span>'
         f'<input id="ofq" type="range" min="-1" max="{len(quarters_all) - 1}" '
         f'value="-1" step="1" oninput="ofSetQuarter(this.value)">'
-        f'<span id="ofqlab">all</span></label>'
+        f'<span id="ofqlab">All</span></label>'
         '<div id="oflegend"></div>'
         '<div id="ofnote">Volumes are success-adjusted API call counts, never customers, '
         'consents or value. The backbone is a display filter: edges that fail the '
         'disparity test are not drawn, so a node\'s visible degree is not its degree. '
-        'Choke edges are receivers drawing more than half their inflow from one '
+        'Choke edges are receivers that draw more than half their inflow from one '
         'source in the latest quarter, across all information types. The quarter '
-        'slider shows when these same relationships were active — the layout stays '
+        'slider shows when these same relationships were active; the layout stays '
         'fitted to the window above, so it is not that quarter&#8217;s backbone.</div>'
         '</nav>')
 
@@ -3902,7 +4528,8 @@ def make_explorer(qe: pd.DataFrame, names: dict, window: list[str], alpha: float
                        ("layers", _layers_payload()),
                        ("choke", _choke_payload(names)),
                        ("removal", _removal_payload(names, qe)),
-                       ("sec9", _sec9_payload(Gall, names, full, window))):
+                       ("sec9", _sec9_payload(Gall, names, full, window)),
+                       ("eras", _eras_payload(names))):
         if block:
             payload[key] = block
 
@@ -3959,28 +4586,33 @@ def make_explorer(qe: pd.DataFrame, names: dict, window: list[str], alpha: float
         payload["outcomes"] = outc
 
     payload["provenance"] = {
-        "network canvas and node dossiers": ["net_edges_quarter", "net_2_build.py"],
-        "institution attributes": ["net_node_attrs", "net_6_attributes.py"],
-        "community and core schemes": ["computed on the drawn window", "net_4_viz.py"],
-        "entry cohort": ["net_nodes", "net_2_build.py"],
-        "structure series": ["net_metrics_global_quarter, net_temporal_quarter, "
+        "Network canvas and node dossiers": ["net_edges_quarter", "net_2_build.py"],
+        "Institution attributes": ["net_node_attrs", "net_6_attributes.py"],
+        "Community and core schemes": ["computed on the drawn window", "net_4_viz.py"],
+        "Entry cohort": ["net_nodes", "net_2_build.py"],
+        "Structure series": ["net_metrics_global_quarter, net_temporal_quarter, "
                              "net_meso_summary_quarter", "net_3_structure.py"],
-        "importance scores": ["net_metrics_node_month", "net_3_structure.py"],
-        "choke edges": ["net_edge_dependency_quarter", "net_3_structure.py"],
-        "node-removal curves": ["net_removal_curve_quarter, "
+        "Importance scores": ["net_metrics_node_month", "net_3_structure.py"],
+        "Choke edges": ["net_edge_dependency_quarter", "net_3_structure.py"],
+        "Node-removal curves": ["net_removal_curve_quarter, "
                                 "net_removal_summary_quarter", "net_3_structure.py"],
-        "information-type layers": ["net_layer_summary, net_layer_overlap",
+        "Information-type layers": ["net_layer_summary, net_layer_overlap",
                                     "net_5_layers.py"],
-        "section 10 exposure and ladders": ["net_outcome_panel, net_outcome_results",
+        "Era comparison": ["net_metrics_global_quarter, net_meso_summary_quarter, "
+                           "net_removal_summary_quarter, net_edge_dependency_quarter, "
+                           "net_metrics_node_month, net_temporal_quarter, "
+                           "net_layer_summary",
+                           "net_3_structure.py and net_5_layers.py"],
+        "Section 10 exposure and ladders": ["net_outcome_panel, net_outcome_results",
                                             "net_7_outcomes.py"],
-        "section 11 ladders and node fit": ["net_gravity_results, "
+        "Section 11 ladders and node fit": ["net_gravity_results, "
                                             "net_gravity_nodefit", "net_8_gravity.py"],
     }
     html = _assemble_html(net, payload=payload, schemes=schemes, legends=legends,
                           header_html=header_html, toolbar_html=toolbar_html)
     out = HTML_DIR / "net_explorer.html"
     out.write_text(html, encoding="utf-8")
-    log.info("explorer written: %s (%d nodes, %d edges, %d colour schemes, %.0f KB)",
+    log.info("explorer written: %s (%d nodes, %d edges, %d color schemes, %.0f KB)",
              out, len(drawn_nodes),
              sum(backbone[p].number_of_edges() for p in PHASES), len(schemes),
              len(html) / 1024)

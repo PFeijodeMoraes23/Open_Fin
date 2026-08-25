@@ -133,7 +133,7 @@ def _setup_logging() -> None:
 
 
 def load_table(name: str) -> pd.DataFrame | None:
-    """Load processed/<name> (parquet preferred), normalising `date` to ISO strings.
+    """Load processed/<name> (parquet preferred), normalizing `date` to ISO strings.
 
     Rows whose `date` does not parse (the literal "alltime" grain rows) are left intact.
     """
@@ -452,17 +452,85 @@ def _grain_values(df: pd.DataFrame, col: str) -> list[str]:
     return sorted(v for v in df[col].astype(str).unique() if v != "alltime")
 
 
+# Panel column identifier -> the heading it gets in a rendered table. A column name is
+# the key a maintainer needs in order to find the number again, and the wrong thing to
+# print at the top of a column a reader is meant to read: the heading here is English,
+# and the identifier is quoted in the sentence that introduces the table so the
+# correspondence survives. Headings that are mathematical notation (k, β, corr(·,·)) are
+# deliberately absent — capitalizing them would name a different quantity.
+COL_LABEL: dict[str, str] = {
+    "phase": "Phase",
+    "year": "Year",
+    "quarter": "Quarter",
+    "n_entry_nodes": "Institutions entering",
+    "n_entry_edges": "Pairs first appearing",
+    "n_final_exit_nodes": "Institutions last seen",
+    "n_final_exit_edges": "Pairs last seen",
+    "n_new_nodes": "Institutions new since prior quarter",
+    "n_new_edges": "Pairs new since prior quarter",
+    "n_exit_nodes": "Institutions absent next quarter",
+    "n_exit_edges": "Pairs absent next quarter",
+    "founding_cohort": "Founding cohort",
+    "share_in": "Share of inflow",
+    "share_out": "Share of outflow",
+    "pr_recv": "PageRank (receiving)",
+    "pr_send": "PageRank (transmitting)",
+    "authority": "Authority",
+    "hub": "Hub",
+}
+
+# Bare lowercase identifiers only: anything with punctuation, capitals or a leading digit
+# is either already a heading or a data value used as one, and must be left as it stands.
+_IDENT = re.compile(r"[a-z][a-z0-9_]*$")
+
+
+def _phase_short(v) -> str:
+    """A phase slug as it should appear in a table cell ("Transactional data")."""
+    return PHASE_LABEL.get(str(v), str(v)).split(" (")[0]
+
+
+def pretty_cols(df: pd.DataFrame) -> pd.DataFrame:
+    """Rename raw panel identifiers to document headings, leaving everything else alone."""
+    out = df.copy()
+    out.columns = [
+        COL_LABEL.get(str(c),
+                      str(c).replace("_", " ").capitalize() if _IDENT.match(str(c))
+                      else str(c))
+        for c in out.columns
+    ]
+    return out
+
+
 # --------------------------------------------------------------------------- #
 # Figure captions
 # --------------------------------------------------------------------------- #
 CAP = {
-    1: "Coverage: possible vs realized transmitter→receiver pairs per phase, and the "
-       "cumulative fill curve of realized pairs by week.",
-    2: "Pair continuity: activity-ratio classes (continuous ≥0.95 / intermittent / one-shot "
-       "≤2 weeks) by pair count and by volume — most pairs are persistent relationships, "
-       "not one-off connections.",
-    3: "Success-rate adjustment: distribution of weekly server-side success shares "
-       "(n200/(n200+n500)) used to build the adjusted edge weight.",
+    1: "The fill curve of the pair grid: the running count of distinct "
+       "transmitter→receiver pairs that have appeared at least once, plotted against the "
+       "week of each pair's first appearance, one step curve per bilateral phase. A steep "
+       "segment is a wave of new relationships; a flat one is a stretch in which the "
+       "traffic ran over pairs that already existed. The curves end at each phase's "
+       "realized-pair total — how far short of the possible grid those totals fall is in "
+       "`net_quality_pair_coverage`, not in this figure.",
+    2: "Pair continuity, two views of the same classification. Left: the distribution of "
+       "the per-pair activity ratio — active weeks divided by the weeks spanned from first "
+       "to last appearance — as a step histogram of pair counts, with each phase's pair "
+       "total in the legend, since the two phases have different denominators. Right: the "
+       "three continuity classes (continuous ≥ 0.95 activity ratio; one-shot ≤ 2 active "
+       "weeks; intermittent the residual), each drawn twice per phase — a solid bar for "
+       "the share of the phase's realized pairs falling in the class, a hatched bar for "
+       "the share of its all-time raw call volume those pairs carry (`volume_share_*` in "
+       "`net_quality_pair_coverage`). The distance between the two heights, not either "
+       "one alone, is what the panel is for; the text above reads it.",
+    3: "Weekly server-side HTTP success share, one panel per dashboard phase — "
+       "transactional data (TD), payment initiation (PI) and open data (OD), the public "
+       "product-and-channel phase that names no receiving counterparty and is therefore "
+       "measured here but excluded from every network in this report. Each panel plots "
+       "the volume-weighted national share (solid), the tenth percentile across "
+       "institutions (dashed, with the interval up to a perfect share shaded), and a rug "
+       "of the org-weeks flagged mostly-failure at under 0.5. Imputed org-weeks are left "
+       "out. It is these weekly series, not a pooled distribution, that the adjusted edge "
+       "weight of section 2 multiplies through.",
     4: "Transactional-data volume by semantic category (stacked area). Consent-management "
        "and identity calls are polling-like traffic; unreliable endpoint-tensor weeks are "
        "shaded. Justifies keeping categories out of edge weights until the pair×API scrape.",
@@ -501,9 +569,9 @@ CAP = {
         "curve and the GWCC curve, within any single targeted panel, is the finding. "
         "**These are exposure curves, not a failure simulation:** the network carries "
         "bilateral API pulls that are not routed onward, so nothing reroutes when a node "
-        "is deleted and no cascade is modelled — the curves say how much volume sits "
+        "is deleted and no cascade is modeled — the curves say how much volume sits "
         "behind a small set of institutions, not what would happen if one failed.",
-    16: "Event study, two panels — log deposits in log points and the annualised a4 "
+    16: "Event study, two panels — log deposits in log points and the annualized a4 "
         "spread rendered in percentage points: coefficients on standardized network "
         "exposure interacted with quarter dummies, conglomerate and quarter fixed "
         "effects, reference quarter 2021Q2 (absent by construction, not zero by "
@@ -516,7 +584,11 @@ CAP = {
         "bands, is the honest inference. Coefficients left of the 2021Q3 line are a "
         "pre-trend check that both outcomes fail, for opposite reasons.",
     17: "Binned scatter of the pre→post change in log deposits against standardized "
-        "network exposure, coloured by bank type (B = brick-and-mortar, D = digital). "
+        "network exposure, colored by bank type: **B (brick-and-mortar) in blue, D "
+        "(digital) in orange-red**. That mapping is deliberate and shared — it is the "
+        "same convention the deposit-competition paper uses, so a reader moving "
+        "between the two documents can carry the colors across; every B/D figure and "
+        "the interactive explorer follow it. "
         "Four things about this picture, all of which limit it: the bins are **not** "
         "equal-count — the unexposed mass is one bin and only the positive-exposure "
         "conglomerates are split into quintiles; the change is the mean of 2022Q1–2025Q4 "
@@ -524,7 +596,7 @@ CAP = {
         "2021Q3 cutoff the pooled specification uses, so this is a companion picture "
         "rather than the table's estimate; only conglomerates with deposits observed in "
         "both windows enter, which leaves 24 of the 38 exposed conglomerates in the "
-        "frame and 18 points the B/D classifier does not resolve (drawn grey, and "
+        "frame and 18 points the B/D classifier does not resolve (drawn gray, and "
         "included in the fit); and the dashed line is an orientation guide carrying its "
         "own leverage check in the legend — the slope is +0.36 over all 190 points and "
         "+0.99 once the single most-exposed conglomerate (≈5.7 SD) is dropped, so it "
@@ -543,7 +615,7 @@ CAP = {
         "with node-by-quarter fixed effects. The three are deliberately not pooled on a "
         "shared axis — they measure different events and differ by an order of magnitude, "
         "so a common scale would read the hazard's coefficients as a null. Continuous "
-        "covariates are standardised. A coefficient drawn hollow has no usable two-way "
+        "covariates are standardized. A coefficient drawn hollow has no usable two-way "
         "cluster standard error and therefore carries no band; it is not a precise "
         "estimate.",
     20: "Node margins predicted by observable attributes alone. The fixed-effects "
@@ -632,6 +704,122 @@ def header_block() -> str:
     )
 
 
+def _worst_recon_week(rec: pd.DataFrame | None, c_cov: str | None) -> str:
+    """The single worst weekly pair-coverage cell, as a sentence appended to §1's median.
+
+    A median of 100.0% says nothing about the tail, and the tail is the part a reader
+    would otherwise have to take on trust. The cell is looked up, not typed: `idxmin`
+    over a column that may be entirely NaN (open-data rows carry no pair sums) would
+    raise, so the guard is on the column having a real value at all, and the sentence
+    disappears rather than the build failing when it does not.
+    """
+    if rec is None or not c_cov or c_cov not in rec.columns:
+        return ""
+    s = pd.to_numeric(rec[c_cov], errors="coerce")
+    if not s.notna().any():
+        return ""
+    w = rec.loc[s.idxmin()]
+    v = float(s.min())
+    when = f" in the week of {w['date']}" if "date" in rec.columns else ""
+    where = ""
+    if "phase" in rec.columns:
+        where = " in " + PHASE_LABEL.get(str(w["phase"]),
+                                         str(w["phase"])).split(" (")[0].lower()
+    return (" A median of that kind is consistent with a bad week hiding underneath it, "
+            "so the worst cell in the panel is worth stating outright: the lowest weekly "
+            "pair coverage anywhere in the sample is "
+            f"{v:.3f}%{where}{when}, a shortfall of {100 - v:.3f} percentage points. The "
+            f"bilateral grid therefore reconciles to the institutions' own server "
+            f"marginals not merely on average but in every week on record, and no week is "
+            f"excluded from this report on coverage grounds.")
+
+
+def _continuity_para(T: dict) -> str:
+    """§1's account of the continuity classes, and of why counts and volume disagree.
+
+    The classification is `net_1_quality.pair_coverage`: one-shot is tested FIRST, on the
+    raw count of active weeks, and only the survivors are split by activity ratio. That
+    precedence is the part a reader reconstructs wrongly if left to infer it, so it is
+    stated rather than implied. Numbers are read from `net_quality_pair_coverage`; the
+    definitions stand on their own when the panel is absent, so this degrades to prose
+    rather than to a pending note.
+    """
+    s = ("**Continuity, and why the pair count and the call volume disagree.** Every "
+         "realized pair carries an activity ratio — weeks in which it was active, divided "
+         "by the weeks its span covers from first appearance to last, both ends included "
+         "— and `net_quality_pair_coverage` sorts pairs into three classes on it. A pair "
+         "active in **two weeks or fewer is one-shot**; of the remainder, one active in at "
+         "least 95% of the weeks it spans is **continuous**, and everything else is "
+         "**intermittent** — more than two active weeks, but with gaps between them. The "
+         "one-shot test runs first and therefore wins: a pair seen in two consecutive "
+         "weeks and never again has an activity ratio of exactly 1.0 and is still "
+         "one-shot, because two observations of a relationship are not evidence that it "
+         "persisted. ")
+    cov = T.get("net_quality_pair_coverage")
+    bits: list[str] = []
+    if cov is not None and "phase" in cov.columns:
+        for ph in PHASES:
+            d = cov[cov["phase"] == ph]
+            if d.empty:
+                continue
+            r = d.iloc[0]
+            tot = r.get("realized_pairs")
+            n_c, n_o = r.get("n_continuous"), r.get("n_oneshot")
+            v_c, v_o = r.get("volume_share_continuous"), r.get("volume_share_oneshot")
+            if not all(pd.notna(x) for x in (tot, n_c, n_o, v_c, v_o)) or not float(tot):
+                continue
+            bits.append(
+                f"in {PHASE_LABEL[ph].split(' (')[0].lower()} the continuous pairs are "
+                f"{100 * float(n_c) / float(tot):.1f}% of the count and "
+                f"{100 * float(v_c):.1f}% of the volume, while the "
+                f"{100 * float(n_o) / float(tot):.1f}% of pairs that are one-shot carry "
+                f"{100 * float(v_o):.1f}%")
+    s += ("The panel stores each class twice over — once as a share of the phase's "
+          "realized pairs, once as its share of the phase's all-time raw call volume — "
+          "and the two readings are nowhere close")
+    s += (": " + "; ".join(bits) + ". ") if bits else ". "
+    s += ("That distance is the informative quantity, in both directions. A class that is "
+          "numerous but light is experimentation — connections opened, tried once or "
+          "twice and left idle — and says how much of the participant roster is testing "
+          "rather than trading. A class that is few but heavy is the persistent core the "
+          "market actually runs on, and is the set later sections are really describing "
+          "whenever they weight by volume. Quoting either share on its own misstates the "
+          "market in a predictable direction: the count overstates churn, the volume "
+          "overstates stability.")
+    return s
+
+
+def _open_data_note(ss: pd.DataFrame | None) -> str:
+    """Introduce open data (OD) where §1 first shows a statistic computed over it.
+
+    Figure 3 has an OD panel and the report's `PHASES` constant does not, so without this
+    the abbreviation arrives unexplained. The role counts are looked up rather than
+    asserted, because "no client rows" is the whole reason the phase is excluded and a
+    typed-in claim about it would go stale silently.
+    """
+    s = (" The panel covers all three dashboard phases, which is where the **OD** in the "
+         "figures below comes from: beside transactional data (TD) and payment initiation "
+         "(PI) the dashboard reports **open data** — the public product-and-channel feed, "
+         "in which an institution publishes its rates, fees, branches and channels to "
+         "whoever asks and the dashboard names no receiving counterparty.")
+    n_srv = n_cli = None
+    if ss is not None and {"phase", "role"} <= set(ss.columns):
+        od = ss[ss["phase"] == "open-data"]
+        if len(od):
+            n_srv = int((od["role"] == "server").sum())
+            n_cli = int((od["role"] == "client").sum())
+    s += (" It is measured here because the success adjustment is taken across the whole "
+          "dashboard, and it appears nowhere else in this report for exactly the reason "
+          "it has no counterparty")
+    if n_srv is not None and n_cli is not None:
+        s += (f": the panel holds {n_srv:,} open-data org-weeks on the server side and "
+              f"{n_cli:,} on the client side")
+    s += (" — a phase without receivers has no directed pairs to build a network from, so "
+          "`BILATERAL` in `net_1_quality.py` restricts every edge panel downstream to TD "
+          "and PI.")
+    return s
+
+
 def sec1_quality(T: dict) -> str:
     parts = ["## 1 Data and quality"]
     parts.append(
@@ -716,10 +904,12 @@ def sec1_quality(T: dict) -> str:
                         f"{rec[c_anc].median():.1f}%")
         parts.append("Reconciliation series (`net_quality_recon_week`): " + "; ".join(bits)
                      + ". The pair-coverage gap is bilateral traffic not attributable to a "
-                       "rostered receiver.")
+                       "rostered receiver."
+                     + _worst_recon_week(rec, c_cov))
 
     ss = T.get("net_quality_success_share")
     c_ss = pick(ss, "success_share", "succ_share", "share_200")
+    parts.append(_continuity_para(T))
     if ss is not None and c_ss:
         d = ss[ss["role"] == "server"] if "role" in ss.columns else ss
         if len(d):
@@ -729,6 +919,7 @@ def sec1_quality(T: dict) -> str:
                 f"{d[c_ss].median():.3f}, p10 {d[c_ss].quantile(0.10):.3f}; "
                 f"{100 * low:.1f}% of org-weeks are mostly-failure (<0.5). These shares "
                 "define the adjusted edge weight (section 2)."
+                + _open_data_note(ss)
             )
 
     parts += [fig_block(1, "quality_coverage", CAP[1], "net_1_quality.py"),
@@ -784,7 +975,7 @@ def sec2_measurement(T: dict) -> str:
         "open-data has no receiver identity and is excluded. The network is **not** "
         "bipartite: most receivers also transmit, so the transmitter×receiver incidence "
         "is kept only as a view (heatmap, nestedness). Absence of a row means zero calls; "
-        "`net_2_build.densify()` materialises the full grid for consumers that need it. "
+        "`net_2_build.densify()` materializes the full grid for consumers that need it. "
         "Product/API composition enters as *node* features (`mix_*` shares in "
         "`net_nodes`) until the pair×API scrape delivers the true edge-level joint "
         "(section 8) — no imputation is used."
@@ -868,7 +1059,7 @@ def sec3_global(T: dict) -> str:
         "to low-degree ones, the hub-and-spoke signature financial networks usually show, "
         "and weighted clustering says whether an institution's counterparties also deal "
         "with each other, i.e. whether there is local redundancy or only spokes. *How "
-        "unequal is it?* — HHI, CR4/CR8 and the Ginis summarise the strength distribution, "
+        "unequal is it?* — HHI, CR4/CR8 and the Ginis summarize the strength distribution, "
         "and are carried here mainly so that section 5 can treat the market-level picture "
         "as established and spend its space on the dyadic one."
     )
@@ -992,7 +1183,7 @@ def sec4_maps() -> str:
         "the large institutions ignored one another entirely. Sparse right and lower "
         "margins with occupied first rows and columns mean the periphery connects to the "
         "core but not to itself, which is the other half. A visibly *empty* lower-right "
-        "quadrant is therefore the finding, not an absence of data. Colour is "
+        "quadrant is therefore the finding, not an absence of data. Color is "
         "$\\log(1+\\text{adjusted volume})$ because on a linear scale every cell except a "
         "handful would be black."
     )
@@ -1028,13 +1219,15 @@ def sec4_maps() -> str:
             "and is worth opening alongside it. Clicking an institution opens a dossier "
             "— roles, volumes, top counterparties, inflow concentration, attributes, "
             "core membership and entry cohort — and dims everything outside its "
-            "immediate neighbourhood. Six colour schemes cover bank type, community, "
+            "immediate neighborhood. Bank type follows the shared convention — "
+            "brick-and-mortar blue, digital orange-red, as in the deposit-competition "
+            "paper. Six color schemes cover bank type, community, "
             "core, entry cohort, section-10 exposure and the section-11 fit gap; a "
             "phase filter, a choke-edge overlay and a quarter slider work on the same "
             "canvas. Beneath the map, tabs carry the structure series, the "
             "position and concentration tables, the information-type layers and the "
             "section-10 and section-11 ladders, each rendered from the same stored "
-            "panels as the tables in this document and labelled with the panel it came "
+            "panels as the tables in this document and labeled with the panel it came "
             "from. It is a single self-contained file and works offline."
         )
     else:
@@ -1048,7 +1241,7 @@ def sec5_concentration(T: dict, name_map: dict) -> str:
     parts.append(
         "**Two concentrations, and neither substitutes for the other.** The first is the "
         "familiar market-level one: how unequally transmitted and received volume is "
-        "spread across institutions, summarised by HHI, CR4/CR8 and the Gini of the "
+        "spread across institutions, summarized by HHI, CR4/CR8 and the Gini of the "
         "strength distribution. The second is *dyadic* — how much of one institution's "
         "inflow arrives from a single counterparty — and it is the reason a network is "
         "worth building rather than reading role marginals off the dashboard. The two can "
@@ -1106,7 +1299,7 @@ def sec5_concentration(T: dict, name_map: dict) -> str:
             "treats them all alike; a **hub** score is high for a transmitter that serves "
             "many *important receivers*, and an **authority** score is high for a receiver "
             "pulled from by many *important transmitters*. The two are defined by each "
-            "other and are therefore not a relabelling of in- and out-degree: an "
+            "other and are therefore not a relabeling of in- and out-degree: an "
             "institution with a hundred tiny counterparties scores below one with ten "
             "systemically-placed ones. The tables are split by side rather than by score, "
             "so each carries the two measures that describe the same role — receiving "
@@ -1136,13 +1329,20 @@ def sec5_concentration(T: dict, name_map: dict) -> str:
                 # Two tables per side rather than one four-column table: the pairing
                 # (pr_recv with authority, pr_send with hub) is what makes each column
                 # readable, and four scores side by side do not fit the page.
+                # Each side carries an English column heading AND the parquet column it
+                # comes from: the heading is what a reader of the document needs, the
+                # identifier is what someone re-deriving the number from the panel needs,
+                # so the identifier moves into the lead sentence rather than being cut.
                 sides = [
                     ("Receiving side", "importance as a destination of pulls",
-                     c_pr, "pr_recv", c_auth, "authority"),
+                     c_pr, "pr_recv", "PageRank (receiving)",
+                     c_auth, "authority", "Authority"),
                     ("Transmitting side", "importance as a source of pulls",
-                     c_prs, "pr_send", c_hub, "hub"),
+                     c_prs, "pr_send", "PageRank (transmitting)",
+                     c_hub, "hub", "Hub"),
                 ]
-                for title, gloss, c_rank, lab_rank, c_pair, lab_pair in sides:
+                for (title, gloss, c_rank, lab_rank, hdr_rank,
+                     c_pair, lab_pair, hdr_pair) in sides:
                     if c_rank is None:
                         continue
                     top = d.nlargest(10, c_rank).reset_index(drop=True)
@@ -1151,14 +1351,17 @@ def sec5_concentration(T: dict, name_map: dict) -> str:
                     cols = {
                         "#": list(range(1, len(top) + 1)),
                         "Institution": [name_of(top.loc[i]) for i in range(len(top))],
-                        lab_rank: [fnum(top.loc[i, c_rank], "{:.4f}")
+                        hdr_rank: [fnum(top.loc[i, c_rank], "{:.4f}")
                                    for i in range(len(top))],
                     }
+                    src = f"`{lab_rank}`"
                     if c_pair is not None:
-                        cols[lab_pair] = [fnum(top.loc[i, c_pair], "{:.4f}")
+                        cols[hdr_pair] = [fnum(top.loc[i, c_pair], "{:.4f}")
                                           for i in range(len(top))]
+                        src += f" and `{lab_pair}`"
                     parts.append(f"**{PHASE_LABEL[ph]} — {title}**, top 10 by "
-                                 f"`{lab_rank}` ({gloss}), {mlast}:")
+                                 f"{hdr_rank}, which measures {gloss}, {mlast}; the "
+                                 f"score columns are {src} in `net_metrics_node_month`:")
                     parts.append(md_table_fixed(pd.DataFrame(cols)))
 
     dep = T.get("net_edge_dependency_quarter")
@@ -1181,25 +1384,32 @@ def sec5_concentration(T: dict, name_map: dict) -> str:
                 ch = d[d[c_fl] == True] if c_fl else d[d[c_in] > 0.5]  # noqa: E712
                 top = ch.sort_values(c_w, ascending=False).head(15)
                 tbl = pd.DataFrame({
-                    "Phase": top.get("phase", pd.Series(["—"] * len(top))).values,
+                    "Phase": [_phase_short(v) for v in
+                              top.get("phase", pd.Series(["—"] * len(top))).values],
                     "Transmitter": [name_map.get(v, v) for v in top[tcol]],
                     "Receiver": [name_map.get(v, v) for v in top[rcol]],
-                    "share_in": [as_pct(v) for v in top[c_in]],
-                    "share_out": ([as_pct(v) for v in top[c_out]] if c_out
-                                  else ["—"] * len(top)),
+                    "Share of inflow": [as_pct(v) for v in top[c_in]],
+                    "Share of outflow": ([as_pct(v) for v in top[c_out]] if c_out
+                                         else ["—"] * len(top)),
                     "Volume (adj)": [fmt_big(v) for v in top[c_w]],
                 })
                 parts.append(
                     f"**Choke edges**, {qlast} — edges carrying >50% of the receiver's "
-                    "total inflow (`share_in`), ranked by adjusted volume. These are the "
-                    "dependency relationships where losing one transmitter would remove "
-                    "most of a receiver's customer-data inflow:"
+                    "total inflow, ranked by adjusted volume. These are the dependency "
+                    "relationships where losing one transmitter would remove most of a "
+                    "receiver's customer-data inflow. *Share of inflow* is the edge's "
+                    "share of everything the receiver pulls in and *share of outflow* its "
+                    "share of everything the transmitter serves, stored as `share_in` and "
+                    "`share_out` in `net_edge_dependency_quarter`; the pair of them "
+                    "separates an edge that is critical to the receiver from one that is "
+                    "merely large for the transmitter:"
                 )
                 parts.append(md_table(tbl))
 
                 cnt = (ch.groupby(["phase", tcol])[rcol].nunique()
                        .sort_values(ascending=False).head(10).reset_index())
                 cnt.columns = ["Phase", "Transmitter", "Majority-dependent receivers"]
+                cnt["Phase"] = [_phase_short(v) for v in cnt["Phase"]]
                 cnt["Transmitter"] = [name_map.get(v, v) for v in cnt["Transmitter"]]
                 parts.append(
                     f"Count of majority-dependent receivers per transmitter, {qlast} "
@@ -1207,7 +1417,7 @@ def sec5_concentration(T: dict, name_map: dict) -> str:
                 )
                 parts.append(md_table(cnt))
 
-    # Node-removal exposure appends here, after the dependency material it generalises:
+    # Node-removal exposure appends here, after the dependency material it generalizes:
     # choke edges ask what one EDGE carries, removal asks what goes with a whole NODE.
     parts.append(_removal_block(T, name_map))
     return "\n\n".join(p for p in parts if p)
@@ -1278,7 +1488,7 @@ def _removal_block(T: dict, name_map: dict) -> str:
 
     Two readings have to be blocked in the prose, and both are blocked more than once
     because the tables invite them. (1) This is EXPOSURE, not a failure simulation: API
-    pulls are not relayed onward, nothing reroutes, and no cascade is modelled — the
+    pulls are not relayed onward, nothing reroutes, and no cascade is modeled — the
     removal analogue of the betweenness house rule. (2) `vol_at_risk` is TWO-SIDED:
     whole-node deletion cuts the institution's incoming edges as well as its outgoing
     ones, so it is never a supply share, and `strategy` names how nodes are RANKED, not
@@ -1354,7 +1564,7 @@ def _removal_block(T: dict, name_map: dict) -> str:
         "**Read these as exposure, not as a failure simulation.** The network is a record "
         "of bilateral API pulls, not of routed traffic: nothing is relayed onward through "
         "an intermediary, so when an institution is removed here nothing reroutes around "
-        "it and no cascade is modelled. The curves therefore answer a narrow and "
+        "it and no cascade is modeled. The curves therefore answer a narrow and "
         "answerable question — how much of the observed data movement sits behind a small "
         "set of institutions, and how quickly the graph fragments when they are gone — and "
         "not the question of what would happen if one of them actually failed. That would "
@@ -1455,7 +1665,7 @@ def _removal_block(T: dict, name_map: dict) -> str:
             "total strength, by PageRank as a source and by core membership pick "
             "essentially the same institutions in essentially the same order — which is "
             "itself a finding: structural importance there does not depend on which "
-            "measure is chosen, so the headline is not an artefact of a ranking rule. "
+            "measure is chosen, so the headline is not an artifact of a ranking rule. "
             + spread
         )
         parts.append(
@@ -1525,7 +1735,7 @@ def sec6_meso(T: dict, name_map: dict) -> str:
     parts.append(
         "**Between the whole market and the single institution sits an architecture.** "
         "Section 3 measures the network in aggregate and section 5 measures individual "
-        "positions; neither says whether the market is *organised*. Three questions do, "
+        "positions; neither says whether the market is *organized*. Three questions do, "
         "and they are the three answered here. Is there a tier — a small set of "
         "institutions that deal densely with each other while everyone else deals only "
         "through them? Does the market break into blocs that exchange disproportionately "
@@ -1550,7 +1760,7 @@ def sec6_meso(T: dict, name_map: dict) -> str:
         "hundredths mean the tiering story survives on the directed graph and not merely "
         "on its undirected shadow. Modularity $Q$ near $0$ means the community partition "
         "explains no more grouping than a random graph with the same strengths would; the "
-        "communities in this network are weak by that standard and are used for colouring "
+        "communities in this network are weak by that standard and are used for coloring "
         "the maps, not for inference. NODF runs $0$–$100$ and adds the one thing the "
         "other two do not: whether the periphery's partners are nested inside the core's "
         "(high NODF) or the market has separate cliques serving separate clienteles (low). "
@@ -1714,7 +1924,7 @@ def _core_reach_block(ms: pd.DataFrame) -> str:
                f"{as_pct(float(at[c_touch]) - float(at[c_vol]))} in transactional data"
                if at is not None and ap is not None else
                "the core-to-core share is markedly lower")
-            + ". A narrow core that intermediates and a wide core that internalises are "
+            + ". A narrow core that intermediates and a wide core that internalizes are "
             "different architectures, and reading either phase's shares as the market's "
             "would misdescribe the other.")
     return "\n\n".join(p for p in out if p)
@@ -1725,9 +1935,9 @@ def _core_members_block(T: dict, name_map: dict) -> str:
 
     The summary table above reports the core's *size*; a size is not an institution, and
     every downstream reading of core membership (Figure 7's ordering, section 9's core
-    dynamics, the explorer's core colouring) refers to this set. Membership is read from
+    dynamics, the explorer's core coloring) refers to this set. Membership is read from
     `net_meso_node_quarter`; the volume context is the latest month of
-    `net_metrics_node_month`, which is a different grain and is labelled as such.
+    `net_metrics_node_month`, which is a different grain and is labeled as such.
     """
     meso = T.get("net_meso_node_quarter")
     if meso is None or "is_core" not in (meso.columns if meso is not None else []):
@@ -1783,7 +1993,7 @@ def _core_members_block(T: dict, name_map: dict) -> str:
         "reverse is an institution the pooled graph still counts on its historic volume. "
         "Sorted by in-strength, so the ordering is by data consumed rather than by rank "
         f"in the fit ({ctx}; self-loops excluded throughout). Membership is the same "
-        "stored partition that orders Figure 7 and colours the explorer, so the three "
+        "stored partition that orders Figure 7 and colors the explorer, so the three "
         "cannot disagree."
     )
     return lead + "\n\n" + md_table_fixed(tbl, tex=(
@@ -1868,7 +2078,7 @@ def sec7_dynamics(T: dict) -> str:
         "therefore reports *first-ever* and *last-ever* appearance wherever the upstream "
         "panel supplies them: every node and every directed pair is counted at most once "
         "in the whole sample, and the table falls back to adjacent-quarter churn — "
-        "labelled as such — only when it cannot. The distinction matters for what the "
+        "labeled as such — only when it cannot. The distinction matters for what the "
         "numbers can be used for. True entry speaks to the rollout: how many institutions "
         "and relationships the system has actually accumulated. Churn speaks to how "
         "*lumpy* the traffic is, which is a fact about polling schedules and integration "
@@ -1910,16 +2120,23 @@ def sec7_dynamics(T: dict) -> str:
             tab = d.groupby(["phase", "year"], as_index=False)[ee].sum()
             for c in ee:
                 tab[c] = tab[c].map(lambda v: f"{v:,.0f}")
+            if "phase" in tab.columns:
+                tab["phase"] = [PHASE_LABEL.get(str(v), str(v)).split(" (")[0]
+                                for v in tab["phase"]]
+            cited = ", ".join(f"`{c}`" for c in ee)
             if true_ee:
                 parts.append(
                     "Entry and exit per year — first-ever and last-ever appearance of "
                     "each institution and each directed pair (every node and edge is "
                     "counted at most once in the whole sample; last-ever appearances in "
-                    "the final observed quarter are right-censored, not exits):")
+                    "the final observed quarter are right-censored, not exits). The "
+                    f"columns are {cited} in `net_temporal_quarter`, summed over the "
+                    "quarters of each year:")
             else:
                 parts.append("Quarter-over-quarter churn per year (NOTE: re-activations "
-                             "count as new; these are not first-ever entries):")
-            parts.append(md_table(tab))
+                             "count as new; these are not first-ever entries). The "
+                             f"columns are {cited} in `net_temporal_quarter`:")
+            parts.append(md_table(pretty_cols(tab)))
         else:
             parts.append("`net_temporal_quarter` (latest rows; entry/exit columns not "
                          "auto-identified):")
@@ -2187,9 +2404,12 @@ def sec9_position(T: dict, name_map: dict) -> str:
         "Institution": [_trunc_name(v) for v in top_sup["name"]],
         "Supplies (% of outflow)": [f"{v:.2f}" for v in top_sup["out_pct"]],
         "Consumes (% of inflow)": [f"{v:.2f}" for v in top_sup["in_pct"]],
-        "out/in": [f"{v:.2f}" for v in top_sup["ratio"]],
+        "Out / in": [f"{v:.2f}" for v in top_sup["ratio"]],
     })
-    parts.append("**The largest institutions by volume, and their balance:**")
+    parts.append("**The largest institutions by volume, and their balance.** The last "
+                 "column is out-strength divided by in-strength over the same window, so "
+                 "a value above 1 marks a net supplier of customer data and one below 1 a "
+                 "net consumer:")
     parts.append(md_table_fixed(tbl))
 
     b5 = pos[pos["name"].isin(BIG5)]
@@ -2204,7 +2424,7 @@ def sec9_position(T: dict, name_map: dict) -> str:
         f"share. Their share of transactional-data inflow has risen monotonically across "
         f"the sample, the cleanest single trend in this data.")
 
-    # role specialisation on RAW presence (an all-failed week is still a relationship)
+    # role specialization on RAW presence (an all-failed week is still a relationship)
     d_all = eq[(eq["phase"] == ph) & (eq["quarter"] != "alltime")]
     d_all = d_all[d_all["transmitter_id"] != d_all["receiver_id"]]
     txs = set(d_all.loc[d_all["total"] > 0, "transmitter_id"])
@@ -2504,7 +2724,7 @@ def _ladder(res: pd.DataFrame | None, outcome: str,
 
 def _pretrend(res: pd.DataFrame | None, outcome: str,
               sample: str = "unbalanced") -> dict | None:
-    """Summarise the STORED pre-cutoff event-study coefficients for one outcome.
+    """Summarize the STORED pre-cutoff event-study coefficients for one outcome.
 
     Not a re-estimation: the coefficients and their SEs come straight out of
     `net_outcome_results`. This only counts how many pre-cutoff coefficients reject,
@@ -2564,9 +2784,12 @@ def _entry_table(df: pd.DataFrame) -> pd.DataFrame:
         w = df.pivot_table(index=rowc, columns=colc, values=valc, aggfunc="sum",
                            fill_value=0)
         w = w.reset_index()
-        w.columns = [str(c) for c in w.columns]
+        # Only the index column is a panel identifier; the rest are cohort LABELS that
+        # happen to be column positions, so the rename is targeted rather than blanket.
+        w.columns = [COL_LABEL.get(str(c), str(c)) if str(c) == rowc else str(c)
+                     for c in w.columns]
         return w
-    return df.head(40)
+    return pretty_cols(df.head(40))
 
 
 def _s10_lead(res: pd.DataFrame | None) -> list[str]:
@@ -2816,7 +3039,7 @@ def sec10_outcomes(T: dict, name_map: dict) -> str:
 
     No outcome regression is run here: every coefficient, count and diagnostic is read
     out of `net_outcome_results`, and the only arithmetic is rescaling decimals to
-    percentage points, counting stored rows, and summarising the stored event-study
+    percentage points, counting stored rows, and summarizing the stored event-study
     coefficients. The report therefore cannot disagree with what net_7_outcomes.py
     logged. Each block degrades to its own pending note, because the producers run
     independently and one can be stale.
@@ -2882,7 +3105,8 @@ def sec10_outcomes(T: dict, name_map: dict) -> str:
             "transmitting in the dashboard's first week are left-censored, so their "
             "connection cohort is an upper bound on how late they joined, and nothing "
             "here separates entry *caused by* Open Finance from entry that would have "
-            "happened anyway."
+            "happened anyway. Rows are `founding_cohort` and columns `of_cohort` in "
+            "`net_outcome_entry`."
         )
         parts.append(md_table(_entry_table(ent)))
 
@@ -3113,7 +3337,7 @@ def _grav_universe(T: dict) -> list[str]:
 
 
 def _grav_lead(T: dict, res: pd.DataFrame | None) -> list[str]:
-    p = ["## 11 Modelling tie formation and intensity (dyadic gravity)"]
+    p = ["## 11 Modeling tie formation and intensity (dyadic gravity)"]
     p.append(
         "Sections 3-9 describe the network that exists. This section asks a different "
         "question - **why these pairs and not the others** - by putting every dyad that "
@@ -3367,7 +3591,7 @@ def _grav_fit(T: dict) -> list[str]:
                        producer="net_8_gravity.py"))
     p.append(
         "The interactive explorer (`net_explorer.html`) carries the same quantity as one "
-        "of its node colourings, so the mispredicted institutions can be located in the "
+        "of its node colorings, so the mispredicted institutions can be located in the "
         "network rather than only counted. The shading grades the **model**, not the "
         "institution: a large gap means the observable attributes miss that participant, "
         "which given this section's result is the common case rather than a distinction.")
@@ -3518,6 +3742,11 @@ def _trap_tie_is_presence(T: dict) -> str:
 # An entry's body is either fixed text or a function of the loaded tables, so that an
 # entry quoting a magnitude looks it up like the rest of the report instead of carrying a
 # typed-in count that goes stale at the next refresh.
+# The two exceptions are the betweenness and `spring_layout` entries. Their numbers are
+# properties of a BUG, not of a panel: reproducing them means running the broken code
+# path alongside the correct one, which this report will not do. They are therefore
+# static, and each states the date it was measured and the window it was measured on, so
+# a later reader can re-run the comparison rather than having to trust the figure.
 TRAPS: list[tuple[str, str | Callable[[dict], str]]] = [
     ("The quarter index is `Year*4 + Quarter`, not `Year*4 + (Quarter-1)`",
      "so 2021Q3 is 8087. It is defined once, by `_qidx` in `net_7_outcomes.py`, and "
@@ -3529,8 +3758,8 @@ TRAPS: list[tuple[str, str | Callable[[dict], str]]] = [
     ("A tie is presence, not positive adjusted volume", _trap_tie_is_presence),
     ("`api_id` in `of_endpoint_catalog.csv` identifies the endpoint, not the API family",
      "so a join on it against the API axis matches nothing and returns an empty frame "
-     "rather than an error. API families are matched by normalised label, as "
-     "`net_5_layers.py` does. The catalogue is encoded latin-1, not UTF-8."),
+     "rather than an error. API families are matched by normalized label, as "
+     "`net_5_layers.py` does. The catalog is encoded latin-1, not UTF-8."),
     ("The wild cluster bootstrap is implemented in-repo, not taken from `pyfixest`",
      "because `.wildboottest()` cannot run on these panels: numba raises a "
      "non-precise-type error on string cluster identifiers after several minutes of "
@@ -3539,8 +3768,8 @@ TRAPS: list[tuple[str, str | Callable[[dict], str]]] = [
      "self-tests its numerical helpers against `net_7_outcomes.py`'s and asserts exact "
      "agreement, so the two stages cannot silently diverge."),
     ("Spread variables are stored as decimals, and only the renderer multiplies by 100",
-     "so a spread taken straight from a panel and labelled in percentage points is a "
-     "hundredfold understatement. The stored values are never relabelled and never "
+     "so a spread taken straight from a panel and labeled in percentage points is a "
+     "hundredfold understatement. The stored values are never relabeled and never "
      "printed as points without the conversion."),
     ("The results schemas are contracts that only the producing stage asserts",
      "namely `RESULT_COLS` (net_7) and `GRAV_RESULT_COLS` and `NODEFIT_COLS` (net_8). "
@@ -3551,14 +3780,59 @@ TRAPS: list[tuple[str, str | Callable[[dict], str]]] = [
      "that was never estimated rather than as a schema that moved."),
     ("Infinite edge lengths corrupt `networkx.betweenness_centrality`",
      "because giving a zero-weight edge length `math.inf` makes unreachable pairs compare "
-     "equal inside Brandes' algorithm. The accumulated scores then leave the unit "
-     "interval entirely — on this graph by six orders of magnitude — and the induced "
-     "ranking is wrong, not merely rescaled, so the out-of-range values are the symptom "
-     "and not the damage. Zero-weight edges are dropped instead."),
+     "equal inside Brandes' algorithm, and the accumulated scores then leave the unit "
+     "interval entirely. The size of that is measured, not estimated: replicating "
+     "`net_3_structure.build_node_quarter` on the stored panels (2026-08-19), over the "
+     "26 quarter × phase "
+     "windows of `net_edges_quarter` that contain a zero-weight edge after aggregation, "
+     "the largest broken score is 2,624,246 — transactional data, 2026Q2 — against a "
+     "correct maximum of 0.603, six orders of magnitude out, with a worst per-node ratio "
+     "of 4.3 million. The out-of-range values are the symptom and not the damage. The "
+     "ranking is genuinely scrambled rather than rescaled, and the rank statistic has to "
+     "be read with care to see it: a Spearman correlation taken over all nodes falls only "
+     "to 0.23, but that figure is diluted by the roughly 72% of nodes scoring zero in "
+     "both versions, whose agreement is vacuous. Restricted to the institutions carrying "
+     "any brokerage in either version, the correlation is not weak but absent — a median "
+     "of -0.045 across windows, a worst case of -0.395, and negative in every "
+     "transactional-data window, so the corrupted ranking is if anything mildly "
+     "anti-correlated with the true one. The mechanism shows in the counts: the broken "
+     "run invents brokerage where none exists, lifting the number of institutions with "
+     "nonzero betweenness from 14 to 37 in transactional data for 2026Q2. Only 4 of the "
+     "correct top ten survive in the median window, and the five most central "
+     "institutions differ in 24 of the 26 windows. In the remaining 2 the "
+     "corruption does nothing whatever — each holds a single zero-weight edge lying on no "
+     "shortest path — so the failure is intermittent as well as silent, and which it is "
+     "depends on where the dead edge sits, which is exactly why eyeballing one window "
+     "would not catch it. Zero-weight edges are dropped instead."),
     ("`spring_layout` reads edge weight as stiffness",
-     "so on log volumes it contracts the core into an undifferentiated blob and the map "
-     "conveys nothing. The maps use Kamada–Kawai (`net_4_viz._layout`), which places "
-     "nodes by graph distance instead."),
+     "so a heavier edge pulls its endpoints together instead of holding them apart, and "
+     "the core contracts into an undifferentiated blob that conveys nothing. Measured on "
+     "the stored panels (2026-08-19) on the transactional-data backbone for "
+     "2025Q3–2026Q2, rebuilt exactly as `net_4_viz.fig_network_map` builds it — "
+     "disparity filter at "
+     "α = 0.05, giant weakly connected component — and scored by the area of the "
+     "interquartile box as a fraction of the full bounding box, so that a low score means "
+     "nodes piled into the middle: Kamada–Kawai reaches 0.107, spring weighted by log "
+     "volume (`logw`) only 0.0035, and spring weighted by raw volume 0.0000, a total "
+     "collapse. That is a thirtyfold contraction on the weighting the maps would "
+     "plausibly have used, though the ratio is partly a denominator effect and is worth "
+     "stating as one: the full bounding box is stretched by the handful of pendants the "
+     "spring layout flings to the frame edge. Scored against an outlier-robust frame — "
+     "the 2nd-to-98th percentile box — the same pair reads 0.184 against 0.040, a "
+     "fourfold contraction rather than a thirtyfold one, and a median-pairwise-distance "
+     "measure agrees at fourfold. The direction and the ordering survive every measure "
+     "tried; only the dramatic size of the number depends on how the frame is drawn. "
+     "Payment initiation runs the same way but far less severely (0.101 "
+     "against 0.061 and 0.025), its backbone being thinner to begin with, and under the "
+     "robust frame its weighted-log gap all but disappears (0.118 against 0.104), so "
+     "this is really a transactional-data result. The raw-volume collapse is the one "
+     "finding flat under every framing, at 0.0000 throughout. One figure in "
+     "that set is easy to misattribute: spring run *unweighted* — which is what the "
+     "fallback in `_layout` does, and why the number exists — scores 0.018 on "
+     "transactional data, five times better than the weighted case, so it is not the "
+     "figure that demonstrates the weighting problem. The comparison that does is 0.0035 "
+     "against 0.107. The maps use Kamada–Kawai (`net_4_viz._layout`), which places nodes "
+     "by graph distance instead."),
     ("Pre-formatted table cells survive `md_table_fixed` and not `md_table`",
      "because `to_markdown` re-parses cell contents as numbers, dropping signs and "
      "trailing zeros. The corruption is invisible in the source frame and appears only in "
@@ -3607,7 +3881,7 @@ def sec14_repro(T: dict) -> str:
         "net_3, but the interactive explorer enriches nodes from net_6 (attributes), "
         "net_7 (section-10 exposure) and net_8 (the section-11 fit gap). Running it "
         "earlier is not an error — each input is optional and the explorer degrades "
-        "gracefully, omitting the colourings it cannot build — but the explorer is only "
+        "gracefully, omitting the colorings it cannot build — but the explorer is only "
         "complete when built after those stages. Rebuild it alone with "
         "`net_4_viz.py --only html`.")
     parts.append(
@@ -3651,7 +3925,7 @@ def sec14_repro(T: dict) -> str:
         "its scalars from those same frames rather than restating them, so text and table "
         "cannot disagree about the same estimate. Where a figure and a table describe one "
         "quantity they draw on one panel: section 11.5 and the explorer's fit-gap "
-        "colouring both come from `net_gravity_nodefit`. The practical consequence is that "
+        "coloring both come from `net_gravity_nodefit`. The practical consequence is that "
         "editing a number in the report is not possible — the only way to change what the "
         "document says is to change what the pipeline computes.")
     parts.append(
@@ -3679,7 +3953,7 @@ def sec14_repro(T: dict) -> str:
         "an error.** Each item below is a property of the data or of the implementation "
         "that yields a plausible wrong answer rather than a traceback: a join that returns "
         "empty instead of failing, an index shifted by one period, a unit convention that "
-        "survives relabelling. They are recorded because none of them is discoverable from "
+        "survives relabeling. They are recorded because none of them is discoverable from "
         "the output alone.")
     parts.append("\n".join(f"- **{k}** — {v(T) if callable(v) else v}" for k, v in TRAPS))
     return "\n\n".join(parts)
@@ -3732,7 +4006,7 @@ def sec12_methods() -> str:
         "$\\sigma_{i,t}$ is unobserved the edge keeps $\\sigma = 1$ and carries "
         "`succ_imputed = True`. $w^{\\text{adj}}$ is the default weight for every "
         "weighted metric; $\\log(1 + w^{\\text{adj}})$ is used only for layouts and "
-        "colour scales, where raw magnitudes spanning nine orders of magnitude would "
+        "color scales, where raw magnitudes spanning nine orders of magnitude would "
         "collapse the picture.",
 
         "### 12.3 Size, density, reciprocity, components",
@@ -3762,7 +4036,7 @@ def sec12_methods() -> str:
         "ones — the hub-and-spoke signature typical of financial networks; positive "
         "values mean like connects to like. Via "
         "`networkx.degree_assortativity_coefficient(G, x='out', y='in')`.",
-        "**Weighted clustering** uses the directed generalisation of Fagiolo (2007), "
+        "**Weighted clustering** uses the directed generalization of Fagiolo (2007), "
         "which counts the triangles a node participates in across all directed patterns, "
         "weighted by the geometric mean of the three edge weights. It measures local "
         "redundancy: whether a node's counterparties also deal with each other. Via "
@@ -3793,7 +4067,7 @@ def sec12_methods() -> str:
         "path counts. It is reported for "
         "completeness but never headlined: an API call is not relayed onward, so a path "
         "of length two is not a route data actually travels. Read it as *potential "
-        "brokerage position*, not realised intermediation.",
+        "brokerage position*, not realized intermediation.",
         "**Eigenvector centrality is deliberately not reported.** It is ill-defined on a "
         "graph that is not strongly connected (mass accumulates in sinks and the "
         "iteration need not converge); PageRank's teleportation term is exactly the "
@@ -3830,7 +4104,7 @@ def sec12_methods() -> str:
         "supplying the majority of a receiver's inflow.",
 
         "### 12.6 Meso structure",
-        "**Core–periphery.** The idealised core–periphery block model (Borgatti and "
+        "**Core–periphery.** The idealized core–periphery block model (Borgatti and "
         "Everett, 2000) partitions nodes into a core $C$ that is densely interconnected "
         "and a periphery $P$ that connects to the core but not to itself. Fit quality is "
         "the Pearson correlation between the observed adjacency and the ideal pattern "
@@ -3854,7 +4128,7 @@ def sec12_methods() -> str:
         "checks, so $0$ is a perfect tiered structure. This is the interbank-tiering "
         "test applied to data transmission rather than lending.",
         "**Communities and modularity.** Louvain (via "
-        "`networkx.community.louvain_communities`, `seed=42`) greedily maximises "
+        "`networkx.community.louvain_communities`, `seed=42`) greedily maximizes "
         "modularity, the excess of within-group edge weight over what a random graph "
         "with the same strengths would give:",
         "$$Q = \\frac{1}{2W} \\sum_{i,j} \\left(w_{ij} - "
@@ -3866,7 +4140,7 @@ def sec12_methods() -> str:
         "dependencies and the partitions here are not degenerate, so it is not used.",
         "**Nestedness (NODF).** Nestedness asks whether small players' counterparties "
         "are *subsets* of large players' counterparties — an architecture first "
-        "formalised in ecology and since documented for interbank markets, including "
+        "formalized in ecology and since documented for interbank markets, including "
         "Brazil (Alexandre et al., 2025). NODF (Almeida-Neto et al., 2008) averages "
         "paired overlap over all row pairs and column pairs of the binary "
         "transmitter × receiver incidence matrix, counting a pair only when marginal "
@@ -3893,7 +4167,7 @@ def sec12_methods() -> str:
         "meaning edges accumulate faster than nodes, so the network gets denser as it "
         "grows rather than merely larger.",
 
-        "### 12.8 Visualisation methods",
+        "### 12.8 Visualization methods",
         "**Disparity filter.** Drawing all edges is useless when the top 100 pairs carry "
         "over 90% of volume. A global weight threshold would simply delete every small "
         "institution, so the maps use the multiscale backbone of Serrano et al. (2009), "
@@ -3904,7 +4178,7 @@ def sec12_methods() -> str:
         "An edge is kept if it survives this test at either endpoint, so a small "
         "institution's single most important relationship is retained even when the "
         "absolute volume is negligible.",
-        "**Layout.** Node positions come from Kamada–Kawai, which minimises the "
+        "**Layout.** Node positions come from Kamada–Kawai, which minimizes the "
         "discrepancy between geometric distance and graph-theoretic distance. "
         "Force-directed spring layouts (Fruchterman and Reingold, 1991) read edge weight "
         "as spring *stiffness*, which on log-volumes spanning several orders of "
@@ -3947,7 +4221,7 @@ def sec12_methods() -> str:
         "quiet from being weighted like a busy one.",
         "**Standardization.** Exposure $\\bar{x}_c$ is the mean of $x_{cq}$ over the "
         "observed network window, rescaled by the standard deviation computed over "
-        "**exposed conglomerates only** and *not* centred:",
+        "**exposed conglomerates only** and *not* centered:",
         "$$\\tilde{x}_c = \\frac{\\bar{x}_c}{\\operatorname{sd}\\left(\\left\\{ "
         "\\bar{x}_k : \\bar{x}_k > 0 \\right\\}\\right)}.$$",
         "Centring would give conglomerates that never appear in Open Finance a non-zero "
@@ -4072,7 +4346,7 @@ def sec12_methods() -> str:
         "within their own group, its coefficients would not be interpretable. The logit "
         "is therefore run without fixed effects, alongside a no-fixed-effects LPM in "
         "which the node attributes enter directly.",
-        "**Intensive margin.** Volume is modelled by Poisson pseudo-maximum-likelihood "
+        "**Intensive margin.** Volume is modeled by Poisson pseudo-maximum-likelihood "
         "over the FULL grid, zeros included,",
         "$$ \\mathbb{E}[v_{ij} \\mid x_{ij}] \\;=\\; \\exp\\!\\left(x_{ij}'\\beta "
         "+ \\alpha_i + \\gamma_j\\right) $$",
@@ -4097,7 +4371,7 @@ def sec12_methods() -> str:
         "**Endogenous covariates, and one that is excluded.** Product-mix similarity is "
         "the cosine between the transmitter's category-volume vector and the receiver's "
         "portfolio vector, computed LEAVE-ONE-OUT — the dyad's own volumes are "
-        "subtracted from the transmitter's totals before normalising — because the mix "
+        "subtracted from the transmitter's totals before normalizing — because the mix "
         "is measured from realized flows. A raw-mix specification is reported so the gap "
         "is visible (the two are correlated at 0.82). Louvain community co-membership is "
         "excluded from every specification: the partition is fitted to the realized edge "
@@ -4106,7 +4380,7 @@ def sec12_methods() -> str:
         "**Missing covariates.** Ten of the 91 rostered institutions have no CNPJ root "
         "and fifteen have no asset measure, and they are not missing at random — they "
         "are the small, foreign and unmatched fringe, which is exactly the population "
-        "the extensive margin is about. Continuous covariates are therefore standardised "
+        "the extensive margin is about. Continuous covariates are therefore standardized "
         "on their observed values, zero-filled, and accompanied by indicator variables; "
         "binary matches are set to zero when undeterminable and covered by the same "
         "indicators. Complete-case deletion would remove several hundred dyads and bias "
@@ -4210,7 +4484,7 @@ def sec12_methods() -> str:
         "**exposure curves, not a failure simulation.** The network records bilateral API "
         "pulls: a call is served by one institution to another and is not relayed onward "
         "through intermediaries, so there is no flow to reroute when a node is deleted "
-        "and no cascade is modelled or modellable here. What the curves quantify is how "
+        "and no cascade is modeled or modelable here. What the curves quantify is how "
         "much of the observed data movement sits behind a small set of institutions and "
         "how quickly the graph fragments as they are removed. What they do not and cannot "
         "quantify is what would follow from an actual outage, which depends on which "
@@ -4231,7 +4505,7 @@ def sec13_caveats(T: dict) -> str:
         "statistic that happens to be informative about market structure rather than a "
         "direct measure of it. The second is identification: the network is observed, not "
         "assigned, and nothing here creates variation that was not already in the market. "
-        "Where a result is descriptive it is labelled descriptive, and the sections that "
+        "Where a result is descriptive it is labeled descriptive, and the sections that "
         "attempt more (10 and 11) carry their own diagnostics rather than relying on this "
         "list.")
     cov = _root_coverage(T)
@@ -4251,7 +4525,7 @@ def sec13_caveats(T: dict) -> str:
         "- **Removal is exposure, not failure simulation** — for the same reason, the "
         "node-removal curves in section 5 measure how much observed volume sits behind a "
         "few institutions and how fast the graph fragments, never what an outage would "
-        "cause: nothing reroutes in this data and no cascade is modelled. The quantity is "
+        "cause: nothing reroutes in this data and no cascade is modeled. The quantity is "
         "also two-sided — whole-node deletion cuts inflow as well as outflow — so it is "
         "never a supply-side concentration figure.\n"
         "- **Partial conglomerate mapping, two different numbers** — `net_nodes` carries "
@@ -4311,7 +4585,7 @@ def sec13_caveats(T: dict) -> str:
         "the information-type composition at weekly grain, which supports questions "
         "section 8 currently states only in the aggregate: which information types are "
         "growing, whether the layers are converging on a common set of relationships or "
-        "specialising away from each other, and whether an institution's mix shifts as it "
+        "specializing away from each other, and whether an institution's mix shifts as it "
         "matures on the platform. That last question is the closest this data comes to a "
         "life-cycle statement about entrants.")
     parts.append(

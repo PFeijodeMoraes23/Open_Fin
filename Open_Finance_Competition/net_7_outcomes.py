@@ -87,6 +87,11 @@ import matplotlib        # noqa: E402
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
+# Bank-type colors and words are defined once, in net_4_viz, and match the sibling
+# Deposit Competition paper; see the comment there before changing either. Same
+# same-directory import pattern net_8_gravity.py uses to borrow numerics from here.
+from net_4_viz import BD_COLOR, BD_NAME, GRAY  # noqa: E402
+
 PROC = paths.PROCESSED
 EGAN = paths.OPEN_FINANCE / "BCB" / "Egan_et_al_2025_Rep" / "processed"
 FIG = paths.OPEN_FINANCE / "Drafts" / "Open_Finance_Competition" / "figures"
@@ -997,19 +1002,19 @@ def fig_event_study(res: pd.DataFrame) -> None:
     """n16 — beta_k with 95% CI for both headline outcomes."""
     fig, axes = plt.subplots(2, 1, figsize=(10.5, 8.0), sharex=True)
     panels = [("log_dep", "log deposits", OKABE[0]),
-              ("spread_ann_a4", "spread_ann_a4 (annualized, a4)", OKABE[3])]
+              ("spread_ann_a4", "annualized deposit spread", OKABE[3])]
     for ax, (ycol, lab, col) in zip(axes, panels):
         s = res[(res["block"] == "eventstudy") & (res["spec"] == "unbalanced")
                 & (res["outcome"] == ycol)].sort_values("quarter")
         if s.empty:
-            ax.text(0.5, 0.5, f"no estimates for {ycol}", ha="center", va="center",
+            ax.text(0.5, 0.5, f"No estimates for {ycol}", ha="center", va="center",
                     transform=ax.transAxes)
             continue
         x = s["quarter"].to_numpy(dtype=float)
         scale = 100.0 if ycol.startswith("spread") else 1.0   # decimals -> pp
         ax.errorbar(x, s["beta"] * scale, yerr=1.96 * s["se"] * scale, fmt="o", ms=4,
                     lw=1.1, capsize=2, color=col, ecolor=col, alpha=0.9,
-                    label="unbalanced (headline)")
+                    label="Unbalanced (headline)")
         # Overlay the balanced variant: the deposit path is composition-sensitive, and
         # showing only the unbalanced series invites reading entry as an effect.
         b = res[(res["block"] == "eventstudy") & (res["spec"] == "ge4pre_ge4post")
@@ -1018,7 +1023,7 @@ def fig_event_study(res: pd.DataFrame) -> None:
             ax.errorbar(b["quarter"].to_numpy(dtype=float) + 0.18, b["beta"] * scale,
                         yerr=1.96 * b["se"] * scale, fmt="o", ms=4, lw=1.0, capsize=2,
                         mfc="white", color="0.35", ecolor="0.55", alpha=0.85,
-                        label=">=4 pre & >=4 post quarters")
+                        label="At least 4 pre and 4 post quarters")
         ax.legend(fontsize=7.5, loc="upper left", framealpha=0.9)
         ax.axhline(0, color="0.3", lw=0.9)
         ax.axvline(CUT21 - 0.5, color=OKABE[1], lw=1.4, ls="--")
@@ -1026,18 +1031,19 @@ def fig_event_study(res: pd.DataFrame) -> None:
                     color=OKABE[1], xytext=(4, -12), textcoords="offset points")
         ax.plot([ES_REF], [0.0], marker="D", ms=7, mfc="white", mec="0.25", mew=1.2,
                 zorder=5)
-        ax.annotate(f"reference {_qlabel(ES_REF)}", (ES_REF, 0.0), fontsize=8,
+        ax.annotate(f"Reference {_qlabel(ES_REF)}", (ES_REF, 0.0), fontsize=8,
                     color="0.25", ha="right", xytext=(-8, 9),
                     textcoords="offset points")
         unit = " (pp)" if ycol.startswith("spread") else ""
         ax.set_ylabel(f"beta_k, {lab}{unit}")
-        ax.set_title(f"{lab} — coefficient on exposure x quarter (entity + quarter FE)")
+        head = f"{lab[:1].upper()}{lab[1:]} ({ycol})"
+        ax.set_title(f"{head} — coefficient on exposure x quarter (entity + quarter FE)")
     ticks = [q for q in range(ES_Q0, ES_Q1 + 1) if (q - ES_Q0) % 4 == 0]
     axes[-1].set_xticks(ticks)
     axes[-1].set_xticklabels([_qlabel(q) for q in ticks], rotation=45, ha="right")
-    axes[-1].set_xlabel("quarter")
-    fig.suptitle("n16 — network in-share exposure and deposit outcomes, quarter by "
-                 "quarter\ndescriptive: exposure is measured from 2023 onward; bands are "
+    axes[-1].set_xlabel("Quarter")
+    fig.suptitle("n16 — Network in-share exposure and deposit outcomes, quarter by "
+                 "quarter\nDescriptive: exposure is measured from 2023 onward; bands are "
                  "asymptotic +/-1.96 cluster SE, which over-reject at this cluster count",
                  fontsize=11)
     fig.tight_layout()
@@ -1058,14 +1064,15 @@ def fig_position_outcomes(p: pd.DataFrame) -> None:
     g["delta"] = g["post"] - g["pre"]
 
     fig, ax = plt.subplots(figsize=(9.0, 5.4))
-    for bt, col in (("B", OKABE[3]), ("D", OKABE[0])):
+    for bt in ("B", "D"):
         s = g[g["bank_type"] == bt]
-        ax.scatter(s["expo_in_z"], s["delta"], s=26, color=col, alpha=0.55,
-                   label=f"{bt} (n={len(s)})")
+        ax.scatter(s["expo_in_z"], s["delta"], s=26, color=BD_COLOR[bt], alpha=0.55,
+                   label=f"{bt} ({BD_NAME[bt]}, n={len(s)})")
     s = g[g["bank_type"].isna()]
     if len(s):
-        ax.scatter(s["expo_in_z"], s["delta"], s=22, color="0.6", alpha=0.5,
-                   label=f"unclassified (n={len(s)})")
+        # GRAY is "#999999", which is exactly what matplotlib's "0.6" resolved to.
+        ax.scatter(s["expo_in_z"], s["delta"], s=22, color=GRAY, alpha=0.5,
+                   label=f"Unclassified (n={len(s)})")
 
     # Binned means: the unexposed mass is its own bin, positives split into quintiles.
     bins = [("expo = 0", g[g["expo_in_z"] <= 0])]
@@ -1081,7 +1088,7 @@ def fig_position_outcomes(p: pd.DataFrame) -> None:
     bx = [float(v["expo_in_z"].mean()) for _, v in bins if len(v)]
     by = [float(v["delta"].mean()) for _, v in bins if len(v)]
     ax.plot(bx, by, marker="s", ms=8, lw=1.6, color=OKABE[2], zorder=6,
-            label=f"binned means ({len(bx)} bins)")
+            label=f"Binned means ({len(bx)} bins)")
 
     if len(g) >= 3 and g["expo_in_z"].nunique() > 1:
         b, a = np.polyfit(g["expo_in_z"], g["delta"], 1)
@@ -1098,9 +1105,10 @@ def fig_position_outcomes(p: pd.DataFrame) -> None:
         log.info("n17 guide slope %+.4f (all, n=%d) vs %+.4f (excl. most-exposed root) "
                  "— leverage-dominated, not an estimate", b, len(g), b2)
     ax.axhline(0, color="0.3", lw=0.8)
-    ax.set_xlabel("expo_in_z — mean 2023Q1-2026Q2 in-share, SD of exposed units")
-    ax.set_ylabel("change in log deposits\n(mean 2022Q1-2025Q4 - mean 2018Q1-2021Q2)")
-    ax.set_title("n17 — network in-share and the pre->post change in deposits "
+    ax.set_xlabel("Network in-share exposure (z-scored, expo_in_z) — mean "
+                  "2023Q1-2026Q2 in-share, SD of exposed units")
+    ax.set_ylabel("Change in log deposits\n(mean 2022Q1-2025Q4 - mean 2018Q1-2021Q2)")
+    ax.set_title("n17 — Network in-share and the pre->post change in deposits "
                  "(descriptive association)")
     ax.legend(fontsize=8)
     fig.tight_layout()

@@ -47,6 +47,7 @@ from linearmodels.panel import PanelOLS  # noqa: E402
 import matplotlib  # noqa: E402
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
+from matplotlib.patches import Patch  # noqa: E402
 
 import analysis_3_institution_did as a3  # noqa: E402
 import analysis_7_falsification as a7  # noqa: E402
@@ -60,6 +61,21 @@ def _qidx(anomes):
 CUT21 = _qidx(202109)      # 2021Q3
 CUT23 = _qidx(202303)      # 2023Q1
 PLACEBO18 = _qidx(201809)  # 2018Q3
+
+# ---- bank-type colors: a cross-paper contract, not a local palette choice ----
+# B (brick-and-mortar / incumbent) is BLUE and D (digital) is ORANGE-RED, exactly
+# as the sibling papers color them: Egan_et_al_2025_Rep/desc_2.py defines
+# B_COLOR = "#1565C0" / D_COLOR = "#E64A19", and Open_Finance_Competition/
+# net_4_viz.py carries the same pair as module-level BD_COLOR/BD_NAME. A reader
+# holding these papers side by side must never see blue mean "incumbent" in one
+# and "digital" in another, so do NOT "fix" these back to the old, reversed
+# #D55E00 / #0072B2 pair this file used to carry.
+# They are repeated here rather than imported because Open_Finance_Debt has no
+# code dependency on Open_Finance_Competition -- the arrow runs the other way
+# (net_4_viz.py puts Open_Finance_Debt on sys.path) -- and importing net_4_viz
+# would pull pyvis/networkx in, and mutate sys.path, for two dict literals.
+BD_COLOR = {"B": "#1565C0", "D": "#E64A19"}
+BD_NAME = {"B": "brick-and-mortar", "D": "digital"}
 log = logging.getLogger("inst_usage")
 
 
@@ -280,9 +296,10 @@ def _delay_figure(d):
     for axi, (ycol, ylab) in zip(ax, [("tail", "E–H tail (≈90+ days), %"),
                                       ("deep", "deep H (≈>180 days), %")]):
         sub = agg.dropna(subset=[ycol, "usage"])
-        for bt_lab, col in [("B", "#D55E00"), ("D", "#0072B2")]:
+        for bt_lab in ("B", "D"):
             s = sub[sub["bt"] == bt_lab]
-            axi.scatter(s["usage"], s[ycol], s=32, color=col, alpha=0.75, label=f"{bt_lab} (n={len(s)})")
+            axi.scatter(s["usage"], s[ycol], s=32, color=BD_COLOR[bt_lab], alpha=0.75,
+                        label=f"{bt_lab} ({BD_NAME[bt_lab]}, n={len(s)})")
         if len(sub) >= 3:                     # overall linear guide + correlation
             b, a = np.polyfit(sub["usage"], sub[ycol], 1)
             xs = np.linspace(sub["usage"].min(), sub["usage"].max(), 20)
@@ -302,7 +319,9 @@ def _figures(d):
     raw = ow.groupby("organisation")["total"].sum().rename("raw").reset_index()
     c = us[["organisation", "usage_receiver_share"]].merge(raw, on="organisation", how="left").dropna()
     fig, ax = plt.subplots(1, 2, figsize=(11, 4.2))
-    ax[0].scatter(c["raw"] / 1e9, c["usage_receiver_share"], s=18, color="#0072B2", alpha=0.7)
+    # neutral gray: this panel pools ALL institutions, so it must not wear a
+    # color that means "B" in the bank-type panel beside it.
+    ax[0].scatter(c["raw"] / 1e9, c["usage_receiver_share"], s=18, color="#666666", alpha=0.7)
     for _, r in c.nlargest(4, "usage_receiver_share").iterrows():
         ax[0].annotate(str(r["organisation"])[:10], (r["raw"] / 1e9, r["usage_receiver_share"]),
                        fontsize=7, xytext=(3, 3), textcoords="offset points")
@@ -313,10 +332,11 @@ def _figures(d):
     bt = bank_type_map()
     us["cnpj_root"] = us["cnpj_root"].astype(str).str.replace(r"\D", "", regex=True).str.zfill(8).str[:8]
     us["bank_type"] = us["cnpj_root"].map(bt)
-    for bt_lab, col in [("B", "#D55E00"), ("D", "#0072B2")]:
+    for bt_lab in ("B", "D"):
         v = us[us["bank_type"] == bt_lab]["usage_receiver_share"].dropna()
         if len(v):
-            ax[1].hist(v, bins=15, alpha=0.55, label=f"{bt_lab} (n={len(v)})", color=col)
+            ax[1].hist(v, bins=15, alpha=0.55, color=BD_COLOR[bt_lab],
+                       label=f"{bt_lab} ({BD_NAME[bt_lab]}, n={len(v)})")
     ax[1].set_xlabel("receiver-usage share"); ax[1].set_ylabel("institutions")
     ax[1].set_title("OF usage by bank type (B vs D)"); ax[1].legend(fontsize=8); ax[1].grid(alpha=0.3)
     fig.tight_layout(); fig.savefig(OUT / "a12_usage_validation.png", bbox_inches="tight", dpi=130)
@@ -324,10 +344,15 @@ def _figures(d):
     # separate B/D file referenced in the block (reuse the same 2-panel image name split)
     fig2, ax2 = plt.subplots(figsize=(7.5, 4))
     top = us.dropna(subset=["usage_receiver_share"]).nlargest(12, "usage_receiver_share")
-    colors = top["bank_type"].map({"B": "#D55E00", "D": "#0072B2"}).fillna("0.6")
+    colors = top["bank_type"].map(BD_COLOR).fillna("0.6")
     ax2.barh(top["organisation"].astype(str).str[:18], top["usage_receiver_share"], color=colors)
     ax2.invert_yaxis(); ax2.set_xlabel("receiver-usage share")
-    ax2.set_title("Top OF data-receivers (blue=D digital, orange=B brick-mortar)")
+    ax2.set_title("Top OF data-receivers by refined usage share")
+    # the legend decodes the colors, so the title does not have to
+    handles = [Patch(color=BD_COLOR[b], label=f"{b} ({BD_NAME[b]})") for b in ("B", "D")]
+    if top["bank_type"].isna().any():
+        handles.append(Patch(color="0.6", label="unmatched"))
+    ax2.legend(handles=handles, fontsize=8, loc="lower right")
     ax2.grid(alpha=0.3, axis="x")
     fig2.tight_layout(); fig2.savefig(OUT / "a12_usage_bd.png", bbox_inches="tight", dpi=130)
     plt.close(fig2)

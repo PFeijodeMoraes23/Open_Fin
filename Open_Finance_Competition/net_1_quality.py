@@ -43,7 +43,7 @@ Outputs (processed/, dual CSV+Parquet via atomic_write_outputs):
     net_quality_flags           date, phase, flag, reason
 
 Figures (Drafts/Open_Finance_Competition/figures/):
-    n1_quality_coverage.png     cumulative realized pairs; weekly reconciliation series
+    n1_quality_coverage.png     cumulative realized pairs (fill curve)
     n2_quality_continuity.png   activity-ratio histogram; count/volume shares by class
     n3_quality_success.png      national success share + p10 band; failure rug marks
     n4_quality_semantic_mix.png TD volume by semantic category, bad weeks shaded
@@ -110,9 +110,9 @@ def _setup_logging() -> None:
 
 
 def _load(name: str) -> pd.DataFrame:
-    """Load a processed panel (parquet preferred) and normalise `date` to ISO strings.
+    """Load a processed panel (parquet preferred) and normalize `date` to ISO strings.
 
-    Same normalisation as check_of_consistency._load: without it, join keys written by
+    Same normalization as check_of_consistency._load: without it, join keys written by
     different scripts (datetime.date vs str) silently fail to overlap.
     """
     for ext in (".parquet", ".csv"):
@@ -442,10 +442,14 @@ def self_loop_audit(pair: pd.DataFrame, pt: pd.DataFrame) -> None:
 # Figures
 # ---------------------------------------------------------------------------
 
-def fig_coverage(pt: pd.DataFrame, recon: pd.DataFrame) -> None:
-    fig, axes = plt.subplots(1, 2, figsize=(11, 4.4))
+def fig_coverage(pt: pd.DataFrame) -> None:
+    """Cumulative realized-pair fill curve, both bilateral phases overlaid.
 
-    ax = axes[0]
+    The weekly reconciliation series that used to share this figure is still computed
+    and stored in net_quality_recon_week; it is simply no longer drawn.
+    """
+    fig, ax = plt.subplots(figsize=(5.8, 4.4))
+
     for ph in BILATERAL:
         tp = pt[pt["phase"] == ph]
         fills = (tp.groupby("first_date").size().sort_index().cumsum())
@@ -453,39 +457,9 @@ def fig_coverage(pt: pd.DataFrame, recon: pd.DataFrame) -> None:
         ax.step(x, fills.values, where="post", color=PH_COLORS[ph], lw=2,
                 label=f"{PH_ABBR[ph]} ({fills.iloc[-1]:,} pairs)")
     ax.set_title("Cumulative realized pairs (fill curve)")
-    ax.set_xlabel("week of the pair's first appearance")
-    ax.set_ylabel("distinct transmitter→receiver pairs")
+    ax.set_xlabel("Week of the pair's first appearance")
+    ax.set_ylabel("Distinct transmitter→receiver pairs")
     ax.legend(fontsize=8, loc="upper left")
-    _date_axis(ax)
-
-    ax = axes[1]
-    for ph in BILATERAL:
-        r = recon[(recon["phase"] == ph) & recon["pair_coverage_pct"].notna()] \
-            .sort_values("date")
-        x = pd.to_datetime(r["date"])
-        ax.plot(x, r["pair_coverage_pct"], color=PH_COLORS[ph], lw=1.6,
-                label=f"{PH_ABBR[ph]} pair coverage")
-    for ph in ["transactional-data", "payment-initiation", "open-data"]:
-        r = recon[(recon["phase"] == ph) & recon["anchor_pct"].notna()].sort_values("date")
-        ax.plot(pd.to_datetime(r["date"]), r["anchor_pct"], color=PH_COLORS[ph], lw=1.2,
-                ls="--", alpha=0.8, label=f"{PH_ABBR[ph]} anchor")
-    ax.axhline(100, color="0.4", lw=0.8, ls=":")
-    # Everything reconciles to 100.000% bar one week, so matplotlib autoscales onto a
-    # "+1e2" offset axis whose ticks read like they are near zero. Pin the window and
-    # kill the offset: the point of the panel is that the lines sit ON the 100% line.
-    ax.set_ylim(99.9, 100.1)
-    ax.ticklabel_format(axis="y", useOffset=False, style="plain")
-    worst = recon.loc[recon["pair_coverage_pct"].idxmin()]
-    ax.annotate(f"{PH_ABBR[worst['phase']]} {worst['date']}\n"
-                f"{worst['pair_coverage_pct']:.3f}%",
-                xy=(pd.Timestamp(worst["date"]), worst["pair_coverage_pct"]),
-                xytext=(-6, 14), textcoords="offset points", fontsize=6.5,
-                color="#555555", ha="right",
-                arrowprops=dict(arrowstyle="-", color="#999999", lw=0.6))
-    ax.set_title("Weekly reconciliation (%) — note zoomed y-axis")
-    ax.set_xlabel("week")
-    ax.set_ylabel("% of reference total")
-    ax.legend(fontsize=7, ncol=2, loc="lower left")
     _date_axis(ax)
     _save(fig, "n1_quality_coverage.png")
 
@@ -501,8 +475,8 @@ def fig_continuity(pt: pd.DataFrame, cov: pd.DataFrame) -> None:
         ax.hist(tp["activity_ratio"], bins=40, histtype="step", lw=2,
                 color=PH_COLORS[ph], label=f"{PH_ABBR[ph]} ({len(tp):,} pairs)")
     ax.set_title("Pair activity ratio (n_weeks / span_weeks)")
-    ax.set_xlabel("activity ratio (1 = active every week between first and last)")
-    ax.set_ylabel("number of pairs")
+    ax.set_xlabel("Activity ratio (1 = active every week between first and last)")
+    ax.set_ylabel("Number of pairs")
     ax.legend(fontsize=8, loc="upper left")
 
     ax = axes[1]
@@ -518,7 +492,7 @@ def fig_continuity(pt: pd.DataFrame, cov: pd.DataFrame) -> None:
         ax.bar(x + (2 * i - 0.5) * width, vshare, width * 0.92, color=PH_COLORS[ph],
                alpha=0.55, hatch="//", label=f"{PH_ABBR[ph]} volume share")
     ax.set_xticks(x, CLASSES)
-    ax.set_xlabel("continuity class (continuous ≥0.95 activity ratio; one-shot ≤2 weeks)")
+    ax.set_xlabel("Continuity class (continuous ≥0.95 activity ratio; one-shot ≤2 weeks)")
     ax.set_ylabel("% of the phase's pairs / % of its volume")
     ax.set_ylim(0, 105)
     ax.set_title("Continuity classes: counts vs volume")
@@ -537,7 +511,7 @@ def fig_success(succ: pd.DataFrame, flags: pd.DataFrame) -> None:
         p10 = g.groupby("date")["success_share"].quantile(0.10).sort_index()
         x = pd.to_datetime(nat.index)
         c = PH_COLORS[ph]
-        ax.plot(x, nat["share"], color=c, lw=1.8, label="national (volume-weighted)")
+        ax.plot(x, nat["share"], color=c, lw=1.8, label="National (volume-weighted)")
         ax.plot(pd.to_datetime(p10.index), p10, color=c, lw=1.0, ls="--", alpha=0.8,
                 label="p10 across orgs")
         ax.fill_between(pd.to_datetime(p10.index), p10, 1.0, color=c, alpha=0.10)
@@ -547,12 +521,13 @@ def fig_success(succ: pd.DataFrame, flags: pd.DataFrame) -> None:
             trans = mtransforms.blended_transform_factory(ax.transData, ax.transAxes)
             ax.plot(pd.to_datetime(bad["date"]), np.full(len(bad), 0.03), "|",
                     color=OKABE[3], ms=9, mew=1.2, transform=trans,
-                    label="mostly-failure org-week")
+                    label="Mostly-failure org-week")
         ax.set_ylim(top=1.005)
-        ax.set_ylabel("success share\n(200 / (200+500))")
-        ax.set_title(f"{PH_ABBR[ph]} — weekly success share (server role)", fontsize=10)
+        ax.set_ylabel("Success share\n(200 / (200+500))")
+        name = f"{PH_ABBR[ph]} (open-data)" if ph == "open-data" else PH_ABBR[ph]
+        ax.set_title(f"{name} — weekly success share (server role)", fontsize=10)
         ax.legend(fontsize=7, loc="lower left", framealpha=0.9)
-    axes[-1].set_xlabel("week")
+    axes[-1].set_xlabel("Week")
     _date_axis(axes[-1])
     fig.suptitle("HTTP success share: national line, p10 org band, failure rug", y=1.0)
     _save(fig, "n3_quality_success.png")
@@ -573,10 +548,10 @@ def fig_semantic(sem: pd.DataFrame, flags: pd.DataFrame) -> None:
         # as another stack band next to the gray "misc" category.
         ax.axvspan(dd - pd.Timedelta(days=3.5), dd + pd.Timedelta(days=3.5),
                    facecolor="none", edgecolor="0.25", hatch="///", lw=0.7, zorder=5,
-                   label="tensor incomplete" if i == 0 else None)
+                   label="Tensor incomplete" if i == 0 else None)
     ax.set_title("TD weekly server volume by semantic category (flagged weeks hatched)")
-    ax.set_xlabel("week")
-    ax.set_ylabel("billions of calls / week")
+    ax.set_xlabel("Week")
+    ax.set_ylabel("Billions of calls / week")
     ax.legend(fontsize=7, ncol=2, loc="upper left")
     _date_axis(ax)
     _save(fig, "n4_quality_semantic_mix.png")
@@ -625,7 +600,7 @@ def main() -> None:
                          sort_cols=["flag", "phase", "date"], log=log)
 
     if not cli.no_figures:
-        fig_coverage(pt, recon)
+        fig_coverage(pt)
         fig_continuity(pt, cov)
         fig_success(succ, flags)
         fig_semantic(sem, flags)
