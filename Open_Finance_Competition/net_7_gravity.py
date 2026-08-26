@@ -1,4 +1,4 @@
-"""net_8_gravity.py — two-part gravity model of dyadic tie formation and intensity.
+"""net_7_gravity.py — two-part gravity model of dyadic tie formation and intensity.
 
 Author: Pedro Feijo de Moraes
 
@@ -86,7 +86,7 @@ Outputs:
                                                  section renders ONLY from this
     processed/net_gravity_nodefit.{csv,parquet}  per-node actual vs
                                                  covariates-predicted degree;
-                                                 figure n20 and net_4_viz's
+                                                 figure n20 and net_8_viz's
                                                  explorer both render from it
     figures/n18_gravity_margins.png              raw tie-share gradients
     figures/n19_gravity_coefplot.png             coefficients across specs
@@ -96,8 +96,8 @@ Outputs:
                                                  construction and not shown)
 
 Usage (from Open-Finance/Code/, after net_2, net_3, net_5 and net_6):
-    python Open_Finance_Competition/net_8_gravity.py
-    python Open_Finance_Competition/net_8_gravity.py --with-pi --skip-boot
+    python Open_Finance_Competition/net_7_gravity.py
+    python Open_Finance_Competition/net_7_gravity.py --with-pi --skip-boot
 """
 from __future__ import annotations
 
@@ -112,6 +112,7 @@ CODE = HERE.parent
 sys.path.insert(0, str(CODE / "Open_Finance_Debt"))
 
 from utils import paths  # noqa: E402
+from utils.bank_type import normalize_bd  # noqa: E402
 from utils.of_shards import atomic_write_outputs  # noqa: E402
 
 import numpy as np       # noqa: E402
@@ -122,7 +123,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 
 # Shared numerics and conventions — import, never re-derive (HANDOFF trap: a
 # hand-rolled quarter index silently shifts every window by one quarter).
-from net_7_outcomes import (  # noqa: E402
+from net_6_outcomes import (  # noqa: E402
     _qidx, _qlabel, _root8, _demean, _ols_cluster,
     BOOT_REPS, BOOT_SEED, FOUND_BINS, OKABE,
 )
@@ -252,7 +253,7 @@ CATS = ["accounts", "cards", "consent_mgmt", "credit_browsing", "credit_detail",
         "identity", "investments", "misc", "payments"]
 MIX_COLS = [f"mix_{c}" for c in CATS]
 
-log = logging.getLogger("net_8_gravity")
+log = logging.getLogger("net_7_gravity")
 
 # input table -> script that produces it (missing-input guard)
 INPUTS = {
@@ -260,14 +261,14 @@ INPUTS = {
     "net_edges_week": "net_2_build.py",
     "net_edges_quarter": "net_2_build.py",
     "net_meso_node_quarter": "net_3_structure.py",
-    "net_node_attrs": "net_6_attributes.py",
+    "net_node_attrs": "net_5_attributes.py",
     "of_pair_totals": "../Open_Finance_Debt (scrape stage 8, run_of_dashboard_scrapes.py)",
 }
 # Soft inputs: without them mix_cos_loo degrades to the raw (endogenous) version
 # with a loud warning; nothing else breaks.
 SOFT_INPUTS = {
     "of_pair_api_mix": "scrape_23_of_pair_api.py",
-    "net_layer_api_map": "net_5_layers.py",
+    "net_layer_api_map": "net_4_layers.py",
 }
 
 
@@ -278,7 +279,7 @@ def _setup_logging() -> None:
     log.setLevel(logging.INFO)
     log.propagate = False  # pyfixest installs a root handler; don't echo twice
     fmt = logging.Formatter("%(asctime)s %(levelname)-7s %(message)s")
-    fh = RotatingFileHandler(paths.LOGS / "net_8_gravity.log", maxBytes=5_000_000,
+    fh = RotatingFileHandler(paths.LOGS / "net_7_gravity.log", maxBytes=5_000_000,
                              backupCount=3, encoding="utf-8")
     fh.setFormatter(fmt)
     ch = logging.StreamHandler(sys.stdout)
@@ -448,7 +449,7 @@ def _node_covariates(attrs: pd.DataFrame) -> pd.DataFrame:
     # IF.Data segment (9 credit cooperatives); kept for descriptives only.
     a["is_coop_seg"] = (a["segmento_tb"].astype(str)
                         .str.contains("Cooperativa", na=False))
-    bd = a["is_digital_D"].map({True: "D", False: "B", "D": "D", "B": "B"})
+    bd = normalize_bd(a["is_digital_D"])
     a["dig"] = bd.map({"D": 1.0, "B": 0.0})
     a["bank"] = np.where(a["tcb"].isna(), np.nan, (a["tcb"] == "B1").astype(float))
     keep = ["org_id", "group_root", "cnpj_root", "tcb", "cohort", "found_year",
@@ -633,7 +634,7 @@ def build_dyads_quarter(dyads: pd.DataFrame, edges_quarter: pd.DataFrame,
 
 
 # Stored schema of net_gravity_nodefit. Consumed by figure n20 AND by
-# net_4_viz.py's interactive explorer (its fourth node colouring), so both show
+# net_8_viz.py's interactive explorer (its fourth node colouring), so both show
 # the same numbers. Long by role: 44 institutions hold both roles.
 NODEFIT_COLS = ["phase", "org_id", "role", "n_dyads", "actual", "predicted", "gap"]
 
@@ -821,7 +822,7 @@ def boot_p8(frame: pd.DataFrame, ycol: str, keep: list[str], param: str,
             reps: int = BOOT_REPS, seed: int = BOOT_SEED) -> float:
     """Wild cluster bootstrap p (Rademacher, null imposed) for one coefficient.
 
-    Identical algorithm to net_7_outcomes.boot_p, with the absorbed dimensions
+    Identical algorithm to net_6_outcomes.boot_p, with the absorbed dimensions
     and the cluster dimension as arguments instead of the hardcoded (cnpj_root,
     q). Works on the FWL-demeaned data, as validated there.
     """

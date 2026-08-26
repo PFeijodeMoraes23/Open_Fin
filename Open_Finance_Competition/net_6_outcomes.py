@@ -1,4 +1,4 @@
-"""net_7_outcomes.py — network position vs deposits, spreads and entry (descriptive).
+"""net_6_outcomes.py — network position vs deposits, spreads and entry (descriptive).
 
 Author: Pedro Feijo de Moraes
 
@@ -61,9 +61,9 @@ Outputs:
     figures/n16_event_study.png                  beta_k, both outcomes, 95% CI
     figures/n17_position_outcomes.png            pre->post d log_dep vs exposure
 
-Usage (from Open-Finance/Code/, after net_3_structure.py and net_6_attributes.py):
-    python Open_Finance_Competition/net_7_outcomes.py
-    python Open_Finance_Competition/net_7_outcomes.py --min-exposed 40
+Usage (from Open-Finance/Code/, after net_3_structure.py and net_5_attributes.py):
+    python Open_Finance_Competition/net_6_outcomes.py
+    python Open_Finance_Competition/net_6_outcomes.py --min-exposed 40
 """
 from __future__ import annotations
 
@@ -78,6 +78,7 @@ CODE = HERE.parent
 sys.path.insert(0, str(CODE / "Open_Finance_Debt"))
 
 from utils import paths  # noqa: E402
+from utils.bank_type import bank_type_map, normalize_bd  # noqa: E402
 from utils.of_shards import atomic_write_outputs  # noqa: E402
 
 import numpy as np       # noqa: E402
@@ -87,10 +88,10 @@ import matplotlib        # noqa: E402
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
-# Bank-type colors and words are defined once, in net_4_viz, and match the sibling
+# Bank-type colors and words are defined once, in net_8_viz, and match the sibling
 # Deposit Competition paper; see the comment there before changing either. Same
-# same-directory import pattern net_8_gravity.py uses to borrow numerics from here.
-from net_4_viz import BD_COLOR, BD_NAME, GRAY  # noqa: E402
+# same-directory import pattern net_7_gravity.py uses to borrow numerics from here.
+from net_8_viz import BD_COLOR, BD_NAME, GRAY  # noqa: E402
 
 PROC = paths.PROCESSED
 EGAN = paths.OPEN_FINANCE / "BCB" / "Egan_et_al_2025_Rep" / "processed"
@@ -145,14 +146,14 @@ FOUND_BINS = [(0, 2000, "pre-2000"), (2000, 2014, "2000-2013"),
 # unassigned; the bin is widened to close the gap and renamed accordingly.
 OF_COHORTS = ["<=2023-01 (left-censored)", "2023-02..2024-12", "2025+"]
 
-log = logging.getLogger("net_7_outcomes")
+log = logging.getLogger("net_6_outcomes")
 
 # input table -> script that produces it (missing-input guard)
 INPUTS = {
     "net_nodes": "net_2_build.py",
     "net_metrics_node_month": "net_3_structure.py",
     "net_meso_node_quarter": "net_3_structure.py",
-    "net_node_attrs": "net_6_attributes.py",
+    "net_node_attrs": "net_5_attributes.py",
 }
 
 
@@ -163,7 +164,7 @@ def _setup_logging() -> None:
     log.setLevel(logging.INFO)
     log.propagate = False  # pyfixest installs a root handler; don't echo every line twice
     fmt = logging.Formatter("%(asctime)s %(levelname)-7s %(message)s")
-    fh = RotatingFileHandler(paths.LOGS / "net_7_outcomes.log", maxBytes=5_000_000,
+    fh = RotatingFileHandler(paths.LOGS / "net_6_outcomes.log", maxBytes=5_000_000,
                              backupCount=3, encoding="utf-8")
     fh.setFormatter(fmt)
     ch = logging.StreamHandler(sys.stdout)
@@ -213,20 +214,8 @@ def _root8(s: pd.Series) -> pd.Series:
     return x.str[:8].str.zfill(8)
 
 
-def bank_type_map() -> pd.Series:
-    """cnpj_root -> 'B'/'D' from the Deposit-Competition market panel (read-only).
-
-    Same recipe as analysis_12.bank_type_map(); the parquet twin of the 814 MB CSV
-    is preferred purely for I/O (verified to return the identical 548-key map).
-    """
-    if MARKET_PQ.exists():
-        mp = pd.read_parquet(MARKET_PQ, columns=["CNPJ_Lider", "CODMUN_IBGE"])
-    else:
-        mp = pd.read_csv(MARKET, usecols=["CNPJ_Lider", "CODMUN_IBGE"], dtype=str)
-    dd = mp["CNPJ_Lider"].astype(str).str.split(".").str[0].str.replace(r"\D", "", regex=True)
-    mp["cnpj_root"] = dd.where(dd.str.len() <= 8, dd.str[:8]).str.zfill(8)
-    mp["is_D"] = mp["CODMUN_IBGE"].astype(str).str.split(".").str[0] == "0"
-    return mp.groupby("cnpj_root")["is_D"].max().map({True: "D", False: "B"})
+# bank_type_map is imported from utils.bank_type — the B/D split is READ from the
+# Deposit-Competition market panel, never re-derived here. See that module.
 
 
 # --------------------------------------------------------------------------- outcomes
@@ -504,8 +493,8 @@ def build_panel(attrs: pd.DataFrame) -> pd.DataFrame:
         a = attrs.copy()
         a["root"] = _root8(a["lider_root"] if "lider_root" in a.columns else a["cnpj_root"])
         # net_6 may carry is_digital_D as 'B'/'D' or as a boolean — normalise both.
-        raw = a["is_digital_D"].map({True: "D", False: "B", "D": "D", "B": "B"})
-        a["_bd"] = raw.where(raw.isin(["B", "D"]))
+        raw = normalize_bd(a["is_digital_D"])
+        a["_bd"] = raw
         fb = (a.dropna(subset=["root", "_bd"]).groupby("root")["_bd"].max())
         p["bank_type"] = p["bank_type"].fillna(p["cnpj_root"].map(fb))
     log.info("bank_type: %s (roots: %s)",

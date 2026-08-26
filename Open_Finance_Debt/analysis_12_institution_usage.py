@@ -5,7 +5,7 @@ Author: Pedro Feijo de Moraes
 Replaces the noisy API/participant proxies with the refined **consent-gated receiver-side usage**
 measure (`panel_11_of_usage.py`) and runs a POOLED institution regression (one OF effect) plus a
 split by the Deposit-Competition **B (brick-and-mortar) vs D (digital)** classification (derived
-read-only from `market_panel_with_fees.csv`: D iff CODMUN_IBGE==0).
+read-only from `market_panel_with_fees.csv` via utils.bank_type; is_B 1=B, 0=D).
 
 Unit = institution × quarter; outcome = log PF carteira (IF.Data, `institution_credit_panel`).
 Treatment = standardized `usage_receiver_share` (transactional-data client share), a cross-sectional
@@ -39,6 +39,7 @@ try:
 except Exception:
     pass
 from utils import paths  # noqa: E402
+from utils.bank_type import bank_type_map  # noqa: E402
 from utils.report_section import update_section  # noqa: E402
 
 import numpy as np  # noqa: E402
@@ -54,6 +55,7 @@ import analysis_7_falsification as a7  # noqa: E402
 
 PROC = paths.PROCESSED
 OUT = paths.OPEN_FINANCE / "Drafts" / "Open_Finance_Debt" / "analysis"
+# B/D is read from this panel by utils.bank_type; constant kept for provenance.
 MARKET = paths.OPEN_FINANCE / "BCB" / "Egan_et_al_2025_Rep" / "processed" / "market_panel_with_fees.csv"
 # quarter index MUST match analysis_3.load: q = (anomes//100)*4 + (anomes%100)//3
 def _qidx(anomes):
@@ -66,13 +68,13 @@ PLACEBO18 = _qidx(201809)  # 2018Q3
 # B (brick-and-mortar / incumbent) is BLUE and D (digital) is ORANGE-RED, exactly
 # as the sibling papers color them: Egan_et_al_2025_Rep/desc_2.py defines
 # B_COLOR = "#1565C0" / D_COLOR = "#E64A19", and Open_Finance_Competition/
-# net_4_viz.py carries the same pair as module-level BD_COLOR/BD_NAME. A reader
+# net_8_viz.py carries the same pair as module-level BD_COLOR/BD_NAME. A reader
 # holding these papers side by side must never see blue mean "incumbent" in one
 # and "digital" in another, so do NOT "fix" these back to the old, reversed
 # #D55E00 / #0072B2 pair this file used to carry.
 # They are repeated here rather than imported because Open_Finance_Debt has no
 # code dependency on Open_Finance_Competition -- the arrow runs the other way
-# (net_4_viz.py puts Open_Finance_Debt on sys.path) -- and importing net_4_viz
+# (net_8_viz.py puts Open_Finance_Debt on sys.path) -- and importing net_8_viz
 # would pull pyvis/networkx in, and mutate sys.path, for two dict literals.
 BD_COLOR = {"B": "#1565C0", "D": "#E64A19"}
 BD_NAME = {"B": "brick-and-mortar", "D": "digital"}
@@ -95,13 +97,8 @@ def _norm(s):  # must match panel_12.norm (used to key ifdata_name_cnpj.csv)
                   .encode("ascii", "ignore").decode().lower()).strip()
 
 
-def bank_type_map():
-    """cnpj_root → 'B'/'D' from the Deposit-Competition market panel (read-only)."""
-    mp = pd.read_csv(MARKET, usecols=["CNPJ_Lider", "CODMUN_IBGE"], dtype=str)
-    dd = mp["CNPJ_Lider"].astype(str).str.split(".").str[0].str.replace(r"\D", "", regex=True)
-    mp["cnpj_root"] = dd.where(dd.str.len() <= 8, dd.str[:8]).str.zfill(8)
-    mp["is_D"] = mp["CODMUN_IBGE"].astype(str).str.split(".").str[0] == "0"
-    return mp.groupby("cnpj_root")["is_D"].max().map({True: "D", False: "B"})
+# bank_type_map is imported from utils.bank_type — the B/D split is READ from the
+# Deposit-Competition market panel, never re-derived here. See that module.
 
 
 def build():

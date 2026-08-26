@@ -85,7 +85,7 @@ STEPS = [
      "Pair x API joint layer (tier1 ~5k pairs + sparse tier2)", True),
     (12, HERE, "check_of_consistency.py", [],
      "Offline re-check incl. pair x API (I/J)", False),
-    (13, HERE, "net_5_layers.py", [],
+    (13, HERE, "net_4_layers.py", [],
      "Per-layer network analysis (information-type layers)", False),
 ]
 OPT_IN = {6}                       # stages skipped unless explicitly enabled

@@ -18,8 +18,8 @@ the Drafts/Open_Finance_Competition folder travels as a unit.
 
 Missing inputs never crash the build: every section degrades to a "(not yet computed)" note,
 section 8 reports the pair×API scrape as pending until of_pair_api_mix exists, and section 10
-reports node attributes / outcome regressions as pending until net_6_attributes.py and
-net_7_outcomes.py have run. Metric columns are located by candidate name lists, so mild naming
+reports node attributes / outcome regressions as pending until net_5_attributes.py and
+net_6_outcomes.py have run. Metric columns are located by candidate name lists, so mild naming
 drift in the upstream scripts degrades a row, not the report.
 
 Also splices a condensed ~half-page summary (headline bullets + figures n5/n10 via relative
@@ -92,26 +92,26 @@ KNOWN_TABLES: dict[str, tuple[str, str]] = {
     "net_temporal_quarter": ("quarter × phase", "net_3_structure.py"),
     "net_temporal_summary": ("phase", "net_3_structure.py"),
     "net_edge_survival": ("cohort × phase", "net_3_structure.py"),
-    "net_layer_api_map": ("phase × api_id", "net_5_layers.py"),
+    "net_layer_api_map": ("phase × api_id", "net_4_layers.py"),
     "net_layer_edges_week":
-        ("date × phase × api × transmitter × receiver", "net_5_layers.py"),
-    "net_layer_node_month": ("month × phase × category × org", "net_5_layers.py"),
-    "net_layer_summary": ("phase × layer_type × layer_key", "net_5_layers.py"),
-    "net_layer_overlap": ("phase × layer_type × layer pair", "net_5_layers.py"),
+        ("date × phase × api × transmitter × receiver", "net_4_layers.py"),
+    "net_layer_node_month": ("month × phase × category × org", "net_4_layers.py"),
+    "net_layer_summary": ("phase × layer_type × layer_key", "net_4_layers.py"),
+    "net_layer_overlap": ("phase × layer_type × layer pair", "net_4_layers.py"),
     "net_layer_dependency_alltime":
-        ("phase × category × transmitter × receiver", "net_5_layers.py"),
-    "net_node_attrs": ("org", "net_6_attributes.py"),
-    "net_node_attrs_matchlog": ("match route", "net_6_attributes.py"),
-    "net_outcome_panel": ("conglomerate × quarter", "net_7_outcomes.py"),
+        ("phase × category × transmitter × receiver", "net_4_layers.py"),
+    "net_node_attrs": ("org", "net_5_attributes.py"),
+    "net_node_attrs_matchlog": ("match route", "net_5_attributes.py"),
+    "net_outcome_panel": ("conglomerate × quarter", "net_6_outcomes.py"),
     "net_outcome_results":
-        ("block × spec × outcome × sample × term", "net_7_outcomes.py"),
-    "net_outcome_entry": ("founding cohort × OF-connection cohort", "net_7_outcomes.py"),
-    "net_dyads": ("phase × transmitter × receiver", "net_8_gravity.py"),
+        ("block × spec × outcome × sample × term", "net_6_outcomes.py"),
+    "net_outcome_entry": ("founding cohort × OF-connection cohort", "net_6_outcomes.py"),
+    "net_dyads": ("phase × transmitter × receiver", "net_7_gravity.py"),
     "net_dyads_quarter":
-        ("phase × quarter × transmitter × receiver", "net_8_gravity.py"),
+        ("phase × quarter × transmitter × receiver", "net_7_gravity.py"),
     "net_gravity_results":
-        ("block × spec × outcome × sample × term", "net_8_gravity.py"),
-    "net_gravity_nodefit": ("phase × org × role", "net_8_gravity.py"),
+        ("block × spec × outcome × sample × term", "net_7_gravity.py"),
+    "net_gravity_nodefit": ("phase × org × role", "net_7_gravity.py"),
 }
 # Non net_* inputs read for fallbacks / the layers section.
 EXTRA_TABLES = ["of_pair_week", "of_pair_totals", "of_pair_api_mix", "of_pair_api_week"]
@@ -369,7 +369,7 @@ def pending_note(producer: str) -> str:
     return f"*(not yet computed — run `python Open_Finance_Competition/{producer}` first.)*"
 
 
-def fig_block(n: int, slug: str, caption: str, producer: str = "net_4_viz.py") -> str:
+def fig_block(n: int, slug: str, caption: str, producer: str = "net_8_viz.py") -> str:
     """Embed figures/n<N>_*.png if present, else a pending note (report never breaks)."""
     hits = sorted(FIGS.glob(f"n{n}_*.png"))
     if hits:
@@ -422,7 +422,7 @@ def _root_coverage(T: dict) -> dict[str, tuple[int, int]]:
     * ``edge_flag`` — non-null `cnpj_root` in `net_nodes`, the roster `net_2_build.py`
       had when it set `same_conglomerate` on edges. Every edge-level conglomerate flag
       inherits exactly this coverage, so it is the honest number for section 2.
-    * ``attribute`` — non-null `cnpj_root` in `net_node_attrs`, after `net_6_attributes.py`
+    * ``attribute`` — non-null `cnpj_root` in `net_node_attrs`, after `net_5_attributes.py`
       adds the name-exact and name-substring match routes. It is wider, and it is the
       roster the section-10 conglomerate panel is built from.
 
@@ -1017,7 +1017,7 @@ def sec2_measurement(T: dict) -> str:
         f"edges** (shared `cnpj_root`; {n_cnpj} of {n_org} orgs carry a mapped root in "
         "`net_nodes`, which is the coverage the edge flag inherits) are kept and flagged; "
         "concentration results get robustness reruns that drop or collapse them. "
-        f"`net_6_attributes.py` later resolves a root for {n_attr} of {n_attr_tot} orgs "
+        f"`net_5_attributes.py` later resolves a root for {n_attr} of {n_attr_tot} orgs "
         "by adding name-matching routes, and that wider map — not this one — is what "
         "section 10's conglomerate panel is built from; section 12 restates both."
     )
@@ -1232,7 +1232,7 @@ def sec4_maps() -> str:
         )
     else:
         parts.append("Interactive explorer `net_explorer.html`: not yet generated "
-                     "(net_4_viz.py).")
+                     "(net_8_viz.py).")
     return "\n\n".join(parts)
 
 
@@ -2195,7 +2195,7 @@ def sec8_layers(T: dict) -> str:
             "not yet produced `of_pair_api_mix` / `of_pair_api_week`. Until then, "
             "information-type composition is available only as node-level `mix_*` shares "
             "in `net_nodes` (section 2). Re-run this report after the scrape and "
-            "`net_5_layers.py` to populate this section."
+            "`net_4_layers.py` to populate this section."
         )
         return "\n\n".join(parts)
 
@@ -2252,13 +2252,13 @@ def sec8_layers(T: dict) -> str:
 
 
 def _layer_structure_block(T: dict) -> str:
-    """Per-layer network STRUCTURE, from net_5_layers.py (all-time grain)."""
+    """Per-layer network STRUCTURE, from net_4_layers.py (all-time grain)."""
     s = T.get("net_layer_summary")
     dep = T.get("net_layer_dependency_alltime")
     if s is None or "layer_type" not in s.columns:
         return ("Per-layer network structure (density, reciprocity, concentration and "
                 "dependency *within* each information type) is produced by "
-                "`net_5_layers.py` — not yet run.")
+                "`net_4_layers.py` — not yet run.")
     d = s[(s["layer_type"] == "category") & (s["phase"] == "transactional-data")
           & (s["grain"] == "alltime")].sort_values("volume_share_of_phase",
                                                    ascending=False)
@@ -2552,7 +2552,7 @@ def _core_para(T: dict, name_map: dict, window: list[str]) -> str:
 # --------------------------------------------------------------------------- #
 # Section 10 — network position vs economic outcomes (rendered, never estimated)
 # --------------------------------------------------------------------------- #
-# (spec, sample, row label) as net_7_outcomes.py stores them. Every rendered row is a
+# (spec, sample, row label) as net_6_outcomes.py stores them. Every rendered row is a
 # lookup by (outcome, spec, sample) in net_outcome_results — nothing here is estimated
 # and nothing is typed in by hand, so this section cannot drift from the stored table.
 DEP_LADDER: list[tuple[str, str, str]] = [
@@ -2601,21 +2601,21 @@ TERM_LABELS: list[tuple[str, str]] = [
     ("expo_in_z x post", "exposure × post"),
 ]
 # The pre/post split of the event study. The quarter-index convention has exactly one
-# definition — `_qidx` in net_7_outcomes.py, which net_8_gravity.py imports from there —
+# definition — `_qidx` in net_6_outcomes.py, which net_7_gravity.py imports from there —
 # and net_7 stores the cutoff as `CUT21 = _qidx(202109)` = 8087. The value is restated
-# here rather than imported: importing net_7_outcomes drags linearmodels, matplotlib and
+# here rather than imported: importing net_6_outcomes drags linearmodels, matplotlib and
 # their SciPy stack into a build that otherwise needs only pandas (~16 s, and a hard
 # estimation dependency for a script whose contract is that a missing input degrades to a
 # pending note instead of crashing). It is restated but not trusted — the producer's
 # source is checked below, so the two cannot drift apart in silence.
-CUT21_Q = 8087  # net_7_outcomes.CUT21 = _qidx(202109), i.e. 2021Q3
-# The two expressions net_7_outcomes must still contain for that to be 2021Q3.
-QIDX_SOURCE = (HERE / "net_7_outcomes.py", "anomes // 100 * 4 + anomes % 100 // 3",
+CUT21_Q = 8087  # net_6_outcomes.CUT21 = _qidx(202109), i.e. 2021Q3
+# The two expressions net_6_outcomes must still contain for that to be 2021Q3.
+QIDX_SOURCE = (HERE / "net_6_outcomes.py", "anomes // 100 * 4 + anomes % 100 // 3",
                "_qidx(202109)")
 
 
 def assert_quarter_index_convention() -> None:
-    """Stop the build if net_7_outcomes has redefined the quarter index underneath it.
+    """Stop the build if net_6_outcomes has redefined the quarter index underneath it.
 
     Re-deriving that index is the first trap of section 14.4: moving `_qidx` to
     `Year*4 + (Quarter-1)` shifts every quarter stored in `net_outcome_results` by one,
@@ -2834,7 +2834,7 @@ def _s10_coverage(T: dict) -> list[str]:
     """Two sentences of coverage, plus a pointer at the match-route audit table."""
     at = T.get("net_node_attrs")
     if at is None:
-        return ["**Coverage.** " + pending_note("net_6_attributes.py")]
+        return ["**Coverage.** " + pending_note("net_5_attributes.py")]
     # Attribute coverage, from the same helper sections 2 and 12 quote, so the three
     # sections cannot disagree; the narrower edge-flag figure belongs to section 2.
     n_root, n_org = _root_coverage(T)["attribute"]
@@ -3040,7 +3040,7 @@ def sec10_outcomes(T: dict, name_map: dict) -> str:
     No outcome regression is run here: every coefficient, count and diagnostic is read
     out of `net_outcome_results`, and the only arithmetic is rescaling decimals to
     percentage points, counting stored rows, and summarizing the stored event-study
-    coefficients. The report therefore cannot disagree with what net_7_outcomes.py
+    coefficients. The report therefore cannot disagree with what net_6_outcomes.py
     logged. Each block degrades to its own pending note, because the producers run
     independently and one can be stale.
     """
@@ -3053,7 +3053,7 @@ def sec10_outcomes(T: dict, name_map: dict) -> str:
     parts += _s10_coverage(T)
 
     if res is None:
-        parts.append("**Position and outcomes.** " + pending_note("net_7_outcomes.py"))
+        parts.append("**Position and outcomes.** " + pending_note("net_6_outcomes.py"))
     else:
         parts.append(
             "Conglomerate and quarter fixed effects throughout; the regressor is "
@@ -3090,13 +3090,13 @@ def sec10_outcomes(T: dict, name_map: dict) -> str:
                       f"{fpv(r['pvalue'])} against a bootstrap p of "
                       f"{fpv(r['p_boot'])}, which is the whole argument for reading the "
                       f"bootstrap column rather than the bands.")
-    parts.append(fig_block(16, "event_study", cap16, "net_7_outcomes.py"))
-    parts.append(fig_block(17, "position_outcomes", CAP[17], "net_7_outcomes.py"))
+    parts.append(fig_block(16, "event_study", cap16, "net_6_outcomes.py"))
+    parts.append(fig_block(17, "position_outcomes", CAP[17], "net_6_outcomes.py"))
 
     # --- entry --------------------------------------------------------------- #
     ent = T.get("net_outcome_entry")
     if ent is None or not len(ent):
-        parts.append("**Entry.** " + pending_note("net_7_outcomes.py"))
+        parts.append("**Entry.** " + pending_note("net_6_outcomes.py"))
     else:
         parts.append(
             "**Entry.** Founding cohort (IF.Data `DataInicioAtividade`) against the "
@@ -3188,7 +3188,7 @@ def _s10_reading(res: pd.DataFrame | None) -> str:
 # --------------------------------------------------------------------------- #
 # Section 11 — dyadic gravity (renders ONLY from the net_gravity_* panels)
 # --------------------------------------------------------------------------- #
-# (spec, sample, row label) triples, exactly as net_8_gravity.py stores them.
+# (spec, sample, row label) triples, exactly as net_7_gravity.py stores them.
 GRAV_EXTENSIVE = [
     ("lpm_fe", "td", "LPM, transmitter + receiver FE (headline)"),
     ("lpm_fe_cc", "td_completecase", "LPM + FE, complete-case dyads"),
@@ -3405,7 +3405,7 @@ def _grav_extensive(res: pd.DataFrame | None) -> list[str]:
             "uninformative about the network. They are uninformative about *pairing*.")
     t = _grav_table(res, GRAV_EXTENSIVE)
     if t is None:
-        return p + [pending_note("net_8_gravity.py")]
+        return p + [pending_note("net_7_gravity.py")]
     p.append(md_table_fixed(t, tex=("net_gravity_extensive",
                                     "Extensive margin: does a directed link exist.")))
     bb_p = _grav_term_scalar(res, "lpm_fe", "td", "both_bank", "pvalue")
@@ -3437,7 +3437,7 @@ def _grav_volume(res: pd.DataFrame | None) -> list[str]:
         "effects on volume.")
     t = _grav_table(res, GRAV_VOLUME)
     if t is None:
-        return p + [pending_note("net_8_gravity.py")]
+        return p + [pending_note("net_7_gravity.py")]
     p.append(md_table_fixed(t, tex=("net_gravity_volume",
                                     "Intensive margin: volume over the dyad grid.")))
     p.append(
@@ -3474,7 +3474,7 @@ def _grav_panel(res: pd.DataFrame | None) -> list[str]:
         "the quarter of first activity, with never-formed dyads at risk throughout.")
     t = _grav_table(res, GRAV_PANEL)
     if t is None:
-        return p + [pending_note("net_8_gravity.py")]
+        return p + [pending_note("net_7_gravity.py")]
     p.append(md_table_fixed(t, tex=("net_gravity_panel",
                                     "Quarterly entry hazard and densification.")))
     n_a = _grav_scalar(res, "entry_lpm", "td_atrisk", "nobs")
@@ -3532,7 +3532,7 @@ def _grav_reflect(res: pd.DataFrame | None) -> list[str]:
         "fourteen are singletons.")
     t = _grav_table(res, GRAV_REFLECT)
     if t is None:
-        return p + [pending_note("net_8_gravity.py")]
+        return p + [pending_note("net_7_gravity.py")]
     p.append(md_table_fixed(t, tex=("net_gravity_reflect",
                                     "Louvain co-membership, reported but not a driver.")))
     p.append(
@@ -3550,7 +3550,7 @@ def _grav_fit(T: dict) -> list[str]:
     p = ["### 11.5 How far do observables get?"]
     nf = T.get("net_gravity_nodefit")
     if nf is None or not len(nf):
-        return p + [pending_note("net_8_gravity.py")]
+        return p + [pending_note("net_7_gravity.py")]
     d = nf[nf["phase"].astype(str) == "transactional-data"]
     rows = []
     for role, lab in (("transmitter", "Out-degree (transmitters)"),
@@ -3588,7 +3588,7 @@ def _grav_fit(T: dict) -> list[str]:
             "and why the poorly-fitting model is the informative one here.")
     p.append(fig_block(20, "gravity_fit",
                        CAP.get(20, "Observable-attribute fit of the node margins."),
-                       producer="net_8_gravity.py"))
+                       producer="net_7_gravity.py"))
     p.append(
         "The interactive explorer (`net_explorer.html`) carries the same quantity as one "
         "of its node colorings, so the mispredicted institutions can be located in the "
@@ -3630,10 +3630,10 @@ def sec11_gravity(T: dict, name_map: dict) -> str:
     # 19 are placed before it rather than after.
     parts.append(fig_block(18, "gravity_margins",
                            CAP.get(18, "Realized-tie share across the dyad universe."),
-                           producer="net_8_gravity.py"))
+                           producer="net_7_gravity.py"))
     parts.append(fig_block(19, "gravity_coefplot",
                            CAP.get(19, "Dyad covariates across specifications."),
-                           producer="net_8_gravity.py"))
+                           producer="net_7_gravity.py"))
     parts += _grav_fit(T)
     parts += _grav_reading()
     return "\n\n".join(parts)
@@ -3655,11 +3655,11 @@ RUN_ORDER = [
     ("net_1_quality.py", "~15s", "coverage, success shares, flagged weeks"),
     ("net_2_build.py", "~30s", "nodes and edges (weekly / monthly / quarterly)"),
     ("net_3_structure.py", "~4min", "global, centrality, meso, temporal metrics"),
-    ("net_5_layers.py", "~30s", "information-type layers (full weekly mode)"),
-    ("net_6_attributes.py", "~30s", "institution attributes"),
-    ("net_7_outcomes.py", "~6min", "position vs deposits / spreads (999-rep bootstraps)"),
-    ("net_8_gravity.py", "~9min", "dyadic two-part gravity (999-rep bootstraps)"),
-    ("net_4_viz.py", "~1min", "static maps and the interactive explorer — runs LAST"),
+    ("net_4_layers.py", "~30s", "information-type layers (full weekly mode)"),
+    ("net_5_attributes.py", "~30s", "institution attributes"),
+    ("net_6_outcomes.py", "~6min", "position vs deposits / spreads (999-rep bootstraps)"),
+    ("net_7_gravity.py", "~9min", "dyadic two-part gravity (999-rep bootstraps)"),
+    ("net_8_viz.py", "~1min", "static maps and the interactive explorer"),
     ("check_of_consistency.py", "~1min", "accounting identities; must stay 0 FAIL"),
     ("make_network_report.py --pdf --tex", "~1min", "assembles this document"),
 ]
@@ -3749,8 +3749,8 @@ def _trap_tie_is_presence(T: dict) -> str:
 # a later reader can re-run the comparison rather than having to trust the figure.
 TRAPS: list[tuple[str, str | Callable[[dict], str]]] = [
     ("The quarter index is `Year*4 + Quarter`, not `Year*4 + (Quarter-1)`",
-     "so 2021Q3 is 8087. It is defined once, by `_qidx` in `net_7_outcomes.py`, and "
-     "imported from there by `net_8_gravity.py`. An index re-derived off by one shifts "
+     "so 2021Q3 is 8087. It is defined once, by `_qidx` in `net_6_outcomes.py`, and "
+     "imported from there by `net_7_gravity.py`. An index re-derived off by one shifts "
      "every event window by a quarter and changes which observations count as "
      "post-treatment, without failing any assertion or leaving a trace in the output — so "
      "this report checks the producer's definition against the one it assumes instead of "
@@ -3759,13 +3759,13 @@ TRAPS: list[tuple[str, str | Callable[[dict], str]]] = [
     ("`api_id` in `of_endpoint_catalog.csv` identifies the endpoint, not the API family",
      "so a join on it against the API axis matches nothing and returns an empty frame "
      "rather than an error. API families are matched by normalized label, as "
-     "`net_5_layers.py` does. The catalog is encoded latin-1, not UTF-8."),
+     "`net_4_layers.py` does. The catalog is encoded latin-1, not UTF-8."),
     ("The wild cluster bootstrap is implemented in-repo, not taken from `pyfixest`",
      "because `.wildboottest()` cannot run on these panels: numba raises a "
      "non-precise-type error on string cluster identifiers after several minutes of "
      "compilation. Both econometric stages therefore use a restricted wild cluster "
-     "bootstrap written here (999 replications, seed 42), and `net_8_gravity.py` "
-     "self-tests its numerical helpers against `net_7_outcomes.py`'s and asserts exact "
+     "bootstrap written here (999 replications, seed 42), and `net_7_gravity.py` "
+     "self-tests its numerical helpers against `net_6_outcomes.py`'s and asserts exact "
      "agreement, so the two stages cannot silently diverge."),
     ("Spread variables are stored as decimals, and only the renderer multiplies by 100",
      "so a spread taken straight from a panel and labeled in percentage points is a "
@@ -3808,7 +3808,7 @@ TRAPS: list[tuple[str, str | Callable[[dict], str]]] = [
      "so a heavier edge pulls its endpoints together instead of holding them apart, and "
      "the core contracts into an undifferentiated blob that conveys nothing. Measured on "
      "the stored panels (2026-08-19) on the transactional-data backbone for "
-     "2025Q3–2026Q2, rebuilt exactly as `net_4_viz.fig_network_map` builds it — "
+     "2025Q3–2026Q2, rebuilt exactly as `net_8_viz.fig_network_map` builds it — "
      "disparity filter at "
      "α = 0.05, giant weakly connected component — and scored by the area of the "
      "interquartile box as a fraction of the full bounding box, so that a low score means "
@@ -3831,7 +3831,7 @@ TRAPS: list[tuple[str, str | Callable[[dict], str]]] = [
      "fallback in `_layout` does, and why the number exists — scores 0.018 on "
      "transactional data, five times better than the weighted case, so it is not the "
      "figure that demonstrates the weighting problem. The comparison that does is 0.0035 "
-     "against 0.107. The maps use Kamada–Kawai (`net_4_viz._layout`), which places nodes "
+     "against 0.107. The maps use Kamada–Kawai (`net_8_viz._layout`), which places nodes "
      "by graph distance instead."),
     ("Pre-formatted table cells survive `md_table_fixed` and not `md_table`",
      "because `to_markdown` re-parses cell contents as numbers, dropping signs and "
@@ -3877,13 +3877,18 @@ def sec14_repro(T: dict) -> str:
            f"{', '.join('`' + m + '`' for m in miss)}." if miss else
            ", with none missing."))
     parts.append(
-        "**`net_4_viz.py` runs last, not fourth.** Its static figures need only net_2 and "
-        "net_3, but the interactive explorer enriches nodes from net_6 (attributes), "
-        "net_7 (section-10 exposure) and net_8 (the section-11 fit gap). Running it "
-        "earlier is not an error — each input is optional and the explorer degrades "
-        "gracefully, omitting the colorings it cannot build — but the explorer is only "
-        "complete when built after those stages. Rebuild it alone with "
-        "`net_4_viz.py --only html`.")
+        "**The numbering is the run order.** The scripts were renumbered so that "
+        "`net_1` through `net_8` execute in the order their names imply; before that "
+        "the visualization stage was called `net_4` while running eighth, and the "
+        "layer stage was called `net_5` while running fourth, which misled every "
+        "reader of the directory. The dependency that forces the order is real: "
+        "`net_8_viz.py`'s static figures need only net_2 and net_3, but the "
+        "interactive explorer enriches nodes from net_5 (attributes), net_6 "
+        "(section-10 exposure) and net_7 (the section-11 fit gap). Running it earlier "
+        "is not an error — each input is optional and the explorer degrades "
+        "gracefully, omitting the colorings it cannot build — but the explorer is "
+        "only complete when built after those stages. Rebuild it alone with "
+        "`net_8_viz.py --only html`.")
     parts.append(
         "Scraping is stages 1-13 of `run_of_dashboard_scrapes.py`, shard-checkpointed, "
         "safe at 1-2 requests per second, and resumed by re-issuing the same command. All "
@@ -4532,7 +4537,7 @@ def sec13_caveats(T: dict) -> str:
         f"a `cnpj_root` for {n_cnpj} of {n_org} orgs, and that is the coverage the "
         "edge-level `same_conglomerate` flag inherits, so those flags (and the "
         "robustness variants built on them) are lower bounds. `net_node_attrs` resolves "
-        f"{n_attr} of {n_attr_tot} after `net_6_attributes.py` adds name-matching "
+        f"{n_attr} of {n_attr_tot} after `net_5_attributes.py` adds name-matching "
         "routes, and section 10's conglomerate panel uses that wider map. Neither number "
         "is wrong; they cover different things and each use names its source table.\n"
         "- **Censoring** — entries at the dashboard start are left-censored; the last "
@@ -4569,7 +4574,7 @@ def sec13_caveats(T: dict) -> str:
     parts.append("### Directions")
     if T.get("net_gravity_results") is None:
         parts.append(
-            "Section 11 is unpopulated in this build: `net_8_gravity.py` has not run, and "
+            "Section 11 is unpopulated in this build: `net_7_gravity.py` has not run, and "
             "until it does the dyadic results referred to above are absent rather than "
             "null.")
     parts.append(
@@ -4720,7 +4725,7 @@ def build_summary(T: dict, name_map: dict) -> str:
         if (FIGS / fname).exists():
             lines.append(f"![{fname[:-4]}]({rel})")
         else:
-            lines.append(f"*({fname} pending — run net_4_viz.py.)*")
+            lines.append(f"*({fname} pending — run net_8_viz.py.)*")
     lines.append("")
     lines.append("Full report: [../Open_Finance_Competition/NETWORK_OPFIN.md]"
                  "(../Open_Finance_Competition/NETWORK_OPFIN.md).")

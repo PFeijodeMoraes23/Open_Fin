@@ -1,4 +1,4 @@
-"""net_5_layers.py — information-type layers of the OF transmission network.
+"""net_4_layers.py — information-type layers of the OF transmission network.
 
 Author: Pedro Feijo de Moraes
 
@@ -87,8 +87,8 @@ directly and fills itself in as soon as they exist — nothing here renames thos
 columns — so simply re-run make_network_report.py afterwards.
 
 Usage (from Open-Finance/Code/, after stage 11 = scrape_23_of_pair_api.py):
-    python Open_Finance_Competition/net_5_layers.py
-    python Open_Finance_Competition/net_5_layers.py --no-figures
+    python Open_Finance_Competition/net_4_layers.py
+    python Open_Finance_Competition/net_4_layers.py --no-figures
 """
 from __future__ import annotations
 
@@ -130,7 +130,7 @@ CHOKE_THRESHOLD = 0.5
 plt.rcParams.update({"figure.dpi": 130, "font.size": 10, "axes.grid": True,
                      "grid.alpha": 0.3, "axes.titlesize": 12})
 
-log = logging.getLogger("net_5_layers")
+log = logging.getLogger("net_4_layers")
 
 LAYER_EDGE_COLS = ["date", "phase", "api_id", "api_name", "semantic_category",
                    "transmitter_id", "receiver_id", "total", "total_adj", "self_loop"]
@@ -154,7 +154,7 @@ def _setup_logging() -> None:
     paths.ensure_dirs()
     log.setLevel(logging.INFO)
     fmt = logging.Formatter("%(asctime)s %(levelname)-7s %(message)s")
-    fh = RotatingFileHandler(paths.LOGS / "net_5_layers.log", maxBytes=5_000_000,
+    fh = RotatingFileHandler(paths.LOGS / "net_4_layers.log", maxBytes=5_000_000,
                              backupCount=3, encoding="utf-8")
     fh.setFormatter(fmt)
     ch = logging.StreamHandler(sys.stdout)

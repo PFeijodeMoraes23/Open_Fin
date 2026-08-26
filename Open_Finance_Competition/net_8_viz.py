@@ -1,4 +1,4 @@
-"""net_4_viz.py — static network figures (n5-n12) + interactive pyvis explorer.
+"""net_8_viz.py — static network figures (n5-n12) + interactive pyvis explorer.
 
 Author: Pedro Feijo de Moraes
 
@@ -21,7 +21,7 @@ The explorer optionally enriches nodes from later stages — attributes (net_6),
 section-10 exposure (net_7) and the gravity fit gap (net_8). Each is loaded only if
 present, so this script still runs standalone at its place in the pipeline; but to
 embed all of them the explorer must be rebuilt AFTER those stages, which is why the
-documented run order puts net_4_viz.py last. Re-running it costs about a minute.
+documented run order puts net_8_viz.py last. Re-running it costs about a minute.
 
 Design notes:
   * Backbone = disparity filter (Serrano et al. 2009), alpha=0.05: an edge is kept
@@ -41,8 +41,8 @@ Design notes:
   * Every stochastic call gets seed=42.
 
 Usage (from Open-Finance/Code/, after net_2_build.py and net_3_structure.py):
-    python Open_Finance_Competition/net_4_viz.py
-    python Open_Finance_Competition/net_4_viz.py --only n5 n6 html
+    python Open_Finance_Competition/net_8_viz.py
+    python Open_Finance_Competition/net_8_viz.py --only n5 n6 html
 """
 from __future__ import annotations
 
@@ -90,7 +90,7 @@ GRAY = "#999999"
 # diag_entry_dynamics.py and diag_phi_mc_recovery.py. A reader holding both papers
 # must never see blue mean "incumbent" in one and "digital" in the other, so these
 # two hexes are deliberately NOT taken from the OKABE list the rest of this file
-# uses — do not "fix" them back to it. net_7_outcomes.py imports this dict (and
+# uses — do not "fix" them back to it. net_6_outcomes.py imports this dict (and
 # BD_NAME) rather than repeating the mapping; the explorer's choke-edge highlight
 # was moved off #D55E00 because D's #E64A19 made the two indistinguishable.
 BD_COLOR = {"B": "#1565C0", "D": "#E64A19"}
@@ -140,7 +140,7 @@ REMOVAL_TWO_SIDED = (
 plt.rcParams.update({"figure.dpi": 130, "font.size": 10, "axes.grid": True,
                      "grid.alpha": 0.3, "axes.titlesize": 12})
 
-log = logging.getLogger("net_4_viz")
+log = logging.getLogger("net_8_viz")
 
 # input parquet -> script that produces it (for the missing-input guard)
 INPUTS = {
@@ -160,7 +160,7 @@ def _setup_logging() -> None:
     paths.ensure_dirs()
     log.setLevel(logging.INFO)
     fmt = logging.Formatter("%(asctime)s %(levelname)-7s %(message)s")
-    fh = RotatingFileHandler(paths.LOGS / "net_4_viz.log", maxBytes=5_000_000,
+    fh = RotatingFileHandler(paths.LOGS / "net_8_viz.log", maxBytes=5_000_000,
                              backupCount=3, encoding="utf-8")
     fh.setFormatter(fmt)
     ch = logging.StreamHandler(sys.stdout)
@@ -1121,7 +1121,7 @@ def load_node_context() -> tuple[pd.DataFrame, dict, dict]:
             log.warning("explorer: net_gravity_nodefit lacks %s — fit coloring skipped",
                         sorted(need - set(nf.columns)))
     else:
-        log.info("explorer: no net_gravity_nodefit (run net_8_gravity.py) — the fit "
+        log.info("explorer: no net_gravity_nodefit (run net_7_gravity.py) — the fit "
                  "coloring is omitted from the HTML")
     return attrs, expo, fit
 
@@ -3654,7 +3654,7 @@ function ofSrc(parent, src){
 function ofPending(parent, what, script){
   var d = ofDiv("ofpend", parent);
   d.textContent = what + " is not in this build — run "
-    + script + " and rebuild the explorer with net_4_viz.py --only html.";
+    + script + " and rebuild the explorer with net_8_viz.py --only html.";
   return d;
 }
 function ofSeries(block, key, name){
@@ -3891,7 +3891,7 @@ function ofTabRemoval(host){
 /* ------------------------------------------------------------------- layers -- */
 function ofTabLayers(host){
   var L = OFDATA.layers;
-  if (!L){ ofPending(host, "The information-type layers", "net_5_layers.py"); return; }
+  if (!L){ ofPending(host, "The information-type layers", "net_4_layers.py"); return; }
   var intro = ofDiv("ofintro", host);
   intro.textContent = "What kind of data moves, and whether the types travel over "
     + "the same relationships. Volume shares are of the phase's adjusted calls; "
@@ -3961,7 +3961,7 @@ function ofLadder(host, block, spec, sample, title, terms, labels, scale, note){
 
 function ofTabGravity(host){
   var G = OFDATA.gravity;
-  if (!G){ ofPending(host, "The dyadic gravity results", "net_8_gravity.py"); return; }
+  if (!G){ ofPending(host, "The dyadic gravity results", "net_7_gravity.py"); return; }
   var intro = ofDiv("ofintro", host);
   intro.textContent = G.intro;
   G.ladders.forEach(function(L){
@@ -3992,7 +3992,7 @@ function ofTabGravity(host){
 function ofTabOutcomes(host){
   var O = OFDATA.outcomes;
   if (!O){ ofPending(host, "The deposit and spread regressions",
-                     "net_7_outcomes.py"); return; }
+                     "net_6_outcomes.py"); return; }
   var intro = ofDiv("ofintro", host);
   intro.textContent = O.intro;
   O.ladders.forEach(function(L){
@@ -4587,8 +4587,8 @@ def make_explorer(qe: pd.DataFrame, names: dict, window: list[str], alpha: float
 
     payload["provenance"] = {
         "Network canvas and node dossiers": ["net_edges_quarter", "net_2_build.py"],
-        "Institution attributes": ["net_node_attrs", "net_6_attributes.py"],
-        "Community and core schemes": ["computed on the drawn window", "net_4_viz.py"],
+        "Institution attributes": ["net_node_attrs", "net_5_attributes.py"],
+        "Community and core schemes": ["computed on the drawn window", "net_8_viz.py"],
         "Entry cohort": ["net_nodes", "net_2_build.py"],
         "Structure series": ["net_metrics_global_quarter, net_temporal_quarter, "
                              "net_meso_summary_quarter", "net_3_structure.py"],
@@ -4597,16 +4597,16 @@ def make_explorer(qe: pd.DataFrame, names: dict, window: list[str], alpha: float
         "Node-removal curves": ["net_removal_curve_quarter, "
                                 "net_removal_summary_quarter", "net_3_structure.py"],
         "Information-type layers": ["net_layer_summary, net_layer_overlap",
-                                    "net_5_layers.py"],
+                                    "net_4_layers.py"],
         "Era comparison": ["net_metrics_global_quarter, net_meso_summary_quarter, "
                            "net_removal_summary_quarter, net_edge_dependency_quarter, "
                            "net_metrics_node_month, net_temporal_quarter, "
                            "net_layer_summary",
-                           "net_3_structure.py and net_5_layers.py"],
+                           "net_3_structure.py and net_4_layers.py"],
         "Section 10 exposure and ladders": ["net_outcome_panel, net_outcome_results",
-                                            "net_7_outcomes.py"],
+                                            "net_6_outcomes.py"],
         "Section 11 ladders and node fit": ["net_gravity_results, "
-                                            "net_gravity_nodefit", "net_8_gravity.py"],
+                                            "net_gravity_nodefit", "net_7_gravity.py"],
     }
     html = _assemble_html(net, payload=payload, schemes=schemes, legends=legends,
                           header_html=header_html, toolbar_html=toolbar_html)

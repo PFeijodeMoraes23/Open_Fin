@@ -39,7 +39,7 @@ dashboard aggregates, so a violation means a scraper bug, not a data quirk.
        flags and the row count of net_meso_node_quarter
 
 I/J cover the scrape_23 pair x API layer and SKIP cleanly until it exists; K covers
-net_8_gravity.py's dyad panels and SKIPs until that stage has run.
+net_7_gravity.py's dyad panels and SKIPs until that stage has run.
 
 L-O re-validate net_3_structure.py's STORED output. That stage has its own _sanity
 asserts and they are good ones, but they fire only when the stage re-runs — and nobody
@@ -439,7 +439,7 @@ def main() -> int:
              warn, fail)
     else:
         results.append(("K1/K2. net_dyads vs of_pair_totals", "SKIP", None,
-                        "panel missing (net_8_gravity.py not run yet)"))
+                        "panel missing (net_7_gravity.py not run yet)"))
     if dyq is not None and eqt is not None:
         a = dyq.groupby(["phase", "quarter"])["total"].sum()
         b = eqt.groupby(["phase", "quarter"])["total"].sum()
@@ -447,7 +447,7 @@ def main() -> int:
              warn, fail)
     else:
         results.append(("K3. net_dyads_quarter vs net_edges_quarter", "SKIP", None,
-                        "panel missing (net_8_gravity.py not run yet)"))
+                        "panel missing (net_7_gravity.py not run yet)"))
 
     # K4 — the per-node model fit must add up to the dyad panel it was fitted on:
     # summing each side's degrees counts every non-self tie exactly once, and a
@@ -470,7 +470,7 @@ def main() -> int:
                                   f"vs {r[4]} ties" for r in (bad or rows))))
     else:
         results.append(("K4. net_gravity_nodefit vs net_dyads", "SKIP", None,
-                        "panel missing (net_8_gravity.py not run yet)"))
+                        "panel missing (net_7_gravity.py not run yet)"))
 
     # ---- L-O: net_3_structure.py's stored panels -------------------------- #
     # Every check below is one of net_3's own _sanity invariants, re-asked of the file

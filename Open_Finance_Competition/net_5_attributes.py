@@ -1,4 +1,4 @@
-"""net_6_attributes.py — institution attributes for the 173 OF network nodes.
+"""net_5_attributes.py — institution attributes for the 173 OF network nodes.
 
 Author: Pedro Feijo de Moraes
 
@@ -46,8 +46,8 @@ Design
   gateways that are not BCB-regulated financial institutions have no IF.Data
   row by construction. They stay unmatched; nothing is forced.
 * **Egan panels** (read-only) supply the economic attributes: `is_digital_D`
-  from `market_panel_with_fees.csv` via analysis_12's `bank_type_map()` recipe
-  verbatim (D iff CODMUN_IBGE == 0), and has_ip / is_coop / is_state_owned /
+  from `market_panel_with_fees.csv` via `utils.bank_type.bank_type_map()`
+  via utils.bank_type (is_B: 1=B, 0=D), and has_ip / is_coop / is_state_owned /
   log_total_assets from the latest quarter of `bank_chars_panel.csv` keyed on
   CodConglomeradoPrudencial (`chars_asof` stamps which quarter).
 
@@ -83,8 +83,8 @@ Outputs:
   processed/net_node_attrs_matchlog.csv/.parquet  per-route match counts
 
 Usage (from Open-Finance/Code/):
-    python Open_Finance_Competition/net_6_attributes.py
-    python Open_Finance_Competition/net_6_attributes.py --no-assert
+    python Open_Finance_Competition/net_5_attributes.py
+    python Open_Finance_Competition/net_5_attributes.py --no-assert
 """
 from __future__ import annotations
 
@@ -96,6 +96,7 @@ CODE = HERE.parent
 sys.path.insert(0, str(CODE / "Open_Finance_Debt"))
 
 from utils import paths  # noqa: E402
+from utils.bank_type import bank_type_map  # noqa: E402  # noqa: E402
 from utils.of_shards import atomic_write_outputs  # noqa: E402
 
 import argparse           # noqa: E402
@@ -113,6 +114,8 @@ DIR_ARCHIVE = paths.RAW / "of_panel"
 
 IF_LIST_DIR = paths.OPEN_FINANCE / "shared" / "IF_DATA" / "List"
 EGAN = paths.OPEN_FINANCE / "BCB" / "Egan_et_al_2025_Rep" / "processed"
+# The B/D classification is read from this panel by utils.bank_type; the constant
+# stays for provenance/logging only. Do not read it directly to re-derive B/D.
 MARKET = EGAN / "market_panel_with_fees.csv"
 BANK_CHARS = EGAN / "bank_chars_panel.csv"
 DEPOSITS = EGAN / "deposits_panel.csv"
@@ -145,7 +148,7 @@ def _setup_logging() -> None:
     paths.ensure_dirs()
     log.setLevel(logging.INFO)
     fmt = logging.Formatter("%(asctime)s %(levelname)-7s %(message)s")
-    fh = RotatingFileHandler(paths.LOGS / "net_6_attributes.log", maxBytes=5_000_000,
+    fh = RotatingFileHandler(paths.LOGS / "net_5_attributes.log", maxBytes=5_000_000,
                              backupCount=3, encoding="utf-8")
     fh.setFormatter(fmt)
     ch = logging.StreamHandler(sys.stdout)
@@ -470,38 +473,29 @@ def _first_row_for_root(m: pd.DataFrame, root: str) -> int | None:
 # (3) Egan attributes
 # ---------------------------------------------------------------------------
 
-def bank_type_map() -> pd.Series:
-    """cnpj_root -> 'B'/'D' from the Deposit-Competition market panel (read-only).
+# bank_type_map is imported from utils.bank_type — the B/D split is READ from the
+# Deposit-Competition market panel, never re-derived here. See that module.
 
-    Copied VERBATIM from analysis_12_institution_usage.bank_type_map() so the
-    network's digital flag is the same object the credit analysis uses.
+
+def load_deposits_keys() -> pd.DataFrame:
+    """Conglomerate keys of the Egan deposits panel.
+
+    Returns unique (CodConglomeradoPrudencial, CNPJ_Lider root) pairs, used to flag
+    deposits-panel membership and to reach a conglomerate's leader root.
+
+    This function used to ALSO return a locally re-derived B/D fallback for
+    conglomerates the market panel omits. That was removed: the split now has a
+    single provenance (utils.bank_type, reading the market panel), and an
+    institution the market panel does not carry is left unclassified rather than
+    classified by a second copy of the rule.
     """
-    mp = pd.read_csv(MARKET, usecols=["CNPJ_Lider", "CODMUN_IBGE"], dtype=str)
-    dd = mp["CNPJ_Lider"].astype(str).str.split(".").str[0].str.replace(r"\D", "", regex=True)
-    mp["cnpj_root"] = dd.where(dd.str.len() <= 8, dd.str[:8]).str.zfill(8)
-    mp["is_D"] = mp["CODMUN_IBGE"].astype(str).str.split(".").str[0] == "0"
-    return mp.groupby("cnpj_root")["is_D"].max().map({True: "D", False: "B"})
-
-
-def load_deposits_keys() -> tuple[pd.DataFrame, pd.Series]:
-    """Conglomerate keys of the Egan deposits panel + a same-recipe B/D fallback.
-
-    Returns (keys, congl_is_D):
-      keys        unique (CodConglomeradoPrudencial, CNPJ_Lider root) pairs;
-      congl_is_D  CodConglomeradoPrudencial -> 'D'/'B' derived from the SAME
-                  CODMUN_IBGE == 0 rule, used only to close the last gap for
-                  conglomerates the (narrower) market panel does not carry.
-    """
-    dp = pd.read_csv(DEPOSITS, usecols=["CodConglomeradoPrudencial", "CNPJ_Lider",
-                                        "CODMUN_IBGE"], dtype=str)
+    dp = pd.read_csv(DEPOSITS, usecols=["CodConglomeradoPrudencial", "CNPJ_Lider"],
+                     dtype=str)
     dp["root"] = _root8(dp["CNPJ_Lider"])
-    dp["is_D"] = dp["CODMUN_IBGE"].astype(str).str.split(".").str[0] == "0"
-    congl_is_D = (dp.groupby("CodConglomeradoPrudencial")["is_D"].max()
-                  .map({True: "D", False: "B"}))
     keys = dp[["CodConglomeradoPrudencial", "root"]].drop_duplicates()
     log.info("deposits panel: %d conglomerates, %d leader roots",
              keys["CodConglomeradoPrudencial"].nunique(), keys["root"].nunique())
-    return keys, congl_is_D
+    return keys
 
 
 def load_bank_chars() -> pd.DataFrame:
@@ -575,7 +569,7 @@ def load_directory_names() -> dict[str, str]:
 
 def assemble(nodes: pd.DataFrame, matched: pd.DataFrame, m: pd.DataFrame,
              bt: pd.Series, bc: pd.DataFrame, dep_keys: pd.DataFrame,
-             congl_is_D: pd.Series) -> pd.DataFrame:
+             ) -> pd.DataFrame:
     """Glue the IF.Data row, the Egan chars and the flags onto the org roster."""
     a = matched.copy()
     pos = a["_pos"]
@@ -632,21 +626,24 @@ def assemble(nodes: pd.DataFrame, matched: pd.DataFrame, m: pd.DataFrame,
                               | a["lider_root"].isin(dep_root)
                               | a["cnpj_root"].astype("string").isin(dep_root))
 
-    # B/D flag: leader root, then own root, then the conglomerate's leader root,
-    # then (only for deposits-panel members the market panel omits) the same
-    # CODMUN_IBGE==0 rule computed on the deposits panel itself.
+    # B/D flag: leader root, then own root, then the conglomerate's leader root.
+    # The MARKET PANEL IS THE ONLY SOURCE. A deposits-panel fallback used to close
+    # the remaining gap by re-deriving the rule locally; it was removed so the split
+    # has exactly one provenance (utils.bank_type). Institutions the market panel
+    # does not carry are left unclassified rather than classified by a second recipe.
     congl2root = (dep_keys.dropna(subset=["CodConglomeradoPrudencial"])
                   .groupby("CodConglomeradoPrudencial")["root"]
                   .agg(lambda s: s.iloc[0] if s.nunique() == 1 else pd.NA))
     d = (a["lider_root"].map(bt)
          .fillna(a["cnpj_root"].astype("string").map(bt))
          .fillna(a["cod_conglom_prud"].map(congl2root).map(bt)))
-    n_market = int(d.notna().sum())
-    d = d.fillna(a["cod_conglom_prud"].map(congl_is_D).where(a["in_deposits_panel"]))
     a["is_digital_D"] = d.astype("string")
-    log.info("is_digital_D: %d from the market panel, %d closed on the deposits panel, "
-             "%d D / %d B", n_market, int(a["is_digital_D"].notna().sum()) - n_market,
-             int((a["is_digital_D"] == "D").sum()), int((a["is_digital_D"] == "B").sum()))
+    dep_unres = int((a["in_deposits_panel"].astype(bool) & a["is_digital_D"].isna()).sum())
+    log.info("is_digital_D: %d resolved from the market panel (%d D / %d B); "
+             "%d deposits-panel row(s) unresolved (market panel does not carry them)",
+             int(a["is_digital_D"].notna().sum()),
+             int((a["is_digital_D"] == "D").sum()),
+             int((a["is_digital_D"] == "B").sum()), dep_unres)
 
     a["organisation"] = nodes.set_index("org_id").loc[a["org_id"], "organisation"].values
     return a[ATTR_COLS]
@@ -695,14 +692,18 @@ def check_coverage(attrs: pd.DataFrame, no_assert: bool) -> None:
         else:
             log.info("coverage OK — %s", line)
 
+    # Not a hard floor any more. B/D now comes ONLY from the market panel, so a
+    # deposits-panel member the market panel omits is legitimately unclassified;
+    # it used to be filled by a locally re-derived rule. Reported, not asserted —
+    # the names are logged so a coverage regression is still visible.
     dep = attrs["in_deposits_panel"].astype(bool)
     missing = int((dep & attrs["is_digital_D"].isna()).sum())
     if missing:
-        failures.append(f"is_digital_D missing for {missing} of {int(dep.sum())} "
-                        "in_deposits_panel rows (must be 100%)")
-        log.error("COVERAGE FLOOR MISSED — %s", failures[-1])
-        log.error("    offenders: %s",
-                  attrs.loc[dep & attrs["is_digital_D"].isna(), "organisation"].tolist())
+        log.warning("is_digital_D unresolved for %d of %d in_deposits_panel rows "
+                    "(market panel does not carry them; no local fallback by design)",
+                    missing, int(dep.sum()))
+        log.warning("    unresolved: %s",
+                    attrs.loc[dep & attrs["is_digital_D"].isna(), "organisation"].tolist())
     else:
         log.info("coverage OK — is_digital_D non-null for all %d in_deposits_panel rows",
                  int(dep.sum()))
@@ -751,9 +752,9 @@ def main() -> None:
     log.info("bank_type_map: %d cnpj_roots (%d D / %d B)", len(bt),
              int((bt == "D").sum()), int((bt == "B").sum()))
     bc = load_bank_chars()
-    dep_keys, congl_is_D = load_deposits_keys()
+    dep_keys = load_deposits_keys()
 
-    attrs = assemble(nodes, matched, m, bt, bc, dep_keys, congl_is_D)
+    attrs = assemble(nodes, matched, m, bt, bc, dep_keys)
     assert len(attrs) == len(nodes), f"net_node_attrs {len(attrs)} rows != {len(nodes)} orgs"
     assert attrs["org_id"].is_unique, "net_node_attrs.org_id is not unique"
 
