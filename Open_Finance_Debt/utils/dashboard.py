@@ -24,6 +24,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import re
+import threading
 
 import requests
 from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
@@ -127,6 +128,7 @@ def post_json(path: str, payload: dict) -> list | dict:
     cooldown rather than letting tenacity retry straight back into it.
     """
     import time
+    sync_rate_gate()                     # honour --max-rps / an active WAF cooldown
     r = requests.post(BASE_URL + path, json=payload, headers=HEADERS, timeout=90)
     if r.status_code == 403:
         print(f"WAF BLOCK (HTTP 403) on {path} — sleeping {WAF_COOLDOWN_SECONDS / 60:.0f} min "
@@ -170,12 +172,33 @@ def metrics(axis: str, phase: str, dates: list[str], role: str | None = None) ->
 # --------------------------------------------------------------------------- #
 # Server Actions (funnels) — RSC request/response
 # --------------------------------------------------------------------------- #
+# The Server Action takes the whole date grid in ONE body (there is no axis to
+# aggregate over), and the documented payload cap is ~250 dates. Chunk below that
+# with a margin; callers merge the per-date rate rows, which are independent
+# points, so a chunked pull is equivalent to a single one.
+ACTION_MAX_DATES = 220
+
+
 @retry(stop=stop_after_attempt(4),
        wait=wait_exponential(multiplier=1, min=2, max=20),
-       retry=retry_if_exception_type(requests.RequestException))
+       retry=retry_if_exception_type((requests.RequestException, ValueError)))
 def post_action(action_route: str, next_action_hash: str, body) -> str:
-    """POST a Next.js Server Action; returns the raw RSC (text/x-component) body."""
+    """POST a Next.js Server Action; returns the raw RSC (text/x-component) body.
+
+    Three WAF-safety properties, all of which used to be missing here:
+
+    * the process-global request-rate ceiling and 403 cooldown are honoured
+      (:func:`sync_rate_gate`) exactly as the async client honours them;
+    * a 403 is the CloudFront WAF rate block, not a per-request error. Because
+      ``HTTPError`` is a ``RequestException``, ``raise_for_status()`` used to hand
+      403s straight back to tenacity, which retried into the block four times in
+      ~30 s. It now cools down (:data:`WAF_COOLDOWN_SECONDS`) and halves the rate
+      before the retry, like :func:`post_json`;
+    * a 4xx that is NOT a rate block is a payload bug, so it raises
+      :class:`FatalPayloadError` (never retried) instead of burning four attempts.
+    """
     import json
+    import time
     headers = {
         "next-action": next_action_hash,
         "content-type": "text/plain;charset=UTF-8",
@@ -184,17 +207,52 @@ def post_action(action_route: str, next_action_hash: str, body) -> str:
         "referer": BASE_URL + action_route,
         "user-agent": HEADERS["user-agent"],
     }
+    sync_rate_gate()
     r = requests.post(BASE_URL + action_route, data=json.dumps(body), headers=headers, timeout=90)
+    if r.status_code == 403:
+        _note_waf_block()
+        time.sleep(WAF_COOLDOWN_SECONDS)
+        raise ValueError(f"WAF 403 on {action_route} (cooled down; retrying)")
+    if 400 <= r.status_code < 500 and r.status_code != 429:
+        raise FatalPayloadError(f"{action_route} HTTP {r.status_code}: {r.text[:400]}")
     r.raise_for_status()
     return r.text
 
 
 _RATE_RX = re.compile(r'"date":"\$D([0-9T:.\-Z]+)","rate":([0-9.eE+\-]+)')
+# One entry per requested correlation: {client, server, clientName, serverName, rates:[…]}.
+# The client bundle renders these as "<clientName ?? TODOS> > <serverName ?? TODOS>".
+_SERIES_RX = re.compile(r'"client":(null|"[0-9a-fA-F-]+")\s*,\s*"server":(null|"[0-9a-fA-F-]+")')
 
 
 def parse_rsc_rates(text: str) -> list[dict]:
-    """Extract [{date, rate}] pairs from a funnel Server Action's RSC response."""
+    """Extract [{date, rate}] pairs from a funnel Server Action's RSC response.
+
+    NOTE: the response carries ONE object per requested ``correlations`` entry,
+    each with its own ``rates`` array, and this flattens all of them into a single
+    stream. That is correct only for a single-correlation request (the national
+    series). For a multi-correlation body use :func:`parse_rsc_series`.
+    """
     return [{"date": m.group(1), "rate": float(m.group(2))} for m in _RATE_RX.finditer(text)]
+
+
+def parse_rsc_series(text: str) -> list[dict]:
+    """Split a funnel RSC response into its per-correlation series.
+
+    Returns ``[{client, server, rates:[{date, rate}]}]`` — one entry per
+    ``correlations`` slot in the request, in response order. Falls back to a
+    single unlabelled series when the response carries no correlation markers.
+    """
+    marks = [(m.start(), m.group(1), m.group(2)) for m in _SERIES_RX.finditer(text)]
+    if not marks:
+        return [{"client": None, "server": None, "rates": parse_rsc_rates(text)}]
+    out = []
+    for i, (pos, client, server) in enumerate(marks):
+        end = marks[i + 1][0] if i + 1 < len(marks) else len(text)
+        out.append({"client": None if client == "null" else client.strip('"'),
+                    "server": None if server == "null" else server.strip('"'),
+                    "rates": parse_rsc_rates(text[pos:end])})
+    return out
 
 
 def dates_as_rsc(dates: list[str]) -> list[str]:
@@ -206,7 +264,12 @@ def dates_as_rsc(dates: list[str]) -> list[str]:
 # RSC flight extraction (monitoring snapshot, server-rendered pages)
 # --------------------------------------------------------------------------- #
 def fetch_html(route: str) -> str:
+    """GET a page (or a static asset) as text, honouring the sync rate gate."""
+    sync_rate_gate()
     r = requests.get(BASE_URL + route, headers={"user-agent": HEADERS["user-agent"]}, timeout=60)
+    if r.status_code == 403:
+        _note_waf_block()
+        raise ValueError(f"WAF 403 on GET {route}")
     r.raise_for_status()
     return r.text
 
@@ -294,6 +357,36 @@ class RateLimiter:
 _LIMITER = RateLimiter(0.0)
 _WAF_BLOCKED_UNTIL = 0.0
 _LOG = None                 # set by set_logger() so warnings reach the scraper's log FILE
+
+_SYNC_NEXT = 0.0                     # next allowed departure time for the sync clients
+_SYNC_LOCK = threading.Lock()
+
+
+def sync_rate_gate() -> None:
+    """Blocking twin of ``RateLimiter.acquire()`` + ``_await_waf_cooldown()``.
+
+    :class:`RateLimiter` is async-only, so the SYNC clients (``post_action`` and
+    anything else built on :mod:`requests`) used to ignore ``--max-rps``
+    completely and departed as fast as the network allowed. This applies the same
+    process-global budget with plain sleeps, and parks on an outstanding WAF
+    cooldown before departing, so a 403 anywhere quiets the sync path too.
+    """
+    global _SYNC_NEXT
+    import time
+    while True:                                   # a 403 anywhere parks everyone
+        remaining = _WAF_BLOCKED_UNTIL - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(remaining, 15.0))
+    rps = _LIMITER.rps
+    if rps <= 0:
+        return
+    with _SYNC_LOCK:
+        now = time.monotonic()
+        wait = max(0.0, _SYNC_NEXT - now)
+        _SYNC_NEXT = max(now, _SYNC_NEXT) + 1.0 / rps
+    if wait > 0:
+        time.sleep(wait)
 
 
 def set_rate_limit(rps: float) -> None:

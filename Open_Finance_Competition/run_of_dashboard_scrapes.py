@@ -72,7 +72,7 @@ STEPS = [
     (5, OFD, "scrape_3_consents.py", [],
      "Refresh active + unique consents", True),
     (6, OFD, "scrape_4_funnels.py", [],
-     "Funnels via Server Action (Playwright) — opt-in: --funnels", True),
+     "Funnels via Server Action (4 req) — opt-in: --funnels", True),
     (7, OFD, "scrape_20_of_institution_panel.py", [],
      "Institution panel + national refresh + endpoint catalog (~1.6k req)", True),
     (8, OFD, "scrape_21_of_network.py", [],
@@ -89,7 +89,10 @@ STEPS = [
      "Per-layer network analysis (information-type layers)", False),
 ]
 OPT_IN = {6}                       # stages skipped unless explicitly enabled
-RESOURCE_STAGES = {1, 2, 3, 7, 8, 9, 11}   # our new scrapers accept the resource flags
+# Scrapers that accept the resource-courtesy flags (--max-rps, the pause sentinel,
+# --priority). Stage 6 joined them on 2026-08-26: it used to run un-paced and deaf
+# to the watchdog because its 4 Server Action requests go through the SYNC client.
+RESOURCE_STAGES = {1, 2, 3, 6, 7, 8, 9, 11}
 
 # --------------------------------------------------------------------------- #
 sys.path.insert(0, str(OFD))

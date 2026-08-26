@@ -47,8 +47,15 @@ from . import paths
 log = logging.getLogger(__name__)
 
 EGAN = paths.OPEN_FINANCE / "BCB" / "Egan_et_al_2025_Rep" / "processed"
-MARKET_CSV = EGAN / "market_panel_with_fees.csv"
-MARKET_PQ = EGAN / "market_panel_with_fees.parquet"
+# The PLAIN market panel, not the fee-patched twin. Only CNPJ_Lider and is_B are read
+# here, so the fee columns buy nothing — and `market_panel_with_fees.*` is produced by a
+# LATER patch step, so it necessarily trails a subsequent market-panel refresh. Reading
+# the primary build removes that skew and keeps the parquet fast path usable (the
+# with_fees parquet was left stale and without is_B, which is what forced the
+# content-based selection below). Verified 2026-08-26: both files yield the identical
+# 536-root map, zero disagreements.
+MARKET_CSV = EGAN / "market_panel.csv"
+MARKET_PQ = EGAN / "market_panel.parquet"
 
 KEY_COL = "CNPJ_Lider"
 FLAG_COL = "is_B"          # 1 = brick-and-mortar, 0 = digital
@@ -66,25 +73,54 @@ def cnpj_root(s: pd.Series) -> pd.Series:
     return x.str[:8].str.zfill(8)
 
 
-def _read_market(cols: list[str]) -> pd.DataFrame:
-    if MARKET_PQ.exists():
-        return pd.read_parquet(MARKET_PQ, columns=cols)
-    if MARKET_CSV.exists():
-        return pd.read_csv(MARKET_CSV, usecols=cols, dtype=str)
-    raise FileNotFoundError(
-        f"Deposit-Competition market panel not found. Looked for {MARKET_PQ} and "
-        f"{MARKET_CSV}. Build it in Egan_et_al_2025_Rep first; the B/D "
-        f"classification is read from there and is not derived locally.")
-
-
-def _available_cols() -> set[str]:
-    """Column names of the panel, read without loading the body."""
-    if MARKET_PQ.exists():
+def _cols_of(path) -> set[str]:
+    """Column names of one panel file, read without loading the body."""
+    if path.suffix == ".parquet":
         import pyarrow.parquet as pq
-        return set(pq.ParquetFile(MARKET_PQ).schema.names)
-    if MARKET_CSV.exists():
-        return set(pd.read_csv(MARKET_CSV, nrows=0).columns)
-    return set()
+        return set(pq.ParquetFile(path).schema.names)
+    return set(pd.read_csv(path, nrows=0).columns)
+
+
+def _select_source():
+    """Pick the panel file to read — by CONTENT, not by format.
+
+    The parquet twin is only an I/O convenience; it is regenerated from the CSV
+    and can lag it. A stale twin without `is_B` beside a fresh CSV with it would
+    otherwise be chosen for speed and silently route every consumer onto the
+    legacy proxy. So: prefer whichever file carries `is_B`; among those, the
+    newer; and warn whenever the parquet is older than the CSV at all.
+
+    Returns (path, columns).
+    """
+    cands = [(p, _cols_of(p)) for p in (MARKET_PQ, MARKET_CSV) if p.exists()]
+    if not cands:
+        raise FileNotFoundError(
+            f"Deposit-Competition market panel not found. Looked for {MARKET_PQ} and "
+            f"{MARKET_CSV}. Build it in Egan_et_al_2025_Rep first; the B/D "
+            f"classification is read from there and is not derived locally.")
+
+    if MARKET_PQ.exists() and MARKET_CSV.exists():
+        m_pq, m_csv = MARKET_PQ.stat().st_mtime, MARKET_CSV.stat().st_mtime
+        if m_pq < m_csv:
+            log.warning(
+                "market panel parquet twin (%s) is OLDER than the CSV (%s); the twin "
+                "is a derived cache and may be stale — regenerate it from the CSV.",
+                pd.Timestamp(m_pq, unit="s").strftime("%Y-%m-%d %H:%M"),
+                pd.Timestamp(m_csv, unit="s").strftime("%Y-%m-%d %H:%M"))
+
+    with_flag = [c for c in cands if FLAG_COL in c[1]]
+    pool = with_flag or cands
+    path, cols = max(pool, key=lambda c: c[0].stat().st_mtime)
+    if with_flag and len(with_flag) < len(cands):
+        log.warning("only %s carries %r; reading it and ignoring the other file",
+                    path.name, FLAG_COL)
+    return path, cols
+
+
+def _read_market(path, cols: list[str]) -> pd.DataFrame:
+    if path.suffix == ".parquet":
+        return pd.read_parquet(path, columns=cols)
+    return pd.read_csv(path, usecols=cols, dtype=str)
 
 
 @lru_cache(maxsize=1)
@@ -95,7 +131,7 @@ def bank_type_map() -> pd.Series:
     proxy with a warning. Cached — the panel is large and several callers ask for
     this within one run.
     """
-    have = _available_cols()
+    path, have = _select_source()
     if KEY_COL not in have:
         raise KeyError(
             f"market panel has no {KEY_COL!r} column, so the B/D map cannot be "
@@ -103,20 +139,23 @@ def bank_type_map() -> pd.Series:
             f"classification is read.")
 
     if FLAG_COL in have:
-        mp = _read_market([KEY_COL, FLAG_COL])
+        mp = _read_market(path, [KEY_COL, FLAG_COL])
         flag = pd.to_numeric(mp[FLAG_COL], errors="coerce")
         # is_B: 1 -> brick-and-mortar, 0 -> digital. Inverted here, once.
-        mp["is_D"] = flag.eq(0)
+        # Nullable boolean, not bool: a missing is_B must stay missing rather than
+        # collapse to False (which would read as "digital" and quietly invent a class).
+        mp["is_D"] = flag.eq(0).astype("boolean")
         mp.loc[flag.isna(), "is_D"] = pd.NA
-        source = FLAG_COL
+        source = f"{FLAG_COL} ({path.name})"
     elif LEGACY_FLAG_COL in have:
-        mp = _read_market([KEY_COL, LEGACY_FLAG_COL])
+        mp = _read_market(path, [KEY_COL, LEGACY_FLAG_COL])
         mp["is_D"] = mp[LEGACY_FLAG_COL].astype(str).str.split(".").str[0] == "0"
-        source = f"{LEGACY_FLAG_COL} == 0 (LEGACY PROXY)"
+        source = f"{LEGACY_FLAG_COL} == 0 (LEGACY PROXY, {path.name})"
         log.warning(
-            "market panel has no %r column; falling back to the legacy %s proxy. "
-            "That proxy is what the is_B rebuild exists to correct, so treat this "
-            "run as provisional and do not publish from it.", FLAG_COL, LEGACY_FLAG_COL)
+            "neither market panel file carries %r; falling back to the legacy %s "
+            "proxy (read from %s). That proxy is what the is_B rebuild exists to "
+            "correct, so treat this run as provisional and do not publish from it.",
+            FLAG_COL, LEGACY_FLAG_COL, path.name)
     else:
         raise KeyError(
             f"market panel carries neither {FLAG_COL!r} nor {LEGACY_FLAG_COL!r}, so "

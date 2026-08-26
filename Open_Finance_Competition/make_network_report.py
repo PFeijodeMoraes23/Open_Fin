@@ -595,12 +595,10 @@ CAP = {
         "minus the mean of 2018Q1–2021Q2, a post window starting two quarters after the "
         "2021Q3 cutoff the pooled specification uses, so this is a companion picture "
         "rather than the table's estimate; only conglomerates with deposits observed in "
-        "both windows enter, which leaves 24 of the 38 exposed conglomerates in the "
-        "frame and 18 points the B/D classifier does not resolve (drawn gray, and "
-        "included in the fit); and the dashed line is an orientation guide carrying its "
-        "own leverage check in the legend — the slope is +0.36 over all 190 points and "
-        "+0.99 once the single most-exposed conglomerate (≈5.7 SD) is dropped, so it "
-        "reports no magnitude.",
+        "both windows enter, so the exposed units in the frame are a subset of the "
+        "panel's and the points the B/D classifier does not resolve are drawn gray and "
+        "included in the fit; and the dashed line is an orientation guide carrying its "
+        "own leverage check in the legend, so it reports no magnitude.",
     18: "Realized-tie share across the transactional-data dyad universe: by "
         "transmitter size quintile against receiver size tercile, by product-mix "
         "similarity quintile, and by co-membership. The co-membership panel compares "
@@ -2901,14 +2899,29 @@ def _s10_spreads(res: pd.DataFrame | None) -> list[str]:
                     "expo_in_z x post2021Q3 x D")
     b_pool = _cell(res, "spread_ann_a4", "cut21", "full", "beta")
     if None not in (b_base, b_extra, b_pool):
+        # The two legs used to be described as "very nearly cancelling", which was a
+        # claim about their magnitudes rather than a reading of them; once the B/D
+        # classification was rebuilt the digital leg went negative and the description
+        # stopped matching the numbers. Whether the pooled row falls between the two is
+        # now DERIVED, so the sentence cannot assert a relationship the panel denies —
+        # and it says so loudly if it does not, because the pooled and B/D rows are
+        # estimated on different samples and nothing guarantees the ordering.
+        b_dig = b_base + b_extra
+        lo, hi = sorted((b_base, b_dig))
+        rel = (", and it falls between them"
+               if lo <= b_pool <= hi else
+               ", and it does NOT fall between them — the pooled row and the B/D split "
+               "are estimated on different samples, and that has to be reconciled "
+               "before either is quoted")
         out.append(
             f"The pooled {b_pool * 100:+.2f} pp is not a statement that nothing moves. "
-            f"It is a dose-weighted blend of a brick-and-mortar gradient of "
-            f"{b_base * 100:+.2f} pp and a digital one of "
-            f"{(b_base + b_extra) * 100:+.2f} pp that very nearly cancel, which is why "
-            "the pooled number sits between them and why its size carries no meaning on "
-            "its own. Whether the two legs are an exposure dose at all is the subject "
-            "of the horse race below, and the answer there is no."
+            f"On the classified subsample the same exposure term splits into a "
+            f"brick-and-mortar gradient of {b_base * 100:+.2f} pp and a digital one of "
+            f"{b_dig * 100:+.2f} pp{rel}, so the pooled row averages over a difference "
+            "between the two groups rather than measuring a slope they share, and its "
+            "size carries no meaning on its own. Whether the two legs are an exposure "
+            "dose at all is the subject of the horse race below, and the answer there "
+            "is no."
         )
     out.append(md_table_fixed(full, tex=("net_outcomes_spreads_full",
         "Network position and time-deposit spreads, full panel (pp per SD)")))
@@ -2988,6 +3001,7 @@ def _s10_horserace(res: pd.DataFrame | None) -> list[str]:
     eff_b = _cell(res, "spread_ann_a4", "bd_triple", "full", "n_treated_eff", key_b)
     eff_d = _cell(res, "spread_ann_a4", "bd_triple", "full", "n_treated_eff",
                   "expo_in_z x post2021Q3 x D")
+    fwl = _cell(res, "spread_ann_a4", "big5", "collinearity", "beta")
     d1 = _cell(res, "log_dep", "big5", "full", "beta", key_b)
     d2 = _cell(res, "log_dep", "big5", "full", "beta", "big-five x post")
     out = [
@@ -3013,10 +3027,15 @@ def _s10_horserace(res: pd.DataFrame | None) -> list[str]:
             f"The reason is arithmetic rather than statistical: only "
             f"{eff_b - eff_d:,.0f} conglomerates are both classified brick-and-mortar "
             "and carry enough within-variation to identify that term, and all five of "
-            "Brazil's big-five banks are among them — the estimation harness puts the "
-            "correlation between the two regressors, after partialling out the fixed "
-            "effects and the other terms, at −0.83. "
+            "Brazil's big-five banks are among them. "
         )
+        if fwl is not None:
+            body += (
+                f"On this sample the two regressors correlate at {fwl:+.2f} once the "
+                "fixed effects and the other terms in the equation are partialled out, "
+                "so they are competing for the same variation rather than measuring "
+                "different things. "
+            )
     body += (
         "A continuous pre-2021 size × post control does the opposite and raises the "
         "exposure coefficient instead of removing it, so the two controls disagree "
@@ -3032,6 +3051,39 @@ def _s10_horserace(res: pd.DataFrame | None) -> list[str]:
         )
     out.append(body)
     return out
+
+
+def _cap17(res: pd.DataFrame | None) -> str:
+    """Figure 17's caption, with every count read from `net_outcome_results`.
+
+    These numbers were literals until the B/D classification was rebuilt, at which
+    point all of them were wrong while the picture beside them was right — the figure
+    computes its own legend, the caption did not. net_6 now stores the frame's
+    diagnostics (block `figure`, spec `n17`) and both sides read them.
+    """
+    cap = CAP[17]
+
+    def q(term: str):
+        return _cell(res, "n17_frame", "n17", "full", "beta", term)
+
+    n_pts, n_b, n_d = q("points (total)"), q("points (B)"), q("points (D)")
+    n_un, n_in = q("points (unclassified)"), q("exposed conglomerates in frame")
+    sl, sl2, top_z = (q("guide slope (all points)"),
+                      q("guide slope (excl. most-exposed)"), q("most-exposed unit (SD)"))
+    # Denominator is the FULL panel's exposed count (the pooled cut21 sample), not the
+    # B/D triple's: the frame is drawn from the whole panel, and the triple's smaller
+    # count would understate how many units the two-window requirement dropped.
+    n_exp = _cell(res, "spread_ann_a4", "cut21", "full", "n_exposed")
+    if None not in (n_pts, n_b, n_d, n_un, n_in, n_exp):
+        cap += (f" The frame holds {n_pts:,.0f} conglomerates — {n_b:,.0f} B, "
+                f"{n_d:,.0f} D and {n_un:,.0f} the classifier does not resolve — and "
+                f"{n_in:,.0f} of the panel's {n_exp:,.0f} exposed conglomerates survive "
+                f"the requirement that deposits be observed in both windows.")
+    if None not in (n_pts, sl, sl2, top_z):
+        cap += (f" The guide slope is {sl:+.2f} over all {n_pts:,.0f} points and "
+                f"{sl2:+.2f} once the single most-exposed conglomerate "
+                f"(≈{top_z:.1f} SD) is dropped.")
+    return cap
 
 
 def sec10_outcomes(T: dict, name_map: dict) -> str:
@@ -3091,7 +3143,7 @@ def sec10_outcomes(T: dict, name_map: dict) -> str:
                       f"{fpv(r['p_boot'])}, which is the whole argument for reading the "
                       f"bootstrap column rather than the bands.")
     parts.append(fig_block(16, "event_study", cap16, "net_6_outcomes.py"))
-    parts.append(fig_block(17, "position_outcomes", CAP[17], "net_6_outcomes.py"))
+    parts.append(fig_block(17, "position_outcomes", _cap17(res), "net_6_outcomes.py"))
 
     # --- entry --------------------------------------------------------------- #
     ent = T.get("net_outcome_entry")
@@ -3116,7 +3168,7 @@ def sec10_outcomes(T: dict, name_map: dict) -> str:
 
 
 def _s10_reading(res: pd.DataFrame | None) -> str:
-    """The closing paragraph: five sentences, exploratory register, no causal verbs.
+    """The closing paragraph: a short exploratory-register summary, no causal verbs.
 
     Every quantity in it is pulled from `net_outcome_results` so that the prose and the
     tables above it cannot drift apart.
@@ -3127,6 +3179,8 @@ def _s10_reading(res: pd.DataFrame | None) -> str:
     pb1 = _cell(res, "spread_ann_a4", "bd_triple", "full", "p_boot", key_b)
     b2 = _cell(res, "spread_ann_a4", "big5", "full", "beta", key_b)
     p2 = _cell(res, "spread_ann_a4", "big5", "full", "pvalue", key_b)
+    pb2 = _cell(res, "spread_ann_a4", "big5", "full", "p_boot", key_b)
+    fwl = _cell(res, "spread_ann_a4", "big5", "collinearity", "beta")
     eff_b = _cell(res, "spread_ann_a4", "bd_triple", "full", "n_treated_eff", key_b)
     eff_d = _cell(res, "spread_ann_a4", "bd_triple", "full", "n_treated_eff",
                   "expo_in_z x post2021Q3 x D")
@@ -3148,16 +3202,26 @@ def _s10_reading(res: pd.DataFrame | None) -> str:
     s2 += "."
     s3 = ("The brick-and-mortar spread gradient is the one pattern large enough to "
           "notice, and it is statistically fragile")
-    if pb1 is not None and b2 is not None and p2 is not None:
-        s3 += (f": it survives its own wild-cluster bootstrap at p {fpv(pb1)}, but it "
-               f"falls to {b2 * 100:+.2f} pp at p {fpv(p2)} the moment a big-five × "
-               "post dummy joins the regression")
-    if None not in (eff_b, eff_d):
-        s3 += (f", and because all five big banks sit inside the {eff_b - eff_d:,.0f} "
-               "institutions that identify it — the two regressors correlate at −0.83 "
-               "once the fixed effects are partialled out — this design cannot tell an "
-               "exposure dose apart from a big-five level shift")
+    if None not in (pb1, b2, p2, pb2):
+        # Both p-values are quoted, in that order, because they no longer agree: the
+        # analytic one sits just the wrong side of 5% while the bootstrap is nowhere
+        # near it, and this section's whole inference convention is that at this
+        # cluster count the bootstrap is the one that governs. Quoting the analytic
+        # p alone would read as a near-miss finding.
+        s3 += (f": it survives its own wild-cluster bootstrap at p {fpv(pb1)}, but the "
+               f"moment a big-five × post dummy joins the regression it falls to "
+               f"{b2 * 100:+.2f} pp, at analytic p {fpv(p2)} and bootstrap p "
+               f"{fpv(pb2)} — and at this cluster count the bootstrap is the p-value "
+               "that governs")
     s3 += "."
+    if None not in (eff_b, eff_d):
+        s3 += (f" All five big banks sit inside the {eff_b - eff_d:,.0f} institutions "
+               "that identify that gradient")
+        if fwl is not None:
+            s3 += (f", and the two regressors correlate at {fwl:+.2f} once the fixed "
+                   "effects and the other terms are partialled out")
+        s3 += (", so this design cannot tell an exposure dose apart from a big-five "
+               "level shift.")
     s4 = "Neither outcome has a clean pre-period"
     if pt_s and pt_d:
         s4 += (f": a precision-weighted line through the stored pre-cutoff spread "

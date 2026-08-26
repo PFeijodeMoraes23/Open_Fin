@@ -265,3 +265,40 @@ Live (HTTP 200) but absent from the Phase-A list: `/transactional-data/active-co
 and `/payment-initiation/ranking/endpoints`. Confirmed 404: `/open-data/ranking/endpoints`,
 `/open-data/ranking/receivers`, `/payment-initiation/ranking/{apis,transmitters,receivers}`.
 The per-phase section set remains non-uniform, as Phase A warned.
+
+# Phase D — the funnel Server Action takes a per-institution filter (2026-08-26, verified live)
+
+The funnel action's `correlations: [{client, server}]` slot — which `scrape_4_funnels`
+has always sent UNSET — is a real (receiver, transmitter) filter, honoured server-side.
+Settled with 3 requests against `/transactional-data/consents-funnel/transmitters`, over
+the same 195-Friday grid as the national pull, so nothing but the filter differs.
+
+| request | correlations | response |
+|---|---|---|
+| national | `[{client:null, server:null}]` | 187 weekly rates, no name fields |
+| per-institution | `[{client:null, server:"e5a1c7ad-…"}]` | 181 rates + `"serverName":"MERCADO PAGO"` |
+| bilateral | `[{client:"926e3037-…", server:"e5a1c7ad-…"}]` | 180 rates + `"clientName":"NUBANK","serverName":"MERCADO PAGO"` |
+
+Evidence it is not an ignored filter: the series differ (MERCADO PAGO as transmitter runs
+~0.79 in 2026-07 against a national ~0.61; corr with national 0.76 per-institution, 0.66
+bilateral), and the server RESOLVES the UUIDs to names it was never sent.
+
+Notes for the (still gated) per-institution scraper:
+
+- UUIDs are the ordinary `/api/organisations` roster ids (`role=server` = transmitter =
+  "Transmissor"/"Detentor"; `role=client` = receiver = "Receptor"/"Iniciador").
+- The client bundle sends up to **5 correlations in one body**, and the response is one
+  object PER correlation, each with its own `rates` array. `dh.parse_rsc_rates` flattens
+  all of them — use `dh.parse_rsc_series` for multi-correlation bodies.
+- Filtered series DROP weeks with no activity (181/180 points vs the national 187), so the
+  grid is not dense; join on date, never on position.
+- **A bilateral rate is not bounded by 1**: 2026-03-06 for NUBANK←MERCADO PAGO came back at
+  1.5531. Numerator and denominator are evidently attributed to different weeks/pairs, so
+  the pair-level "conversion rate" is not a within-cell share. The national and
+  per-transmitter series stayed inside (0,1).
+- The RSC body carries ONLY `{client, server, clientName, serverName, rates:[{date, rate}]}`
+  — there are no stage-level counts hiding behind the rate regex (checked on the raw
+  `raw/<phase>/funnel-*.rsc.txt` archives now kept by `scrape_4_funnels`).
+- The action id lives in a client chunk as `createServerReference("<40 hex>")`; on
+  2026-08-26 it was `fe5e21e0…` in `/_next/static/chunks/45448-*.js`, reachable with 3 plain
+  GETs and no browser (`scrape_4_funnels.capture_action_hash_http`).

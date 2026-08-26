@@ -936,7 +936,13 @@ def run_checks(p: pd.DataFrame, res: pd.DataFrame, min_exposed: int) -> None:
     # absolute value means someone pre-scaled the outcome upstream, after which the
     # renderer's x100 reports a 100x-inflated effect that still looks plausible.
     # Observed max |beta| is ~0.039.
-    spr = res[res["outcome"].astype("string").str.startswith("spread", na=False)]
+    # `diagnostic` rows are excluded on purpose: big5_collinearity files a CORRELATION
+    # under a spread outcome, and a correlation is < 1.0 by definition. Leaving it in
+    # would satisfy the assertion while making the logged max meaningless — the guard
+    # would report the diagnostic's 0.89 instead of the largest real spread coefficient,
+    # which is the number a maintainer reads to see the 100x error this check exists for.
+    spr = res[res["outcome"].astype("string").str.startswith("spread", na=False)
+              & (res["block"].astype("string") != "diagnostic")]
     b_max = float(spr["beta"].abs().max()) if len(spr) else 0.0
     assert b_max < 1.0, \
         f"spread beta |{b_max}| >= 1.0 — spreads must stay decimal fractions, not pp"
@@ -1041,8 +1047,61 @@ def fig_event_study(res: pd.DataFrame) -> None:
     log.info("wrote %s", FIG / "n16_event_study.png")
 
 
-def fig_position_outcomes(p: pd.DataFrame) -> None:
-    """n17 — within-conglomerate pre->post change in log_dep vs exposure."""
+def big5_collinearity(p: pd.DataFrame) -> list[dict]:
+    """FWL-residual correlation between the two horse-race regressors, per outcome.
+
+    The horse race's conclusion — that this design cannot separate an exposure dose
+    from a big-five level shift — rests entirely on how collinear `expo_in_z x post`
+    and `big-five x post` are once the entity and quarter effects AND the other terms
+    in the equation are partialled out. That number was a literal in the report, so it
+    survived a rebuild of the B/D classification that moved the estimation sample under
+    it. It is computed here, on the big5 spec's own sample, and stored.
+
+    Stored under sample "collinearity" rather than "full" on purpose: the horse-race
+    table renders EVERY stored row of the (outcome, big5, full) cell, so a diagnostic
+    filed there would show up as a phantom coefficient.
+    """
+    import pyfixest as pf  # local import, as in cross_library_check
+
+    d = p.copy()
+    d["post21"] = (d["q"] >= CUT21).astype(float)
+    d["D"] = np.where(d["bank_type"].isna(), np.nan, (d["bank_type"] == "D").astype(float))
+    d["tp21"] = d["expo_in_z"] * d["post21"]
+    d["tpD"] = d["tp21"] * d["D"]
+    d["dpost"] = d["D"] * d["post21"]
+    d["big5_post"] = d["cnpj_root"].isin(BIG5_ROOTS).astype(float) * d["post21"]
+
+    rows: list[dict] = []
+    for ycol, _block in LADDER_OUTCOMES:
+        s = d.dropna(subset=["D"]).dropna(
+            subset=[ycol, "tp21", "tpD", "dpost", "big5_post"])
+        if len(s) < 3 or s["big5_post"].nunique() < 2:
+            continue
+        r1 = pf.feols("tp21 ~ tpD + dpost | cnpj_root + q", data=s).resid()
+        r2 = pf.feols("big5_post ~ tpD + dpost | cnpj_root + q", data=s).resid()
+        if np.std(r1) == 0 or np.std(r2) == 0:
+            continue
+        corr = float(np.corrcoef(r1, r2)[0, 1])
+        log.info("big5 collinearity (%s): FWL-residual corr(expo x post, big5 x post) "
+                 "= %+.4f on %d rows / %d entities",
+                 ycol, corr, len(s), s["cnpj_root"].nunique())
+        rows.append({"block": "diagnostic", "spec": "big5", "outcome": ycol,
+                     "sample": "collinearity",
+                     "term": "FWL-residual corr(expo x post, big-five x post)",
+                     "quarter": np.nan, "beta": corr, "se": np.nan, "pvalue": np.nan,
+                     "nobs": int(len(s)), "n_entities": int(s["cnpj_root"].nunique()),
+                     "n_clusters": np.nan})
+    return rows
+
+
+def n17_frame(p: pd.DataFrame) -> pd.DataFrame:
+    """The n17 scatter frame: one row per conglomerate with BOTH windows observed.
+
+    Split out of the figure so the picture's legend and the report's caption are the
+    same computation. The caption used to carry its counts as literals, which went
+    stale the first time the B/D classification moved; they are stored by `n17_rows`
+    and looked up instead.
+    """
     pre = (p[p["q"].between(*N17_PRE)].groupby("cnpj_root")["log_dep"].mean()
            .rename("pre"))
     post = (p[p["q"].between(*N17_POST)].groupby("cnpj_root")["log_dep"].mean()
@@ -1051,7 +1110,52 @@ def fig_position_outcomes(p: pd.DataFrame) -> None:
     g = pd.concat([pre, post, base["expo_in_z"], base["bank_type"]], axis=1).dropna(
         subset=["pre", "post", "expo_in_z"])
     g["delta"] = g["post"] - g["pre"]
+    return g
 
+
+def n17_guide(g: pd.DataFrame) -> tuple[float, float, float]:
+    """OLS guide slope, the same slope minus the most-exposed unit, and that unit's SD.
+
+    The slope is leverage-dominated — one institution sits far out on the exposure axis
+    while almost every other point is at zero — so it is only ever drawn and quoted
+    beside its drop-the-top-unit counterpart, never as an estimate. NaNs when the frame
+    is too small to fit.
+    """
+    if len(g) < 3 or g["expo_in_z"].nunique() <= 1:
+        return (float("nan"), float("nan"), float("nan"))
+    b = float(np.polyfit(g["expo_in_z"], g["delta"], 1)[0])
+    top = g["expo_in_z"].idxmax()
+    g2 = g.drop(top)
+    b2 = float(np.polyfit(g2["expo_in_z"], g2["delta"], 1)[0]) if len(g2) >= 3 \
+        else float("nan")
+    return b, b2, float(g.loc[top, "expo_in_z"])
+
+
+def n17_rows(g: pd.DataFrame) -> list[dict]:
+    """Figure-17 frame diagnostics, stored so the report's caption is a lookup.
+
+    Written under a non-regression outcome name (`n17_frame`) for the same reason the
+    entry cross-tab is: these are counts and an orientation slope, not estimates, and
+    the schema checks that police `spread*` betas must not see them.
+    """
+    b, b2, top_z = n17_guide(g)
+    bt = g["bank_type"]
+    vals = [("points (total)", float(len(g))),
+            ("points (B)", float((bt == "B").sum())),
+            ("points (D)", float((bt == "D").sum())),
+            ("points (unclassified)", float(bt.isna().sum())),
+            ("exposed conglomerates in frame", float((g["expo_in_z"] > 0).sum())),
+            ("guide slope (all points)", b),
+            ("guide slope (excl. most-exposed)", b2),
+            ("most-exposed unit (SD)", top_z)]
+    return [{"block": "figure", "spec": "n17", "outcome": "n17_frame", "sample": "full",
+             "term": t, "quarter": np.nan, "beta": v, "se": np.nan, "pvalue": np.nan,
+             "nobs": int(len(g)), "n_entities": int(len(g)), "n_clusters": np.nan}
+            for t, v in vals]
+
+
+def fig_position_outcomes(g: pd.DataFrame) -> None:
+    """n17 — within-conglomerate pre->post change in log_dep vs exposure."""
     fig, ax = plt.subplots(figsize=(9.0, 5.4))
     for bt in ("B", "D"):
         s = g[g["bank_type"] == bt]
@@ -1080,19 +1184,17 @@ def fig_position_outcomes(p: pd.DataFrame) -> None:
             label=f"Binned means ({len(bx)} bins)")
 
     if len(g) >= 3 and g["expo_in_z"].nunique() > 1:
-        b, a = np.polyfit(g["expo_in_z"], g["delta"], 1)
+        # Same helper the stored caption numbers come from, so the legend on the picture
+        # and the sentence beneath it cannot disagree.
+        b, b2, top_z = n17_guide(g)
+        a = float(np.polyfit(g["expo_in_z"], g["delta"], 1)[1])
         xs = np.linspace(g["expo_in_z"].min(), g["expo_in_z"].max(), 20)
-        # The slope is leverage-dominated — one institution sits at ~5.7 SD while almost
-        # every other point is at 0 — so it is drawn as an orientation guide with its
-        # drop-the-top-unit counterpart, never as an estimate.
-        top = g["expo_in_z"].idxmax()
-        g2 = g.drop(top)
-        b2 = np.polyfit(g2["expo_in_z"], g2["delta"], 1)[0] if len(g2) >= 3 else np.nan
         ax.plot(xs, a + b * xs, color="0.35", lw=1.4, ls="--",
                 label=f"OLS guide (leverage check): {b:+.2f} all points, "
                       f"{b2:+.2f} excl. most-exposed")
-        log.info("n17 guide slope %+.4f (all, n=%d) vs %+.4f (excl. most-exposed root) "
-                 "— leverage-dominated, not an estimate", b, len(g), b2)
+        log.info("n17 guide slope %+.4f (all, n=%d) vs %+.4f (excl. most-exposed root "
+                 "at %.1f SD) — leverage-dominated, not an estimate",
+                 b, len(g), b2, top_z)
     ax.axhline(0, color="0.3", lw=0.8)
     ax.set_xlabel("Network in-share exposure (z-scored, expo_in_z) — mean "
                   "2023Q1-2026Q2 in-share, SD of exposed units")
@@ -1133,13 +1235,19 @@ def main() -> None:
               "nobs": int(entry["n"].sum()), "n_entities": int(entry["n"].sum()),
               "n_clusters": np.nan} for r in entry.itertuples(index=False)]
 
+    # Built unconditionally, not inside the figure branch: the report's figure-17
+    # caption reads these, and --skip-figures must not silently empty it.
+    g17 = n17_frame(panel)
+    rows += n17_rows(g17)
+    rows += big5_collinearity(panel)
+
     res = pd.DataFrame(rows, columns=RESULT_COLS)
     run_checks(panel, res, args.min_exposed)
     cross_library_check(panel)
 
     if not args.skip_figures:
         fig_event_study(res)
-        fig_position_outcomes(panel)
+        fig_position_outcomes(g17)
 
     atomic_write_outputs(panel[PANEL_COLS], PROC, "net_outcome_panel",
                          sort_cols=["cnpj_root", "q"], log=log)

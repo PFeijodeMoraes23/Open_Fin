@@ -2941,6 +2941,25 @@ def _ladder_payload(panel: str, spec_col: str = "spec") -> dict | None:
     return {"cols": cols, "rows": rows, "src": panel}
 
 
+def _out_cell(res: pd.DataFrame | None, outcome: str, spec: str, sample: str,
+              col: str) -> float | None:
+    """One stored scalar out of `net_outcome_results`, or None if it is not there.
+
+    The explorer's prose has the same obligation the report's does: a number in a
+    sentence must be a lookup, so that a rebuild moves the sentence instead of
+    silently falsifying it.
+    """
+    if res is None or col not in res.columns:
+        return None
+    d = res[(res["outcome"].astype(str) == outcome)
+            & (res["spec"].astype(str) == spec)
+            & (res["sample"].astype(str) == sample)]
+    if not len(d):
+        return None
+    v = pd.to_numeric(d[col], errors="coerce").dropna()
+    return float(v.iloc[0]) if len(v) else None
+
+
 def _edge_qmask(qe: pd.DataFrame, backbone: dict, quarters_all: list) -> dict:
     """Per-edge bitmask of the quarters in which that relationship was active.
 
@@ -4570,15 +4589,25 @@ def make_explorer(qe: pd.DataFrame, names: dict, window: list[str], alpha: float
 
     outc = _ladder_payload("net_outcome_results")
     if outc:
+        # The sample-ceiling sentence carried these three numbers as literals, so a
+        # rebuild of the panel left it asserting a count the tables beside it
+        # contradicted. They are read off the stored headline spread row instead.
+        ores = _load_opt("net_outcome_results")
+        n_exp = _out_cell(ores, "spread_ann_a4", "cut21", "full", "n_exposed")
+        top1 = _out_cell(ores, "spread_ann_a4", "cut21", "full", "top1_share")
+        gstar = _out_cell(ores, "spread_ann_a4", "cut21", "full", "g_star")
+        ceiling = "The sample ceiling is the binding limit."
+        if None not in (n_exp, top1, gstar):
+            ceiling = (f"The sample ceiling is the binding limit: {n_exp:,.0f} "
+                       f"conglomerates carry exposure, one of them holds {top1:.0%} of "
+                       f"the identifying variation, and the effective number of "
+                       f"clusters is {gstar:.1f}.")
         outc.update({
             "ladders": [[a, b, c, d, k] for a, b, c, d, k in OUT_LADDERS],
             "labels": {}, "intro": (
                 "Exploratory, and framed that way in the report. Network position "
                 "is measured only from 2023 onward — after the 2021 rollout — so "
-                "nothing here identifies an effect. The sample ceiling is the "
-                "binding limit: 38 conglomerates carry exposure, one of them holds "
-                "roughly three quarters of the identifying variation, and the "
-                "effective number of clusters is under two. Analytic p-values "
+                "nothing here identifies an effect. " + ceiling + " Analytic p-values "
                 "over-reject badly at that cluster count, so the wild-bootstrap "
                 "column is the honest one. Spread coefficients are stored as "
                 "decimals and shown here in percentage points."),
