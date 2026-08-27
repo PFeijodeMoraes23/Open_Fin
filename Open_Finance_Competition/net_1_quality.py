@@ -30,6 +30,16 @@ edge panel `of_pair_week` and its companion panels:
   A6 Self-loops     count, volume share, top-10 audit. Kept + flagged in stored panels,
                     EXCLUDED from every graph metric and figure downstream
                     (intra-conglomerate / technical traffic, not market transmission).
+  A7 Funnels        OPTIONAL (built only if the dashboard funnel scrape has run). The
+                    four national conversion funnels as weekly + quarterly panels
+                    keyed to the network's phases: `funnel` IS the phase (consents =
+                    transactional-data, payment = payment-initiation) and the series'
+                    first weeks are exactly net_2_build.PHASE_FIRST_WEEK. Each rate is
+                    a SINGLE-STEP ratio; the two consents variants have different
+                    denominators (receivers = own intents, transmitters = intents from
+                    all receivers at that transmitter) and are never pooled. The funnel
+                    now runs PAST the last network week, so overlap is recorded as
+                    `in_network_week`, never asserted as containment.
 
 Outputs (processed/, dual CSV+Parquet via atomic_write_outputs):
     net_quality_pair_coverage   phase, possible_pairs, realized_pairs, realized_share,
@@ -41,12 +51,18 @@ Outputs (processed/, dual CSV+Parquet via atomic_write_outputs):
     net_quality_success_share   date, phase, role, org_id, organisation, n_200, n_500,
                                 success_share, succ_imputed
     net_quality_flags           date, phase, flag, reason
+    net_funnel_week             date, phase, funnel, variant, rate, in_network_week
+    net_funnel_quarter          quarter, phase, funnel, variant, rate_mean, rate_end,
+                                n_weeks
+    net_funnel_org_quarter      org_id, org_name, quarter, funnel, variant, rate_mean,
+                                n_weeks   (only if funnels_org_week is on disk)
 
 Figures (Drafts/Open_Finance_Competition/figures/):
     n1_quality_coverage.png     cumulative realized pairs (fill curve)
     n2_quality_continuity.png   activity-ratio histogram; count/volume shares by class
     n3_quality_success.png      national success share + p10 band; failure rug marks
     n4_quality_semantic_mix.png TD volume by semantic category, bad weeks shaded
+    n22_funnels.png             the four funnel rates + weekly active pairs, one axis
 
 Usage (from Open-Finance/Code/):
     python Open_Finance_Competition/net_1_quality.py
@@ -94,6 +110,22 @@ PH_ABBR = {"transactional-data": "TD", "payment-initiation": "PI", "open-data": 
 CLASSES = ["continuous", "intermittent", "oneshot"]
 POLLING_CATS = ["consent-mgmt", "identity"]                # "polling-ish" categories
 
+# Dashboard conversion funnels (optional scrape). `funnel` IS the phase, so the
+# mapping is a definition, not a guess; the variants within a phase are DIFFERENT
+# objects (different denominators), which is why they get line styles, not a mean.
+FUNNEL_PHASE = {"consents": "transactional-data", "payment": "payment-initiation"}
+FUNNEL_ORDER = [("consents", "receivers"), ("consents", "transmitters"),
+                ("payment", "payments"), ("payment", "automatic-payments")]
+FUNNEL_LS = {"receivers": "-", "transmitters": "--",
+             "payments": "-", "automatic-payments": "--"}
+FUNNEL_LABEL = {
+    ("consents", "receivers"): "TD consents / receivers (own intents → own consents)",
+    ("consents", "transmitters"): "TD consents / transmitters (intents from ALL "
+                                  "receivers at it)",
+    ("payment", "payments"): "PI payment funnel (single payments)",
+    ("payment", "automatic-payments"): "PI payment funnel (automatic payments)",
+}
+
 log = logging.getLogger("net_quality")
 
 
@@ -125,6 +157,26 @@ def _load(name: str) -> pd.DataFrame:
             return df
     log.error("required panel %s missing from %s", name, PROC)
     raise SystemExit(2)
+
+
+def _load_opt(name: str) -> pd.DataFrame | None:
+    """Load a processed panel if present; None (with a log line) if not.
+
+    Same normalization as `_load`, but absence is not fatal. The funnel panels come
+    from an OPT-IN dashboard scrape (scrape_4_funnels / scrape_5_funnels_by_institution),
+    so a checkout without them must still produce every other panel rather than
+    exiting 2 on a missing file.
+    """
+    for ext in (".parquet", ".csv"):
+        p = PROC / f"{name}{ext}"
+        if p.exists():
+            df = pd.read_parquet(p) if ext == ".parquet" else pd.read_csv(p)
+            for c in ("date", "first_date", "last_date"):
+                if c in df.columns:
+                    df[c] = pd.to_datetime(df[c], errors="coerce").dt.strftime("%Y-%m-%d")
+            return df
+    log.info("optional panel %s absent - its derived outputs are not built", name)
+    return None
 
 
 def _assert(cond: bool, msg: str) -> None:
@@ -439,6 +491,170 @@ def self_loop_audit(pair: pd.DataFrame, pt: pd.DataFrame) -> None:
 
 
 # ---------------------------------------------------------------------------
+# A7 - dashboard conversion funnels (optional scrape) vs the network's weeks
+# ---------------------------------------------------------------------------
+
+def funnel_week(fun: pd.DataFrame, pair: pd.DataFrame) -> pd.DataFrame:
+    """`funnels_panel` + phase + whether the network observes that week.
+
+    `funnel` IS the phase: the consents funnel is the transactional-data journey, the
+    payment funnel the payment-initiation one, and each series' first week is exactly
+    net_2_build.PHASE_FIRST_WEEK for its phase. What is deliberately NOT asserted is
+    containment of funnel dates in network dates: the dashboard funnel now runs PAST
+    the last pair week, so that check would fail in the direction that means "more
+    data", not "missing data". `in_network_week` records the overlap instead.
+
+    The two consents variants are different objects and must never be pooled:
+    receivers = consents received / intents requested BY THAT RECEIVER (own numerator
+    and denominator); transmitters = consents granted at a transmitter / intents
+    initiated by ALL receivers at it (network-aggregated denominator).
+    """
+    f = fun.copy()
+    f["phase"] = f["funnel"].map(FUNNEL_PHASE)
+    _assert(not f["phase"].isna().any(),
+            "every funnel maps to a bilateral phase (consents=TD, payment=PI)")
+    lo, hi = f["rate"].min(), f["rate"].max()
+    _assert(bool(f["rate"].between(0, 1).all()),
+            f"funnel rate in [0, 1] (observed {lo:.4f}-{hi:.4f})")
+    _assert(not f.duplicated(["funnel", "variant", "date"]).any(),
+            "one row per (funnel, variant, week) in the funnel panel")
+    dow = pd.to_datetime(f["date"]).dt.dayofweek
+    _assert(bool((dow == 4).all()), "every funnel week is a Friday anchor")
+
+    net_dates = set(pair["date"])
+    f["in_network_week"] = f["date"].isin(net_dates)
+    fun_dates = set(f["date"])
+    log.info("funnels: %d rows over %d weeks %s..%s vs %d network weeks %s..%s; "
+             "%d funnel weeks past the network, %d network weeks with no funnel",
+             len(f), len(fun_dates), min(fun_dates), max(fun_dates), len(net_dates),
+             min(net_dates), max(net_dates), len(fun_dates - net_dates),
+             len(net_dates - fun_dates))
+
+    # Per-series gaps: a missing Friday INSIDE a series' own span is a hole in the
+    # dashboard series, and the figure must break the line there, not interpolate.
+    for (fn, va), g in f.groupby(["funnel", "variant"]):
+        grid = pd.date_range(g["date"].min(), g["date"].max(), freq="W-FRI")
+        miss = sorted(set(grid.strftime("%Y-%m-%d")) - set(g["date"]))
+        log.info("  %s/%s: %d weeks %s..%s, mean rate %.3f, %d missing Friday(s)%s",
+                 fn, va, len(g), g["date"].min(), g["date"].max(), g["rate"].mean(),
+                 len(miss), (" " + ", ".join(miss)) if miss else "")
+
+    return f[["date", "phase", "funnel", "variant", "rate", "in_network_week"]]
+
+
+def funnel_quarter(fw: pd.DataFrame) -> pd.DataFrame:
+    """Quarterly funnel rates per (funnel, variant), with n_weeks so partials show.
+
+    Quarter labels use the same expression as net_2_build.aggregate_calendar, so they
+    join to net_edges_quarter without a translation step. `n_weeks` is carried because
+    a quarter observed for 5 of 13 weeks (2026Q3, the funnel's live edge) has a mean
+    that means something different from a full quarter's, and averaging it in silently
+    is exactly the mistake this column exists to prevent.
+    """
+    q = fw.sort_values("date").copy()
+    q["quarter"] = pd.PeriodIndex(pd.to_datetime(q["date"]), freq="Q").astype(str)
+    out = (q.groupby(["quarter", "phase", "funnel", "variant"], as_index=False)
+           .agg(rate_mean=("rate", "mean"), rate_end=("rate", "last"),
+                n_weeks=("rate", "size")))
+    _assert(not out.duplicated(["quarter", "funnel", "variant"]).any(),
+            "one row per (quarter, funnel, variant) in the funnel quarter panel")
+    partial = out[out["n_weeks"] < 13]
+    log.info("funnel quarters: %d rows over %d quarters (%s..%s); %d partial "
+             "(n_weeks < 13): %s", len(out), out["quarter"].nunique(),
+             out["quarter"].min(), out["quarter"].max(), len(partial),
+             "; ".join(f"{r.funnel}/{r.variant} {r.quarter} n={r.n_weeks}"
+                       for r in partial.itertuples(index=False)) or "none")
+    return out
+
+
+def funnel_coverage_flags(fw: pd.DataFrame, pair: pd.DataFrame) -> pd.DataFrame:
+    """Network weeks the funnel does not cover, in the shared {date, phase, flag, reason}.
+
+    Per phase, because each funnel starts on its own phase's first week: a PI week
+    before 2023-05-26 does not exist, and a TD week is uncovered only if the consents
+    funnel misses it.
+    """
+    rows = []
+    for ph in BILATERAL:
+        nd = set(pair.loc[pair["phase"] == ph, "date"])
+        fd = set(fw.loc[fw["phase"] == ph, "date"])
+        for d in sorted(nd - fd):
+            rows.append({"date": d, "phase": ph, "flag": "funnel_week_uncovered",
+                         "reason": f"{PH_ABBR[ph]} network week {d} has no dashboard "
+                                   f"conversion-funnel observation (funnel spans "
+                                   f"{min(fd)}..{max(fd)})"})
+        log.info("%s funnel coverage: %d/%d network weeks covered, %d flagged; the "
+                 "funnel extends %d weeks past the last network week", PH_ABBR[ph],
+                 len(nd & fd), len(nd), len(nd - fd), len(fd - nd))
+    flags = pd.DataFrame(rows, columns=["date", "phase", "flag", "reason"])
+    if not len(flags):
+        log.info("funnel_week_uncovered: none emitted - the funnel covers every "
+                 "network week in both bilateral phases")
+    return flags
+
+
+def funnel_org_quarter(fo: pd.DataFrame) -> pd.DataFrame | None:
+    """Per-institution quarterly funnel rates (optional `funnels_org_week`).
+
+    The institution-filtered dashboard series drop zero-activity weeks, so this panel
+    is ragged by construction; n_weeks is the only honest guard against reading a
+    one-week institution-quarter as a quarterly rate.
+
+    Two deliberate departures from the `_assert`-and-die house style, both because
+    this input is OPTIONAL and written by a scrape that may be running right now:
+
+    * a structural violation (missing column, non-Friday anchor, duplicate key)
+      logs an error and returns None — "not built" — instead of taking down the four
+      REQUIRED panels with it;
+    * rates outside [0, 1] are dropped from the means rather than asserted away.
+      scrape_5's docstring claims institution-level rates stay inside [0, 1]; the
+      delivered panel does not (measured: 95 of 18,393 rows, max 238.5, on small
+      denominators). A ratio above 1 is a numerator and a denominator attributed to
+      different weeks, not a share, so it cannot enter a mean — but it is also not a
+      reason to lose the rest of the run. The count is logged, loudly.
+    """
+    q = fo.copy()
+    missing = [c for c in ("funnel", "variant", "org_id", "org_name", "date", "rate")
+               if c not in q.columns]
+    bad_dow = int((pd.to_datetime(q["date"], errors="coerce").dt.dayofweek != 4).sum())
+    dups = int(q.duplicated(["funnel", "variant", "org_id", "date"]).sum())
+    if missing or bad_dow or dups:
+        log.error("funnels_org_week fails its shape contract (missing columns %s, "
+                  "%d non-Friday weeks, %d duplicate keys) — net_funnel_org_quarter "
+                  "NOT built; the required panels are unaffected", missing, bad_dow, dups)
+        return None
+
+    out_of_range = ~q["rate"].between(0, 1)
+    if out_of_range.any():
+        b = q[out_of_range]
+        log.warning("funnels_org_week: %d of %d rows (%.2f%%) have rate outside [0, 1] "
+                    "(max %.1f, %d orgs, worst %s %s %s) — EXCLUDED from the quarterly "
+                    "means: a ratio above 1 is a numerator and denominator attributed "
+                    "to different weeks, not a share", len(b), len(q),
+                    100 * len(b) / len(q), b["rate"].max(), b["org_id"].nunique(),
+                    b.loc[b["rate"].idxmax(), "org_name"],
+                    b.loc[b["rate"].idxmax(), "funnel"],
+                    b.loc[b["rate"].idxmax(), "date"])
+        q = q[~out_of_range].copy()
+    if not len(q):
+        log.error("funnels_org_week has no in-range rows — net_funnel_org_quarter "
+                  "NOT built")
+        return None
+    q["quarter"] = pd.PeriodIndex(pd.to_datetime(q["date"]), freq="Q").astype(str)
+    out = (q.groupby(["org_id", "org_name", "quarter", "funnel", "variant"],
+                     as_index=False)
+           .agg(rate_mean=("rate", "mean"), n_weeks=("rate", "size")))
+    out = out[["org_id", "org_name", "quarter", "funnel", "variant",
+               "rate_mean", "n_weeks"]]
+    log.info("org funnel quarters: %d rows, %d orgs, %d quarters (%s..%s); median "
+             "n_weeks %.0f, %d org-quarters with n_weeks < 13", len(out),
+             out["org_id"].nunique(), out["quarter"].nunique(), out["quarter"].min(),
+             out["quarter"].max(), out["n_weeks"].median(),
+             int((out["n_weeks"] < 13).sum()))
+    return out
+
+
+# ---------------------------------------------------------------------------
 # Figures
 # ---------------------------------------------------------------------------
 
@@ -557,6 +773,86 @@ def fig_semantic(sem: pd.DataFrame, flags: pd.DataFrame) -> None:
     _save(fig, "n4_quality_semantic_mix.png")
 
 
+def fig_funnels(fw: pd.DataFrame, pair: pd.DataFrame) -> None:
+    """n22 - the dashboard's conversion funnels against the network's weekly traffic.
+
+    Two stacked panels on one weekly axis. Top: the four national rates, colored by
+    phase and separated by line style within a phase - each series is reindexed onto
+    its own complete Friday grid so a missing dashboard week BREAKS the line instead
+    of being interpolated across (automatic-payments has three such holes). Bottom:
+    distinct active pairs per week, self-loops excluded per the weights doctrine, so
+    the funnel can be read against the traffic it is supposed to be feeding. The span
+    observed by only one of the two sources is hatched across both panels.
+    """
+    fig, axes = plt.subplots(2, 1, figsize=(11, 7.0), sharex=True,
+                             gridspec_kw={"height_ratios": [1.35, 1]})
+
+    ax = axes[0]
+    gap_marked = False
+    for fn, va in FUNNEL_ORDER:
+        g = fw[(fw["funnel"] == fn) & (fw["variant"] == va)].sort_values("date")
+        if not len(g):
+            continue
+        s = pd.Series(g["rate"].to_numpy(), index=pd.to_datetime(g["date"]))
+        # Reindex onto the complete Friday grid: the NaNs ARE the visible breaks.
+        s = s.reindex(pd.date_range(s.index.min(), s.index.max(), freq="W-FRI"))
+        n_gap = int(s.isna().sum())
+        lab = FUNNEL_LABEL[(fn, va)] + (f" [{n_gap} wk missing]" if n_gap else "")
+        c = PH_COLORS[FUNNEL_PHASE[fn]]
+        ax.plot(s.index, s.to_numpy(), color=c, ls=FUNNEL_LS[va], lw=1.7, alpha=0.95,
+                label=lab)
+        # An observation with a hole on BOTH sides has no segment to draw and would
+        # otherwise vanish from a line plot (automatic-payments' 2024-04-12 opener).
+        lone = s.notna() & s.shift(1).isna() & s.shift(-1).isna()
+        if lone.any():
+            ax.plot(s.index[lone], s[lone].to_numpy(), "o", color=c, ms=3.2, zorder=6)
+        if n_gap:
+            # A dotted rule + a bottom rug at each hole, so "the line stops here" is
+            # legible at print size and cannot be misread as a dip to zero.
+            miss = s.index[s.isna()]
+            for d in miss:
+                ax.axvline(d, color="0.55", ls=":", lw=0.8, zorder=1)
+            lab_gap = "Missing dashboard week (line breaks, not interpolated)"
+            ax.plot(miss, np.full(len(miss), 0.02), "x", color="0.25", ms=6, mew=1.3,
+                    zorder=6, label=None if gap_marked else lab_gap)
+            gap_marked = True
+    ax.set_ylim(0, 1.18)                       # headroom for the two-column legend
+    ax.set_yticks(np.arange(0, 1.01, 0.2))
+    ax.set_ylabel("Single-step conversion rate")
+    ax.set_title("Dashboard conversion funnels, national weekly rates - the two "
+                 "consents variants have different denominators and are not "
+                 "comparable to each other", fontsize=9.5)
+
+    ax = axes[1]
+    noloop = pair[pair["transmitter_id"] != pair["receiver_id"]]
+    for ph in BILATERAL:
+        g = noloop[noloop["phase"] == ph].groupby("date").size().sort_index()
+        ax.plot(pd.to_datetime(g.index), g.to_numpy(), color=PH_COLORS[ph], lw=1.7,
+                label=f"{PH_ABBR[ph]} active pairs (last week {g.iloc[-1]:,})")
+    ax.set_ylabel("Active pairs / week\n(self-loops excluded)")
+    ax.set_xlabel("Week")
+    ax.set_title("Network traffic on the same axis: distinct transmitter→receiver "
+                 "pairs observed per week", fontsize=9.5)
+    ax.legend(fontsize=7.5, loc="upper left", framealpha=0.9)
+
+    # One-source spans: hatch, not fill, so the series underneath stay readable.
+    fd, nd = set(fw["date"]), set(pair["date"])
+    for only, lab in ((fd - nd, "Funnel only (past the last network week)"),
+                      (nd - fd, "Network only (no funnel week)")):
+        if not only:
+            continue
+        lo = pd.Timestamp(min(only)) - pd.Timedelta(days=3.5)
+        hi = pd.Timestamp(max(only)) + pd.Timedelta(days=3.5)
+        for i, a in enumerate(axes):
+            a.axvspan(lo, hi, facecolor="none", edgecolor="0.30", hatch="///", lw=0.7,
+                      zorder=5, label=lab if i == 0 else None)
+    # Upper left, not lower: the bottom strip of this panel is the missing-week rug.
+    axes[0].legend(fontsize=7, loc="upper left", ncol=2, framealpha=0.92)
+
+    _date_axis(axes[-1])
+    _save(fig, "n22_funnels.png")
+
+
 # ---------------------------------------------------------------------------
 
 def main() -> None:
@@ -586,7 +882,24 @@ def main() -> None:
     recon = reconciliation(pair, org, evo)                              # A2
     tflags = tensor_flags(tensor, org, cli.tensor_floor_pct)            # A3
     succ, fflags = success_share(status, org, cli.failure_floor)        # A4
-    flags = pd.concat([tflags, fflags], ignore_index=True)
+
+    # A7 — the funnel scrape is opt-in, so every funnel output degrades to "not
+    # built" rather than aborting the run that produces the other four panels.
+    fun = _load_opt("funnels_panel")
+    fw = funnel_week(fun, pair) if fun is not None and len(fun) else None
+    fq = funnel_quarter(fw) if fw is not None else None
+    ufl = funnel_coverage_flags(fw, pair) if fw is not None else None
+    # The org scrape may literally be writing this file while we read it, so its
+    # whole branch is contained: any failure here costs the optional panel, nothing else.
+    try:
+        fo = _load_opt("funnels_org_week")
+        foq = funnel_org_quarter(fo) if fo is not None and len(fo) else None
+    except Exception as exc:                                # optional stage, contained
+        log.warning("optional org funnel panel unusable (%s) — not built", exc)
+        foq = None
+
+    flags = pd.concat([tflags, fflags] + ([ufl] if ufl is not None and len(ufl) else []),
+                      ignore_index=True)
     sem, poll_share = semantic_mix(tensor, cat, flags)                  # A5
     self_loop_audit(pair, pt)                                           # A6
 
@@ -598,12 +911,22 @@ def main() -> None:
                          sort_cols=["phase", "date", "role", "org_id"], log=log)
     atomic_write_outputs(flags, PROC, "net_quality_flags",
                          sort_cols=["flag", "phase", "date"], log=log)
+    if fw is not None:
+        atomic_write_outputs(fw, PROC, "net_funnel_week",
+                             sort_cols=["funnel", "variant", "date"], log=log)
+        atomic_write_outputs(fq, PROC, "net_funnel_quarter",
+                             sort_cols=["funnel", "variant", "quarter"], log=log)
+    if foq is not None:
+        atomic_write_outputs(foq, PROC, "net_funnel_org_quarter",
+                             sort_cols=["funnel", "variant", "org_id", "quarter"], log=log)
 
     if not cli.no_figures:
         fig_coverage(pt)
         fig_continuity(pt, cov)
         fig_success(succ, flags)
         fig_semantic(sem, flags)
+        if fw is not None:
+            fig_funnels(fw, pair)
 
     # -- headline block (consumed by the report) ---------------------------------
     obs = succ[~succ["succ_imputed"]]
@@ -619,6 +942,11 @@ def main() -> None:
     log.info("HEADLINE national success rate (all phases/roles, observed): %.2f%% "
              "(server side %.2f%%)", nat_all, nat_srv)
     log.info("HEADLINE TD polling-ish share (consent-mgmt + identity): %.1f%%", poll_share)
+    if fw is not None:
+        last = fw[fw["date"] == fw["date"].max()]
+        log.info("HEADLINE funnel conversion, week %s: " + "; ".join(
+            f"{r.funnel}/{r.variant} {100 * r.rate:.1f}%%" for r in last.itertuples()),
+            fw["date"].max())
     log.info("Done.")
 
 

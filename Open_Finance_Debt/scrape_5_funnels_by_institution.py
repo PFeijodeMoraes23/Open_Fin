@@ -19,7 +19,33 @@ This script pulls the INSTITUTION-LEVEL cut of all four funnels:
 The BILATERAL cut (both slots filled) is deliberately out of scope: it is
 thousands of dyads and, more importantly, a bilateral "rate" is not a share —
 one probed pair-week came back at 1.5531 because numerator and denominator are
-attributed to different weeks. Institution-level rates stay inside [0, 1].
+attributed to different weeks.
+
+**Institution-level rates are NOT bounded by 1 either.** DISCOVERY.md §Phase D said
+they were, but that rested on ONE probed transmitter; the first full run (2026-08-27,
+436 institution-series) found the same cross-week attribution pathology as the
+bilateral cut, just rarely: **95 of 18,393 points (0.52%) exceed 1**, worst
+BANCO RIBEIRAO PRETO / automatic-payments / 2025-05-30 = 238.5. What the offenders
+actually look like:
+
+* **All four series are affected**, including ``consents/transmitters`` — the very cut
+  the probe declared clean (24 points, worst UNICRED DO BRASIL 2024-06-07 = 79.85). The
+  probe's (0,1) result was the luck of its sample, not a property of the series.
+* **They concentrate in ``automatic-payments``** (62 of 95) — the youngest and thinnest
+  series — and in 16 of the 74 institutions that return anything at all.
+* **They are low-ABSOLUTE-volume institution-weeks**: median own-week volume 40.7k
+  against 555.9k for points inside [0,1], a ~14x gap. They are NOT low relative to the
+  institution's own history (median own-history volume percentile 0.50 either way) and
+  NOT systematically early in a series (median position 0.46 vs 0.51). A small
+  denominator is what makes the misattributed numerator blow up, not novelty.
+
+So a per-institution weekly "rate" is not reliably a within-cell share. Rates are stored
+**VERBATIM — never clipped, never dropped** — and carry an explicit ``rate_gt_1`` flag
+column so a consumer can exclude them deliberately; they are also counted per
+institution in ``funnels_org_coverage`` (``n_over_one``/``max_rate``). The run aborts
+only if they stop being rare (``--max-over-one-pct``), which would mean the series had
+stopped being a conversion share at all. A NEGATIVE rate has no such story and is
+always fatal.
 
 Mechanics that shape the design (all verified live, see DISCOVERY.md §Phase D)
 -----------------------------------------------------------------------------
@@ -43,8 +69,10 @@ exists only if the whole batch parsed and validated, so re-runs skip it. Raw
 ``raw/<phase>/funnels_by_org/``.
 
 Outputs (processed/):
-    funnels_org_week.csv/.parquet      funnel, variant, role, org_id, org_name, date, rate
-    funnels_org_coverage.csv           + n_weeks, first_date, last_date, empty  (per rostered org)
+    funnels_org_week.csv/.parquet      funnel, variant, role, org_id, org_name, date,
+                                       rate, rate_gt_1
+    funnels_org_coverage.csv           + n_weeks, first_date, last_date, empty,
+                                       n_over_one, max_rate  (per rostered org)
 
 Usage (from Open-Finance/Code/):
     python Open_Finance_Debt/scrape_5_funnels_by_institution.py --max-rps 1.0
@@ -101,19 +129,68 @@ SERIES = [
 
 PANEL = "funnels_org_week"
 COVERAGE = "funnels_org_coverage"
-COLS = ["funnel", "variant", "role", "org_id", "org_name", "date", "rate"]
+# ``rate_gt_1`` is redundant with ``rate > 1`` and that is the point: it makes the
+# known-bad points impossible to consume by accident, and survives a CSV round-trip
+# where a float comparison is one silent dtype change away from being wrong.
+COLS = ["funnel", "variant", "role", "org_id", "org_name", "date", "rate", "rate_gt_1"]
 SORT_COLS = ["funnel", "variant", "org_id", "date"]
 KEY_COLS = ["funnel", "variant", "org_id", "date"]
 BATCH = 5                      # correlations per body — what the client bundle sends
 
+# --dry-run planning sizes. dh.ROSTER_SIZES is a 2026-08-05 snapshot whose
+# ("transactional-data", "server") entry reads 89; the live roster reads 90. Overridden
+# here (utils/dashboard.py is shared with the Phase-C scrapers, whose aggregate-row-cap
+# notes quote the same 89) so the printed plan matches what the run will really do. The
+# live roster is always enumerated at run time -- these numbers never reach the data --
+# and run_series() warns when reality drifts from them again.
+ROSTER_SIZES = {**dh.ROSTER_SIZES, ("transactional-data", "server"): 90}
+
 # Head of one response object. dh.parse_rsc_series() owns the authoritative id/rate
 # split; these marks exist only to bound each object's NAME field, and the two are
 # cross-checked against each other on every response.
+#
+# This MUST mirror dh._SERIES_RX exactly, so the two scans can only ever disagree
+# because dh changed. It used to additionally require a literal `{` before "client"
+# AND `,"rates":` straight after "server" -- i.e. it hard-coded a KEY ORDER. The live
+# order (verified 2026-08-27 on the raw archives below) happens to be
+# {client, server, rates, <slot>Name}, so the stricter pattern did match; but
+# DISCOVERY.md documents the object as {client, server, clientName, serverName, rates}
+# and nothing makes the server keep names last. Under the documented order the old
+# pattern matched NOTHING, and split_named_series would then have raised "the
+# organisation filter was not applied" on every batch -- blaming the server for a
+# parser assumption. The `,"rates":` requirement is kept, but as a per-object check
+# inside the object's own window, where key order cannot break it.
 _SERIES_HEAD_RX = re.compile(
-    r'\{"client":(?:null|"[0-9a-fA-F-]+")\s*,\s*"server":(?:null|"[0-9a-fA-F-]+")\s*,\s*"rates":')
+    r'"client":(?:null|"[0-9a-fA-F-]+")\s*,\s*"server":(?:null|"[0-9a-fA-F-]+")')
 _NAME_RX = re.compile(r'"(client|server)Name":"((?:[^"\\]|\\.)*)"')
 
 log = logging.getLogger("funnels_org")
+
+
+def _fix_mojibake(name: str | None) -> str | None:
+    """Undo the latin-1-decoded-UTF-8 mangling in an echoed ``*Name``.
+
+    The action returns ``text/x-component`` with no charset, so ``requests`` applies the
+    RFC default for ``text/*`` (ISO-8859-1) and "ITAU UNIBANCO" with its accent arrives
+    as ``'ITA\xc3\x9a UNIBANCO'``. The roster, which comes back as real JSON, is clean.
+    Round-tripping through latin-1 recovers the original bytes; if it does not decode as
+    UTF-8, the name was never mangled and is returned untouched."""
+    if not name:
+        return name
+    try:
+        return name.encode("latin-1").decode("utf-8")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return name
+
+
+def _norm_name(name: str | None) -> str:
+    """Accent/case/space-insensitive form, for comparing two spellings of one bank."""
+    if not name:
+        return ""
+    import unicodedata
+    flat = unicodedata.normalize("NFKD", str(name))
+    flat = "".join(c for c in flat if not unicodedata.combining(c))
+    return " ".join(flat.upper().split())
 
 
 def _setup_logging() -> None:
@@ -134,6 +211,15 @@ def _setup_logging() -> None:
 
 class BatchIntegrityError(RuntimeError):
     """The response does not correspond to the correlations we asked for."""
+
+
+class _Counter:
+    """Requests actually PUT ON THE WIRE, counted before the response is judged.
+
+    Counting returned bodies instead undercounts every failed batch -- exactly when
+    an honest request count matters most (a shared-IP WAF budget)."""
+
+    n = 0
 
 
 # --------------------------------------------------------------------------- #
@@ -167,6 +253,10 @@ def split_named_series(text: str) -> list[dict]:
     for i, s in enumerate(base):
         lo = marks[i]
         hi = marks[i + 1] if i + 1 < len(marks) else len(text)
+        if '"rates":' not in text[lo:hi]:
+            raise BatchIntegrityError(
+                f"object {i} (client={s['client']}, server={s['server']}) carries no "
+                "'rates' key")
         here = [(slot, val) for pos, slot, val in names if lo <= pos < hi]
         if len(here) > 1:
             raise BatchIntegrityError(f"object {i} carries {len(here)} name fields: {here}")
@@ -245,6 +335,7 @@ def fetch_batch(route: str, action_hash: str, base: dict, slot: str,
     bodies: list[str] = []
     for chunk in chunks:
         body = [dict(base, correlations=corr, dates=dh.dates_as_rsc(chunk))]
+        _Counter.n += 1
         text = dh.post_action(route, action_hash, body)
         bodies.append(text)
         series = split_named_series(text)
@@ -262,13 +353,23 @@ def fetch_batch(route: str, action_hash: str, base: dict, slot: str,
 
 
 def run_series(action_hash: str, store: ShardStore, rosters: dict, grids: dict,
-               selected: list[tuple], batch_size: int, gate=None) -> tuple[list[str], int]:
+               selected: list[tuple], batch_size: int, gate=None,
+               check_roster: bool = True) -> tuple[list[str], int]:
     """Fetch every selected series, batch by batch. Returns (failed keys, requests made)."""
     todo: list[tuple] = []
     for funnel, variant, route, phase, phase_dir, slot, base in selected:
         roster = rosters[(phase, slot)]
+        expected = ROSTER_SIZES.get((phase, slot)) if check_roster else None
+        if expected is not None and len(roster) != expected:
+            log.warning("roster %s/%s is %d institutions, planning assumed %d "
+                        "-- update ROSTER_SIZES", phase, slot, len(roster), expected)
+        # The roster SIZE is part of the shard key on purpose. Batches are cut by
+        # POSITION out of a roster sorted by org_id, so one institution joining or
+        # leaving reshuffles every batch after it. Without this, a resume across a
+        # roster change would keep stale shards whose "b03" covered a different set of
+        # institutions, and quietly mix two compositions into one panel.
         for k in range(0, len(roster), batch_size):
-            key = f"{funnel}__{variant}__b{k // batch_size:02d}"
+            key = f"{funnel}__{variant}__n{len(roster):03d}__b{k // batch_size:02d}"
             if store.done(key):
                 continue
             todo.append((key, funnel, variant, route, phase, phase_dir, slot, base,
@@ -280,7 +381,8 @@ def run_series(action_hash: str, store: ShardStore, rosters: dict, grids: dict,
              len(todo), sum(len(t[-1]) for t in todo), len(todo))
 
     failed: list[str] = []
-    n_req = 0
+    name_gaps: list[tuple] = []
+    n_req0 = _Counter.n
     for i, (key, funnel, variant, route, phase, phase_dir, slot, base, orgs) in enumerate(todo, 1):
         if gate:
             gate.wait_ok()
@@ -293,7 +395,6 @@ def run_series(action_hash: str, store: ShardStore, rosters: dict, grids: dict,
             store.record_miss(key, {"route": route, "orgs": [o["org_id"] for o in orgs]}, str(exc))
             failed.append(key)
             continue
-        n_req += len(bodies)
         rsc_path = _archive_rsc(phase_dir, key, bodies)
 
         rows = []
@@ -301,38 +402,100 @@ def run_series(action_hash: str, store: ShardStore, rosters: dict, grids: dict,
             got = merged.get(org["org_id"])
             if not got:
                 continue                            # silent institution — real, not an error
+            # The server resolved a NAME from the UUID we sent, and we have our own
+            # label for that UUID from the roster. They are two independent paths to the
+            # same institution, so a disagreement is the loudest available signal that a
+            # series got attached to the wrong bank. Panel rows carry the ROSTER label
+            # (clean UTF-8, and the same string of_org_week/net_* use); the echoed name
+            # is kept in the shard's raw record for provenance.
+            echoed = _fix_mojibake(got["name"])
+            if echoed and _norm_name(echoed) != _norm_name(org["organisation"]):
+                name_gaps.append((org["org_id"], org["organisation"], echoed))
             for date, rate in sorted(got["rates"].items()):
                 rows.append({"funnel": funnel, "variant": variant, "role": slot,
                              "org_id": org["org_id"],
-                             "org_name": got["name"] or org["organisation"],
-                             "date": dh.to_date(date), "rate": rate})
+                             # ROSTER label, not the echoed one: see _fix_mojibake.
+                             "org_name": org["organisation"],
+                             "date": dh.to_date(date), "rate": rate,
+                             "rate_gt_1": bool(rate > 1)})
         store.write(key, pd.DataFrame(rows, columns=COLS),
                     [{"route": route, "slot": slot,
                       "requested": [o["org_id"] for o in orgs],
                       "returned": sorted(merged), "n_rows": len(rows),
+                      "echoed_names": {k: _fix_mojibake(v["name"])
+                                       for k, v in merged.items()},
                       "rsc": str(rsc_path.relative_to(paths.RAW))}])
         log.info("  [%d/%d] %s: %d/%d institutions returned a series, %d rows",
                  i, len(todo), key, len(merged), len(orgs), len(rows))
-    return failed, n_req
+    if name_gaps:
+        log.error("%d institution(s) whose echoed name disagrees with the roster label "
+                  "— a series may be attached to the WRONG institution: %s",
+                  len(name_gaps), name_gaps[:5])
+    else:
+        log.info("name cross-check: every returned series' echoed name matches the "
+                 "roster label for the UUID it was requested under")
+    return failed, _Counter.n - n_req0
 
 
 # --------------------------------------------------------------------------- #
 # Validation + assembly
 # --------------------------------------------------------------------------- #
-def panel_complaints(df: pd.DataFrame) -> list[str]:
-    """Structural checks. An INSTITUTION-level conversion rate is a share in [0,1].
+def coerce(df: pd.DataFrame) -> pd.DataFrame:
+    """Restore dtypes across shards before anything compares or sorts them.
 
-    (A BILATERAL one is not — one probed pair-week returned 1.5531 — which is why
-    that cut is out of scope here rather than clipped into shape.)
+    A batch whose five institutions are ALL silent writes a legitimate zero-row shard
+    (a fact of this dataset, not an error). Under pandas 3 that shard's all-object
+    columns win the concat, so ``rate`` comes back as ``object`` and ``date`` as a mix
+    of ``datetime.date`` (parquet shards) and ``str`` (CSV-fallback shards) -- which
+    makes the ``sort_values([..., "date"])`` inside atomic_write_outputs raise on the
+    comparison. Normalise once, here, instead of hoping every shard agrees."""
+    if df.empty:
+        return df
+    df = df.copy()
+    df["rate"] = pd.to_numeric(df["rate"], errors="coerce")
+    df["date"] = pd.to_datetime(df["date"], errors="coerce").dt.date
+    df["rate_gt_1"] = df["rate"] > 1          # recomputed, never trusted from disk
+    for c in ("funnel", "variant", "role", "org_id", "org_name"):
+        df[c] = df[c].astype("string")
+    return df
+
+
+def panel_complaints(df: pd.DataFrame, max_over_one_pct: float = 2.0) -> list[str]:
+    """Structural checks; returns the FATAL complaints only.
+
+    The rate bound is asymmetric on purpose:
+
+    * ``rate < 0`` is impossible under any attribution story — always fatal.
+    * ``rate == 0.0`` and ``rate == 1.0`` are ordinary data (an institution that
+      converted nothing, or everything, that week), so the interval is CLOSED and
+      neither endpoint is ever flagged.
+    * ``rate > 1`` is a real, rare artifact of the dashboard attributing a week's
+      numerator and denominator differently — see the module docstring. Clipping it
+      would fabricate data and dropping it would bias the low-volume weeks, so it is
+      stored, counted, and only fatal once it stops being rare: above
+      ``max_over_one_pct`` of points the SEMANTICS have changed and a human should
+      look before this becomes a panel.
     """
     out = []
     if df["rate"].isna().any():
         out.append(f"{int(df['rate'].isna().sum())} NaN rate(s)")
-    bad = df[(df["rate"] < 0) | (df["rate"] > 1)]
-    if len(bad):
-        r = bad.iloc[0]
-        out.append(f"{len(bad)} rate(s) outside [0,1] (e.g. {r['org_name']} "
+    neg = df[df["rate"] < 0]
+    if len(neg):
+        r = neg.iloc[0]
+        out.append(f"{len(neg)} NEGATIVE rate(s) (e.g. {r['org_name']} "
                    f"{r['funnel']}/{r['variant']} {r['date']} = {r['rate']})")
+    over = df[df["rate"] > 1]
+    if len(over):
+        pct = 100.0 * len(over) / len(df)
+        top = over.nlargest(1, "rate").iloc[0]
+        msg = (f"{len(over)} rate(s) above 1 ({pct:.2f}% of points; worst "
+               f"{top['org_name']} {top['funnel']}/{top['variant']} {top['date']} "
+               f"= {top['rate']:.4f})")
+        if pct > max_over_one_pct:
+            out.append(msg + f" — exceeds --max-over-one-pct={max_over_one_pct}")
+        else:
+            log.warning("cross-week attribution artifacts: %s — stored verbatim, "
+                        "counted in %s", msg, COVERAGE)
     if df["date"].isna().any():
         out.append(f"{int(df['date'].isna().sum())} unparseable date(s)")
     dups = int(df.duplicated(KEY_COLS).sum())
@@ -347,19 +510,24 @@ def panel_complaints(df: pd.DataFrame) -> list[str]:
 def coverage_frame(df: pd.DataFrame, rosters: dict, selected: list[tuple]) -> pd.DataFrame:
     """One row per ROSTERED institution per series, including the silent ones."""
     rows = []
-    if df.empty:
-        got = {}
-    else:
-        g = df.groupby(["funnel", "variant", "org_id"])["date"]
-        got = {k: (int(v), str(mn), str(mx)) for k, v, mn, mx in
-               zip(g.size().index, g.size().values, g.min().values, g.max().values)}
+    got: dict = {}
+    if not df.empty:
+        agg = (df.groupby(["funnel", "variant", "org_id"])
+                 .agg(n_weeks=("date", "size"), first_date=("date", "min"),
+                      last_date=("date", "max"), max_rate=("rate", "max"),
+                      n_over_one=("rate", lambda r: int((r > 1).sum()))))
+        got = {k: v for k, v in agg.iterrows()}
     for funnel, variant, _route, phase, _pd_, slot, _base in selected:
         for org in rosters[(phase, slot)]:
-            n, first, last = got.get((funnel, variant, org["org_id"]), (0, None, None))
+            r = got.get((funnel, variant, org["org_id"]))
             rows.append({"funnel": funnel, "variant": variant, "role": slot,
                          "org_id": org["org_id"], "org_name": org["organisation"],
-                         "n_weeks": n, "first_date": first, "last_date": last,
-                         "empty": n == 0})
+                         "n_weeks": int(r["n_weeks"]) if r is not None else 0,
+                         "first_date": str(r["first_date"]) if r is not None else None,
+                         "last_date": str(r["last_date"]) if r is not None else None,
+                         "n_over_one": int(r["n_over_one"]) if r is not None else 0,
+                         "max_rate": float(r["max_rate"]) if r is not None else None,
+                         "empty": r is None})
     return pd.DataFrame(rows)
 
 
@@ -394,6 +562,12 @@ def main() -> None:
     ap.add_argument("--fresh", action="store_true", help="discard existing shards first")
     ap.add_argument("--max-miss", type=int, default=0,
                     help="tolerated failed batches after the retry pass")
+    ap.add_argument("--max-over-one-pct", type=float, default=2.0,
+                    help="abort if MORE than this %% of institution-weeks come back above "
+                         "1.0. Rates >1 are a known rare artifact of the dashboard "
+                         "attributing a week's numerator and denominator differently "
+                         "(~0.2%% of points on 2026-08-27); a large share instead means "
+                         "the series stopped being a conversion share.")
     ap.add_argument("--allow-shrink", action="store_true",
                     help="overwrite the panel even if this run has FEWER rows (dangerous)")
     ap.add_argument("--dry-run", action="store_true", help="print the plan; no network, no writes")
@@ -434,7 +608,7 @@ def main() -> None:
     if args.dry_run:
         total = 0
         for funnel, variant, _route, phase, _pd_, slot, _base in selected:
-            n = dh.ROSTER_SIZES.get((phase, slot), 0)
+            n = ROSTER_SIZES.get((phase, slot), 0)
             b = max(1, -(-n // args.batch)) * max(1, -(-len(grids[phase]) // dh.ACTION_MAX_DATES))
             total += b
             log.info("[dry-run] %s/%s: %d institutions (%s/%s) -> %d request(s)",
@@ -474,11 +648,13 @@ def main() -> None:
         encoding="utf-8")
 
     t0 = time.perf_counter()
-    failed, n_req = run_series(action_hash, store, rosters, grids, selected, args.batch, gate)
+    failed, n_req = run_series(action_hash, store, rosters, grids, selected, args.batch,
+                               gate, check_roster=not args.smoke)
     if failed:
         log.warning("retry pass over %d failed batch(es)", len(failed))
         store.misses = []
-        failed, extra = run_series(action_hash, store, rosters, grids, selected, args.batch, gate)
+        failed, extra = run_series(action_hash, store, rosters, grids, selected,
+                                   args.batch, gate, check_roster=False)
         n_req += extra
     wall = time.perf_counter() - t0
     log.info("%d action request(s) in %.1f min (%.2f req/s effective) | resource gate: %s",
@@ -493,11 +669,11 @@ def main() -> None:
         log.warning("continuing despite %d failed batch(es) (--max-miss=%d)",
                     len(failed), args.max_miss)
 
-    df = store.load_all()
+    df = coerce(store.load_all())
     if df.empty:
         log.error("no per-institution funnel data parsed — refusing to touch %s.csv", PANEL)
         raise SystemExit(3)
-    bad = panel_complaints(df)
+    bad = panel_complaints(df, args.max_over_one_pct)
     if bad:
         log.error("panel failed validation: %s — refusing to write", "; ".join(bad))
         raise SystemExit(3)
@@ -509,8 +685,9 @@ def main() -> None:
 
     if args.smoke:
         assert list(df.columns) == COLS, f"smoke: unexpected columns {list(df.columns)}"
-        log.info("SMOKE PASSED: %d rows, %d institutions (shards in %s; outputs untouched)",
-                 len(df), df["org_id"].nunique(), parts)
+        log.info("SMOKE PASSED: %d rows, %d institutions, %d point(s) >1 "
+                 "(shards in %s; outputs untouched)",
+                 len(df), df["org_id"].nunique(), int((df["rate"] > 1).sum()), parts)
         return
 
     old = _load_existing()

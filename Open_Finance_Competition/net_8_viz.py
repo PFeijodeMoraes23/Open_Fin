@@ -15,6 +15,7 @@ information-transmission network analysis:
     figures/n11_degree_distributions.png degree + strength CCDFs per phase
     figures/n12_edge_survival.png        cohort survival + quarterly Jaccard
     figures/n21_removal_curves.png       node-removal exposure curves, latest quarter
+    figures/n23_payment_initiation.png   PI ramp, receiver flip, supply, funnel
     ../net_explorer.html                 interactive two-phase explorer (pyvis, offline)
 
 The explorer optionally enriches nodes from later stages — attributes (net_6),
@@ -1040,6 +1041,160 @@ def _wrap_text(s: str, width: int) -> str:
     if cur:
         lines.append(cur)
     return "\n".join(lines)
+
+
+# ------------------------------------------------------ n23 payment initiation
+PI_CAVEAT = (
+    "Payment initiation runs the OPPOSITE way to transactional data: the "
+    "transmitter is the account-holding institution executing the payment and the "
+    "receiver is the initiator (ITP) that asked for it. Volume is adjusted API "
+    "calls on the initiation journey — mostly read-only polling of an initiation "
+    "already under way — and is never a payment count or a value. The series "
+    "starts where the dashboard's coverage of the phase starts, not at a launch."
+)
+_PI_MONTH = re.compile(r"^\d{4}-\d{2}$")
+
+
+def _pi_month_volume(em: pd.DataFrame, phase: str) -> pd.DataFrame:
+    """Monthly adjusted volume for one phase, self-loops excluded, in millions."""
+    d = _no_self(em[em["phase"] == phase])
+    d = d[d["month"].astype(str).str.match(_PI_MONTH)]
+    g = d.groupby(d["month"].astype(str), as_index=False)["total_adj"].sum()
+    g["x"] = pd.PeriodIndex(g["month"], freq="M").to_timestamp()
+    g["m"] = g["total_adj"] / 1e6
+    return g.sort_values("x")
+
+
+def _pi_date_axis(ax) -> None:
+    """The date-axis idiom fig_edge_survival uses; _date_axis lives in net_1."""
+    ax.xaxis.set_major_locator(mdates.MonthLocator(bymonth=(1, 7)))
+    ax.xaxis.set_major_formatter(mdates.DateFormatter("%Y-%m"))
+    for t in ax.get_xticklabels():
+        t.set_rotation(30)
+        t.set_ha("right")
+
+
+def fig_pi(em: pd.DataFrame, qe: pd.DataFrame, us: pd.DataFrame,
+           fw: pd.DataFrame | None, names: dict) -> None:
+    """Four views of the phase every other figure in this file crowds out.
+
+    Panel (a) is two stacked axes rather than one twin-axis chart on purpose. PI is
+    well under one percent of TD, so a shared axis flattens it to the baseline and
+    a secondary axis invites the reader to read two different scales as if they
+    were one line crossing another. Nothing else in this file uses a twin axis.
+    """
+    # A flat 4x2 grid, not a nested one: the (a) slot is two half-height rows and
+    # every other panel spans two, which reads as 2x2 while staying a plain
+    # gridspec that tight_layout can solve.
+    fig = plt.figure(figsize=(13.5, 9.5))
+    # No explicit hspace/wspace: tight_layout refuses to solve a gridspec that
+    # already carries them, and _save always calls it.
+    gs = fig.add_gridspec(4, 2)
+    ax_a1 = fig.add_subplot(gs[0, 0])
+    ax_a2 = fig.add_subplot(gs[1, 0], sharex=ax_a1)
+    ax_b = fig.add_subplot(gs[0:2, 1])
+    ax_c = fig.add_subplot(gs[2:4, 0])
+    ax_d = fig.add_subplot(gs[2:4, 1])
+
+    # (a) the two phases, one above the other, each on its own scale
+    pim = _pi_month_volume(em, "payment-initiation")
+    tdm = _pi_month_volume(em, "transactional-data")
+    ax_a1.plot(pim["x"], pim["m"], color=PHASE_COLOR["payment-initiation"], lw=1.4)
+    ax_a1.set_ylabel("PI, millions")
+    ax_a1.set_title("(a) adjusted volume by month — PI above, TD below, "
+                    "separate scales", fontsize=9.5)
+    ax_a1.tick_params(axis="x", labelbottom=False)
+    ax_a2.plot(tdm["x"], tdm["m"], color=PHASE_COLOR["transactional-data"], lw=1.4)
+    ax_a2.set_ylabel("TD, millions")
+    ax_a2.set_title("transactional data, the same months and the same units",
+                    fontsize=8, loc="left", color="#555555", pad=3)
+    ax_a2.set_xlim(min(pim["x"].min(), tdm["x"].min()),
+                   max(pim["x"].max(), tdm["x"].max()))
+    _pi_date_axis(ax_a2)
+
+    # (b) the flip: who receives the traffic
+    u = us.copy()
+    for c in ("quarter", "side", "class_scheme", "class_value"):
+        u[c] = u[c].astype(str)
+    rx = u[(u["side"] == "rx") & (u["class_scheme"] == "seg_type")
+           & (u["quarter"] != "alltime")]
+    piv = (rx.pivot_table(index="quarter", columns="class_value", values="share",
+                          aggfunc="sum").fillna(0.0).sort_index())
+    if len(piv):
+        xq = pd.PeriodIndex(piv.index, freq="Q").to_timestamp()
+        ip = piv.get("IP", pd.Series(0.0, index=piv.index))
+        s1 = piv.get("S1", pd.Series(0.0, index=piv.index))
+        oth = (1.0 - ip - s1).clip(lower=0.0)
+        for ser, col, lab in ((ip, OKABE[1], "Initiators (IP)"),
+                              (s1, OKABE[0], "S1 banks"),
+                              (oth, OKABE[2], "Other (S2–S5, unmapped)")):
+            ax_b.plot(xq, ser.to_numpy(), color=col, lw=1.5, marker="o", ms=2.6,
+                      label=lab)
+        cross = next((q for q, a, b, c in zip(piv.index, ip, s1, oth)
+                      if a > b and a > c), None)
+        if cross is not None:
+            xc = pd.Period(cross, freq="Q").to_timestamp()
+            ax_b.axvline(xc, color=GRAY, lw=1.0, ls=":")
+            ax_b.annotate(f"initiators become\nthe largest class, {cross}",
+                          xy=(xc, 0.5), xytext=(4, 0), textcoords="offset points",
+                          fontsize=7, color="#555555", va="center")
+    ax_b.set_title("(b) receiver share of PI inflow, by segment", fontsize=9.5)
+    ax_b.set_ylabel("Share of the quarter's inflow")
+    ax_b.set_ylim(0, 1.14)
+    ax_b.legend(fontsize=7, loc="upper center", ncol=3, framealpha=0.92,
+                borderpad=0.4, columnspacing=1.1, handlelength=1.6)
+    _pi_date_axis(ax_b)
+
+    # (c) the supplying side, over time
+    pq = _no_self(qe[qe["phase"] == "payment-initiation"]).copy()
+    pq["quarter"] = pq["quarter"].astype(str)
+    tot = pq.groupby("quarter")["total_adj"].sum()
+    byo = (pq.groupby(["quarter", "transmitter_id"], as_index=False)["total_adj"].sum())
+    byo["share"] = byo["total_adj"] / byo["quarter"].map(tot)
+    order = (byo.groupby("transmitter_id")["total_adj"].sum()
+             .sort_values(ascending=False).head(8).index.tolist())
+    qsorted = sorted(tot.index)
+    xq = pd.PeriodIndex(qsorted, freq="Q").to_timestamp()
+    palette = OKABE + [GRAY]
+    for i, oid in enumerate(order):
+        s = byo[byo["transmitter_id"] == oid].set_index("quarter")["share"]
+        ax_c.plot(xq, [s.get(q, np.nan) for q in qsorted], lw=1.4,
+                  color=palette[i % len(palette)],
+                  label=_trunc(names.get(oid, str(oid)), 20))
+    ax_c.set_title("(c) top-8 transmitters' share of PI outflow", fontsize=9.5)
+    ax_c.set_ylabel("Share of the quarter's outflow")
+    ax_c.legend(fontsize=6.5, ncol=2, loc="upper right")
+    _pi_date_axis(ax_c)
+
+    # (d) the payment funnel, and why its level cannot be read
+    sub = ""
+    if fw is not None and len(fw):
+        f = fw[fw["funnel"].astype(str) == "payment"].copy()
+        f["x"] = pd.to_datetime(f["date"])
+        for va, ls, lab in (("payments", "-", "Single payments"),
+                            ("automatic-payments", "--", "Automatic payments")):
+            g = f[f["variant"].astype(str) == va].sort_values("x")
+            if not len(g):
+                continue
+            ax_d.plot(g["x"], g["rate"], color=PHASE_COLOR["payment-initiation"],
+                      lw=1.3, ls=ls, label=lab)
+        pay = f[f["variant"].astype(str) == "payments"].sort_values("x")
+        if len(pay):
+            sub = (f"single-payments rate {pay['rate'].iloc[0]:.3f} → "
+                   f"{pay['rate'].iloc[-1]:.3f} (weekly range "
+                   f"{pay['rate'].min():.3f}–{pay['rate'].max():.3f}): a move that "
+                   f"large is more likely a dashboard redefinition of the "
+                   f"denominator than a change in behaviour")
+        ax_d.legend(fontsize=7, loc="upper left")
+    ax_d.set_title("(d) national PI payment funnel\n" + _wrap_text(sub, 62),
+                   fontsize=9.5)
+    ax_d.set_ylabel("Completed / started")
+    ax_d.set_ylim(0, 1.02)
+    _pi_date_axis(ax_d)
+
+    fig.suptitle("Payment initiation: the small, reversed half of the network\n"
+                 + _wrap_text(PI_CAVEAT, 120), fontsize=9, y=1.01, ha="center")
+    _save(fig, "n23_payment_initiation.png")
 
 
 # ------------------------------------------------------------- interactive HTML
@@ -2996,16 +3151,30 @@ def _edge_qmask(qe: pd.DataFrame, backbone: dict, quarters_all: list) -> dict:
 # Brazil's five largest banks and the aggregator/initiator bloc, as the report
 # defines them. Kept in sync with make_network_report.py by hand — if that list
 # changes, change it here too; the two are compared in review, not by code.
+def _ANCHORED(key: str, text: str) -> bool:
+    """True when `key` occurs in `text` at a word start (not mid-word)."""
+    return re.search(r"(?:^|[^A-Z])" + re.escape(key), text) is not None
+
+
 EXPLORER_BIG5 = ("BANCO DO BRASIL", "CAIXA", "BRADESCO", "ITA", "SANTANDER")
 EXPLORER_AGG = ("KLAVI", "PLUGGY", "BELVO", "QUANTO", "FINNET", "MUEVY",
                 "GOOGLE PAY", "INICIADOR", "LINA", "DLOCAL")
 
 
 def _bloc_of(name: str) -> str | None:
+    """Bloc label for an institution name, matched at WORD STARTS.
+
+    Anchored, not raw containment. EXPLORER_BIG5 carries the 3-character key "ITA"
+    so it catches both "ITAU" and "ITAU" with its accent, and a bare `in` test then
+    also matches the "ITA" sitting inside "AME DIGITAL", filing a payment
+    institution under the big five. That name happens to carry ~0% of volume, so no
+    published figure was wrong, but the next such name would be silently wrong too.
+    The same anchor rule endpoint matching uses.
+    """
     up = str(name).upper()
-    if any(k in up for k in EXPLORER_BIG5):
+    if any(_ANCHORED(k, up) for k in EXPLORER_BIG5):
         return "Big five"
-    if any(k in up for k in EXPLORER_AGG):
+    if any(_ANCHORED(k, up) for k in EXPLORER_AGG):
         return "Aggregators / initiators"
     return None
 
@@ -3078,6 +3247,334 @@ def _sec9_payload(Gall, names: dict, full: dict, window: list[str]) -> dict | No
                  "here identifies why an institution occupies a position, and calls "
                  "are not customers, consents or value."),
         "src": "net_edges_quarter (recomputed on the drawn window)",
+    }
+
+
+# --------------------------------------------------------- conversion funnels
+# `funnel` IS the phase (net_1_quality.FUNNEL_PHASE): the consents funnel is the
+# transactional-data journey and the payment funnel the payment-initiation one.
+# Keying a funnel panel by td/pi therefore lets ofSeries and SERIES_COL work
+# verbatim, with the phase colors already correct and no new palette invented.
+FUNNEL_ORDER = (("consents", "receivers"), ("consents", "transmitters"),
+                ("payment", "payments"), ("payment", "automatic-payments"))
+FUNNEL_TITLE = {
+    ("consents", "receivers"):
+        "Consent funnel — receivers (own intents → own consents)",
+    ("consents", "transmitters"):
+        "Consent funnel — transmitters (intents from every receiver at it)",
+    ("payment", "payments"): "Payment funnel — single payments",
+    ("payment", "automatic-payments"): "Payment funnel — automatic payments",
+}
+FUNNEL_CAPTION = (
+    "Four national conversion rates published by the dashboard. Read them as "
+    "country-wide aggregates and nothing else: each line is one national numerator "
+    "over one national denominator, so no institution drawn on the canvas above "
+    "has this rate, and an institution-level version of it is a different panel "
+    "(net_funnel_org_quarter). The two consent variants are DIFFERENT objects and "
+    "are never pooled — the receiver variant divides a receiver's own consents by "
+    "its own intents, while the transmitter variant divides consents granted at a "
+    "transmitter by intents initiated by ALL receivers at it, so its denominator is "
+    "network-aggregated. The shaded ribbon is the minimum-to-maximum weekly rate "
+    "inside each quarter, not an uncertainty interval. Nothing on the canvas — no "
+    "edge, node, volume or score anywhere else on this page — is derived from these "
+    "series; they sit here as context for the phases, not as an input to them."
+)
+
+
+def _funnel_panels(order) -> tuple[list, str] | None:
+    """Quarterly funnel rates as ofLine-ready panels, keyed td/pi.
+
+    One panel per (funnel, variant), because the variants inside a funnel have
+    different denominators and a mean over them would be arithmetic on two
+    different objects. The band is the within-quarter weekly min-max, read from
+    the weekly panel; where the weekly panel is absent the panels ship without it.
+    """
+    fq = _load_opt("net_funnel_quarter")
+    if fq is None or not len(fq):
+        return None
+    fw = _load_opt("net_funnel_week")
+    spread: dict = {}
+    weekly: dict = {}
+    if fw is not None and len(fw):
+        w = fw.copy()
+        w["funnel"] = w["funnel"].astype(str)
+        w["variant"] = w["variant"].astype(str)
+        w["quarter"] = pd.PeriodIndex(pd.to_datetime(w["date"]), freq="Q").astype(str)
+        for k, g in w.groupby(["funnel", "variant"]):
+            spread[k] = g.groupby("quarter")["rate"].agg(["min", "max"])
+            weekly[k] = g
+    panels = []
+    for fn, va in order:
+        d = fq[(fq["funnel"].astype(str) == fn)
+               & (fq["variant"].astype(str) == va)].sort_values("quarter")
+        if not len(d):
+            continue
+        key = PHASE_KEY.get(str(d["phase"].iloc[0]))
+        if key is None:
+            continue
+        qs = [str(q) for q in d["quarter"]]
+        rate = [_jr(v, 4) for v in d["rate_mean"]]
+        mm = spread.get((fn, va))
+        band = None
+        if mm is not None:
+            band = [[_jr(mm["min"].get(q), 4), _jr(mm["max"].get(q), 4)]
+                    if q in mm.index else None for q in qs]
+        weeks = [int(v) for v in d["n_weeks"]]
+        part = [f"{q} covers {n} of 13 weeks" for q, n in zip(qs, weeks) if n < 13]
+        g = weekly.get((fn, va))
+        panels.append({
+            "title": FUNNEL_TITLE[(fn, va)], "key": key, "x": qs,
+            "series": {key: rate}, "band": band,
+            "first": rate[0], "last": rate[-1],
+            "wstart": str(g["date"].min()) if g is not None else None,
+            "wmin": _jr(g["rate"].min(), 4) if g is not None else None,
+            "wmax": _jr(g["rate"].max(), 4) if g is not None else None,
+            "note": ("Quarterly mean of the weekly rate. "
+                     + ("Partial quarters: " + "; ".join(part) + "."
+                        if part else "Every quarter here is a full 13 weeks.")),
+        })
+    if not panels:
+        return None
+    return panels, "net_funnel_quarter" + (",net_funnel_week" if spread else "")
+
+
+def _funnels_payload() -> dict | None:
+    """All four national funnels, for the block inside the Overview tab."""
+    got = _funnel_panels(FUNNEL_ORDER)
+    if not got:
+        return None
+    panels, src = got
+    return {"panels": panels, "src": src, "caption": FUNNEL_CAPTION}
+
+
+# ------------------------------------------------------------ payment initiation
+# Colors are assigned by ENTITY, never by rank: IP keeps the phase's own orange
+# because the initiators are what payment initiation is about, S1 keeps the blue
+# the rest of the page gives transactional data's incumbents, and the residual
+# takes the green. Re-sorting the chart must never move a color.
+PI_SEG = (("IP", "Payment institutions (IP)", OKABE[1]),
+          ("S1", "S1 — the largest banks", OKABE[0]),
+          ("other", "Every other segment (S2–S5, unmapped)", OKABE[2]))
+PI_BLOC_LABEL = {"big_five": "Big five",
+                 "aggregator_initiator": "Aggregators / initiators",
+                 "other": "Everyone else"}
+PI_ROLE_LABEL = {"two_sided": "Two-sided", "transmit_only": "Transmit-only",
+                 "receive_only": "Receive-only"}
+
+
+def _pi_polling() -> dict | None:
+    """How much of payment initiation is read-only status polling.
+
+    Read off the endpoint tensor rather than typed into the caveat. `role` carries
+    a client and a server copy of the same week that are identical by construction,
+    so exactly one of them is kept; counting both would double every total and
+    leave the share unchanged, which is the kind of error a share hides.
+    """
+    ep = _load_opt("of_endpoint_week")
+    if ep is None or not len(ep) or "endpoint" not in ep.columns:
+        return None
+    d = ep[ep["phase"].astype(str) == "payment-initiation"].copy()
+    if "role" in d.columns and len(d):
+        d = d[d["role"].astype(str) == sorted(d["role"].astype(str).unique())[0]]
+    if not len(d):
+        return None
+    lab = d["endpoint"].astype(str)
+    tot = float(pd.to_numeric(d["total"], errors="coerce").fillna(0).sum())
+    if tot <= 0:
+        return None
+    # "Consultar" is the dashboard's own word for a read-only GET. The narrower
+    # set adds the requirement that the thing being read is an initiation or its
+    # payment transactions — i.e. polling something already under way, rather than
+    # reading a consent record.
+    q = lab.str.contains("Consultar", case=False, na=False)
+    core = q & lab.str.contains("inicia|transa", case=False, regex=True, na=False)
+    return {"total": _jr(tot, 0), "start": str(d["date"].min()),
+            "query_share": _jr(float(d.loc[q, "total"].sum()) / tot, 4),
+            "poll_share": _jr(float(d.loc[core, "total"].sum()) / tot, 4),
+            "n_endpoints": int(lab.nunique()),
+            "n_poll": int(lab[core].nunique())}
+
+
+def _pi_payload(names: dict) -> dict | None:
+    """Everything the Payment initiation tab shows, from the stored PI panels.
+
+    Shares that the tab prints as percentages are shipped ALREADY multiplied by
+    100, because the chart kit's y-axis formatter is a fixed-decimal one: a series
+    running from 0.0009 to 0.013 renders as five identical "0.00" ticks otherwise.
+    Volumes are shipped in millions for the same reason — a tick reading
+    "954,317,800" does not fit in a 46px gutter.
+    """
+    us = _load_opt("net_pi_usage_quarter")
+    inst = _load_opt("net_pi_institutions")
+    summ = _load_opt("net_pi_summary")
+    if any((x is None or not len(x)) for x in (us, inst, summ)):
+        return None
+
+    sm: dict = {}
+    for r in summ.itertuples(index=False):
+        v = pd.to_numeric(r.value, errors="coerce")
+        if pd.notna(v):
+            sm[(str(r.metric), str(r.window))] = float(v)
+
+    us = us.copy()
+    for c in ("quarter", "side", "class_scheme", "class_value"):
+        us[c] = us[c].astype(str)
+    qs = sorted(q for q in us["quarter"].unique() if q != "alltime")
+    if not qs:
+        return None
+
+    def share(side: str, scheme: str, value: str, quarter: str):
+        d = us[(us["side"] == side) & (us["class_scheme"] == scheme)
+               & (us["class_value"] == value) & (us["quarter"] == quarter)]
+        v = pd.to_numeric(d["share"], errors="coerce").dropna()
+        return float(v.iloc[0]) if len(v) else None
+
+    # ---- ramp: how big the phase is, and how big relative to transactional data
+    ramp_q = [q for q in qs if (sm.get(("pi_total_adj", q)) or 0) > 0]
+    ramp = {
+        "x": ramp_q,
+        "vol": {"pi": [_jr((sm.get(("pi_total_adj", q)) or 0) / 1e6, 2)
+                       for q in ramp_q]},
+        "share": {"pi": [_jr(100 * sm[("pi_share_of_td", q)], 4)
+                         if ("pi_share_of_td", q) in sm else None for q in ramp_q]},
+    }
+
+    # ---- the flip: who receives payment-initiation traffic
+    rx = us[(us["side"] == "rx") & (us["class_scheme"] == "seg_type")]
+    piv = (rx.pivot_table(index="quarter", columns="class_value", values="share",
+                          aggfunc="sum").fillna(0.0))
+    fq = [q for q in qs if q in piv.index]
+    ip = [float(piv.loc[q].get("IP", 0.0)) for q in fq]
+    s1 = [float(piv.loc[q].get("S1", 0.0)) for q in fq]
+    oth = [max(0.0, 1.0 - a - b) for a, b in zip(ip, s1)]
+    cols = {"IP": ip, "S1": s1, "other": oth}
+    # First quarter in which the initiators are the largest receiving class — a
+    # crossing, computed, never a date typed into the prose.
+    cross = next((q for q, a, b, c in zip(fq, ip, s1, oth) if a > b and a > c), None)
+    pk = max(range(len(ip)), key=lambda i: ip[i]) if ip else None
+    flip = {
+        "x": fq,
+        "series": [[k, lab, col, [_jr(100 * v, 3) for v in cols[k]]]
+                   for k, lab, col in PI_SEG],
+        "cross": cross,
+        "peak_q": fq[pk] if pk is not None else None,
+        "peak": _jr(100 * ip[pk], 2) if pk is not None else None,
+        "last_q": fq[-1] if fq else None,
+        "last": _jr(100 * ip[-1], 2) if ip else None,
+        "alltime": _jr(100 * float(piv.loc["alltime"].get("IP", 0.0)), 2)
+                   if "alltime" in piv.index else None,
+    }
+
+    # ---- supply against demand
+    big5 = [share("tx", "bloc", "big_five", q) for q in qs]
+    post = [v for v in big5[1:] if v is not None]
+    bloc_rows = []
+    for b in ("big_five", "aggregator_initiator", "other"):
+        o, i = share("tx", "bloc", b, "alltime"), share("rx", "bloc", b, "alltime")
+        bloc_rows.append([PI_BLOC_LABEL[b], _jr(100 * o, 3) if o is not None else None,
+                          _jr(100 * i, 3) if i is not None else None,
+                          _jr(o / i, 4) if (o and i) else None])
+    supply = {
+        "x": qs,
+        "big5": {"pi": [_jr(100 * v, 2) if v is not None else None for v in big5]},
+        "alltime": _jr(100 * (share("tx", "bloc", "big_five", "alltime") or 0), 2),
+        "open_q": qs[0], "open": _jr(100 * (big5[0] or 0), 2),
+        "post_lo": _jr(100 * min(post), 1) if post else None,
+        "post_hi": _jr(100 * max(post), 1) if post else None,
+        "agg_out": bloc_rows[1][1], "agg_in": bloc_rows[1][2],
+        "blocs": bloc_rows,
+    }
+
+    # ---- institutions on each side, in the panel's latest window
+    inst = inst.copy()
+    for c in ("window", "org_id", "org_name", "side", "is_digital_D", "seg_type",
+              "phase_membership"):
+        inst[c] = inst[c].astype(str)
+    wins = sorted(w for w in inst["window"].unique() if w != "alltime")
+    win = wins[-1] if wins else "alltime"
+    at_ratio = {str(r.org_id): float(r.out_in_ratio)
+                for r in inst[inst["window"] == "alltime"].itertuples(index=False)
+                if pd.notna(r.out_in_ratio)}
+
+    def top(side: str, k: int = 10) -> list:
+        d = (inst[(inst["side"] == side) & (inst["window"] == win)]
+             .sort_values("share", ascending=False).head(k))
+        out = []
+        for rank, r in enumerate(d.itertuples(index=False), start=1):
+            bd = r.is_digital_D if r.is_digital_D in BD_COLOR else None
+            seg = r.seg_type if r.seg_type not in ("nan", "<NA>", "None", "") else None
+            out.append({
+                "oid": str(r.org_id), "rank": rank,
+                "name": _trunc(r.org_name, 34), "seg": seg,
+                "share": _jr(100 * float(r.share), 3),
+                "vol": _jr(float(r.total_adj) / 1e6, 2),
+                "cp": int(r.n_counterparties),
+                "bd": bd, "bdname": BD_NAME.get(bd), "bdcol": BD_COLOR.get(bd),
+                "ratio": _jr(r.out_in_ratio, 3),
+                "at_ratio": _jr(at_ratio.get(str(r.org_id)), 3),
+                "pi_only": bool(r.phase_membership == "pi_only"),
+            })
+        return out
+
+    tx_top, rx_top = top("tx"), top("rx")
+    ix = {r["oid"]: r for r in tx_top}
+    both = [[r["name"], r["seg"] or "—", ix[r["oid"]]["rank"], r["rank"],
+             ix[r["oid"]]["ratio"], r["at_ratio"]]
+            for r in rx_top if r["oid"] in ix]
+
+    # ---- two-sidedness
+    roles = []
+    for k, lab in PI_ROLE_LABEL.items():
+        roles.append([lab, int(sm.get(("n_pi_" + k, "alltime"), 0)) or None,
+                      _jr(100 * (share("tx", "role", k, "alltime") or 0), 2),
+                      _jr(100 * (share("rx", "role", k, "alltime") or 0), 2)])
+    only = inst[(inst["window"] == "alltime") & (inst["side"] == "tx")
+                & (inst["phase_membership"] == "pi_only")]
+    overlap = [
+        ["Institutions ever active in payment initiation",
+         int(sm.get(("n_pi_active", "alltime"), 0)) or None],
+        ["…of them present in transactional data too",
+         int(sm.get(("n_both", "alltime"), 0)) or None],
+        ["…of them payment-initiation only",
+         int(sm.get(("n_pi_only", "alltime"), 0)) or None],
+        ["Institutions in transactional data only",
+         int(sm.get(("n_td_only", "alltime"), 0)) or None],
+        ["Institutions anywhere in the network",
+         int(sm.get(("n_nodes_total", "alltime"), 0)) or None],
+    ]
+    two_sided = {
+        "roles": roles, "overlap": overlap,
+        "n_two": int(sm.get(("n_pi_two_sided", "alltime"), 0)) or None,
+        "n_active": int(sm.get(("n_pi_active", "alltime"), 0)) or None,
+        "n_recv_only": int(sm.get(("n_pi_receive_only", "alltime"), 0)) or None,
+        "recv_only_in": _jr(100 * (share("rx", "role", "receive_only", "alltime") or 0), 2),
+        "n_pi_only": int(sm.get(("n_pi_only", "alltime"), 0)) or None,
+        "pi_only_tx": int(only["org_id"].nunique()) or None,
+        "pi_only_out": _jr(100 * float(pd.to_numeric(only["share"],
+                                                     errors="coerce").sum()), 3),
+    }
+
+    src = "net_pi_usage_quarter,net_pi_institutions,net_pi_summary"
+    got = _funnel_panels(FUNNEL_ORDER[2:])
+    funnel = None
+    if got:
+        funnel, fsrc = got
+        src += "," + fsrc
+    poll = _pi_polling()
+    if poll:
+        src += ",of_endpoint_week"
+
+    return {
+        "src": src, "window": win, "quarters": qs,
+        "first_quarter": ramp_q[0] if ramp_q else qs[0], "last_quarter": qs[-1],
+        "share_alltime": _jr(100 * (sm.get(("pi_share_of_td", "alltime")) or 0), 4),
+        "share_last": _jr(100 * (sm.get(("pi_share_of_td", qs[-1])) or 0), 4),
+        "vol_alltime": _jr((sm.get(("pi_total_adj", "alltime")) or 0) / 1e6, 1),
+        "start_week": (poll or {}).get("start")
+                      or ((funnel or [{}])[0].get("wstart") if funnel else None),
+        "ramp": ramp, "flip": flip, "supply": supply,
+        "tx_top": tx_top, "rx_top": rx_top, "both": both,
+        "two_sided": two_sided, "funnel": funnel, "polling": poll,
     }
 
 
@@ -3176,6 +3673,32 @@ EXPLORER_GLOSSARY = {
     "era-end snapshot": "The value in the last quarter of an era, shown beside the "
                         "era mean so that a reader can see whether that one quarter "
                         "is representative of the window behind it.",
+    "conversion funnel": "A national weekly rate published by the Open Finance "
+                         "dashboard: journeys completed over journeys started. It "
+                         "is one country-wide numerator over one country-wide "
+                         "denominator, so it is nobody's own rate, and the funnel "
+                         "IS the phase — consents is the transactional-data "
+                         "journey, payment the payment-initiation one.",
+    "consent funnel variant": "Two different objects that must never be pooled or "
+                              "averaged. The receiver variant divides a receiver's "
+                              "own consents by its own intents; the transmitter "
+                              "variant divides consents granted at a transmitter by "
+                              "intents initiated by ALL receivers at it, so its "
+                              "denominator is network-aggregated.",
+    "ITP": "Iniciador de transação de pagamento, the payment initiator. In payment "
+           "initiation the ITP is the RECEIVER of the edge: it asks, and the "
+           "account-holding institution executes. This is the reverse of "
+           "transactional data, where the receiver is the one pulling customer "
+           "data.",
+    "detentora de conta": "The account-holding institution in a payment "
+                          "initiation. It is the TRANSMITTER of the edge, because "
+                          "it is the side that acts on the account and answers the "
+                          "call. It is not the side that receives money.",
+    "polling": "Repeated read-only calls against a resource that already exists — "
+               "the status of a payment under way, or a consent record. Polling is "
+               "counted in the same units as a substantive call, so it inflates "
+               "volume relative to the amount of business actually done, and it "
+               "does so more in payment initiation than anywhere else on this page.",
 }
 
 # Findings-section styling. Chrome only: no rule here sets a data color — those
@@ -3208,6 +3731,11 @@ EXPLORER_TABS_CSS = """
 .ofcellv.on{fill:#fff}
 .ofcap{font-size:11.5px; line-height:1.5; color:var(--ink-3); margin:8px 0 0;
   max-width:96ch}
+/* A heading INSIDE a tab body. #ofpanel .ofsec is the dossier's and is scoped to
+   the dossier, so a tab that reused it would render an unstyled line. */
+.ofsech{font-size:12px; text-transform:uppercase; letter-spacing:.06em;
+  color:var(--ink-2); font-weight:600; margin:20px 0 7px}
+.ofsech:first-child{margin-top:0}
 .ofsrc{font:11px var(--mono); color:var(--ink-3); margin:10px 0 18px}
 .ofpend{font-size:12.5px; line-height:1.55; color:var(--ink-2);
   background:var(--surface); border:1px dashed var(--border-2);
@@ -3705,7 +4233,23 @@ function ofTabOverview(host){
     ofLine(grid, {title:S.labels[key] || key, x:S.q,
                   series:ofSeries(S.series, key), nd:w[1]});
   });
-  ofSrc(host, S.src);
+  // The dashboard's own conversion funnels, keyed by phase because the funnel IS
+  // the phase. One caption above the row rather than the same three caveats
+  // repeated under four cards — the Eras tab's precedent.
+  var F = OFDATA.funnels;
+  if (F && F.panels && F.panels.length){
+    ofDiv("ofsech", host, "The dashboard's conversion funnels");
+    ofDiv("ofcap", host, F.caption);
+    var fgrid = ofDiv("ofgrid", host);
+    F.panels.forEach(function(p){
+      ofLine(fgrid, {title:p.title, x:p.x, series:ofSeries(p, "series"), nd:3,
+                     band:p.band ? {y:p.band,
+                                    color:p.key === "td" ? SERIES_TD : SERIES_PI}
+                                 : null,
+                     note:p.note});
+    });
+  }
+  ofSrc(host, S.src + (F ? ", " + F.src : ""));
 }
 
 /* ----------------------------------------------------------------- position -- */
@@ -4169,10 +4713,275 @@ function ofTabEras(host){
   ofSrc(host, E.src);
 }
 
+/* ------------------------------------------------------- payment initiation -- */
+/* The whole tab is a reader of OFDATA.pi plus the `pi` rows of OFDATA.gravity.
+   Nothing here touches the canvas, OFSTATE or any other block. */
+function ofPctN(v, nd){
+  if (v === null || v === undefined || !isFinite(v)) return "—";
+  return Number(v).toFixed(nd === undefined ? 1 : nd) + "%";
+}
+/* Paint the bank-type swatch into a table ofPlainTable has already built. The
+   swatch is decoration on top of a written type column, never the only carrier of
+   the distinction — the tables stay readable in grayscale and to a screen reader. */
+function ofBDPaint(card, rows){
+  var tb = card.getElementsByTagName("tbody")[0];
+  if (!tb) return;
+  for (var i = 0; i < tb.rows.length && i < rows.length; i++){
+    var col = rows[i].bdcol;
+    if (!col) continue;
+    var td = tb.rows[i].cells[0];
+    var sw = document.createElement("i");
+    sw.className = "oflgk";
+    sw.style.background = col; sw.style.width = "9px"; sw.style.height = "9px";
+    sw.style.borderRadius = "50%"; sw.style.marginRight = "6px";
+    td.insertBefore(sw, td.firstChild);
+  }
+}
+function ofPITable(host, title, rows, sideWord, note){
+  var card = ofPlainTable(host, title,
+    ["Institution", "Type", "Segment", "Share of " + sideWord,
+     "Adjusted calls (m)", "Counterparties", "Out / in"],
+    rows.map(function(r){
+      return [r.name, r.bdname || "—", r.seg || "—", ofPctN(r.share, 3),
+              ofFmtN(r.vol, 1), r.cp,
+              (r.ratio === null || r.ratio === undefined) ? "—"
+                : Number(r.ratio).toFixed(3)];
+    }), note);
+  ofBDPaint(card, rows);
+  return card;
+}
+
+function ofTabPI(host){
+  var P = OFDATA.pi;
+  if (!P){ ofPending(host, "The payment-initiation panels", "net_5_attributes.py");
+           return; }
+
+  // Caveats FIRST, three of them, because every natural reading of this tab is
+  // wrong: the arrow points the other way, the unit is not a payment, and the
+  // start date is a scrape boundary.
+  ofDiv("ofintro", host, "Read the direction before anything else. Payment "
+    + "initiation runs the OPPOSITE way to transactional data. The transmitter is "
+    + "the account-holding institution — the detentora de conta — that acts on its "
+    + "own customer's account and answers the call. The receiver is the initiator, "
+    + "the ITP, that asked for it. Edges point transmitter → receiver everywhere on "
+    + "this page, so on this tab “inflow” is what an initiator pulls and “outflow” "
+    + "is what a bank serves. Neither is money, and neither side is the payee.");
+
+  var u = "Volume is adjusted API calls on the initiation journey and nothing "
+        + "else: never a count of payments, never a value, never a customer, and "
+        + "not comparable to a Pix statistic.";
+  if (P.polling)
+    u += " " + ofPctN(P.polling.poll_share * 100, 1) + " of payment-initiation "
+       + "endpoint calls are read-only queries of an initiation already under way "
+       + "or of its payment transactions, and " + ofPctN(P.polling.query_share * 100, 1)
+       + " are read-only queries of any kind. A rise in these series is therefore as "
+       + "much a change in polling behaviour as a change in payments made, and it "
+       + "cannot be told apart from one here.";
+  ofDiv("ofintro", host, u);
+
+  ofDiv("ofintro", host, "The phase is first observed in " + P.first_quarter
+    + (P.start_week ? ", with the earliest weekly observation on " + P.start_week : "")
+    + ". That is where the dashboard's coverage of payment initiation begins, not "
+    + "where payment initiation launched: no stage of this pipeline observes a "
+    + "launch, and the series before that date is absent rather than zero. The "
+    + "phase is also small — " + ofPctN(P.share_alltime, 3) + " of transactional "
+    + "data's adjusted volume over the whole sample, " + ofPctN(P.share_last, 2)
+    + " in " + P.last_quarter + ". Everything below magnifies a corner of the "
+    + "network that carries under one call in a hundred.");
+
+  /* ---- ramp ---- */
+  ofDiv("ofsech", host, "How big it has become");
+  var g1 = ofDiv("ofgrid", host);
+  ofLine(g1, {title:"Payment-initiation volume, millions of adjusted calls",
+              x:P.ramp.x, series:ofSeries(P.ramp, "vol"), nd:0,
+              note:"Success-adjusted API calls per quarter, in millions. The level "
+                 + "is a call count on the initiation journey; see the polling "
+                 + "caveat above before reading growth as more payments."});
+  ofLine(g1, {title:"Payment initiation as a percent of transactional-data volume",
+              x:P.ramp.x, series:ofSeries(P.ramp, "share"), nd:2,
+              note:"Both phases measured in the same adjusted-call units, so this "
+                 + "is a ratio of two call counts and not a ratio of two "
+                 + "businesses. It has risen by an order of magnitude and is still "
+                 + "close to one percent."});
+
+  /* ---- the flip ---- */
+  ofDiv("ofsech", host, "The flip on the receiving side");
+  var fs = P.flip.series.map(function(s){
+    return {k:s[0], name:s[1], color:s[2], y:s[3]}; });
+  var fnote = "Share of each quarter's payment-initiation inflow — what initiators "
+            + "pull — by the receiver's regulatory segment. ";
+  if (P.flip.cross)
+    fnote += "The specialist payment institutions become the largest receiving "
+           + "class in " + P.flip.cross + ", overtaking both S1 and everything else "
+           + "combined. ";
+  if (P.flip.peak_q)
+    fnote += "Their share peaks at " + ofPctN(P.flip.peak, 2) + " in " + P.flip.peak_q
+           + " and is " + ofPctN(P.flip.last, 2) + " in " + P.flip.last_q + ": the "
+           + "latest quarter is a retreat from the peak, not a new high, and the "
+           + "series is not monotone. ";
+  fnote += "The residual class is a residual, not a group with a common story: it "
+         + "pools S2 through S5 and the institutions no segment could be matched to.";
+  ofLine(host, {title:"Who receives payment-initiation traffic, by segment (%)",
+                x:P.flip.x, series:fs, nd:1, note:fnote});
+
+  /* ---- supply vs demand ---- */
+  ofDiv("ofsech", host, "Who supplies it, who consumes it");
+  ofLine(host, {title:"Big-five share of payment-initiation outflow (%)",
+                x:P.supply.x, series:ofSeries(P.supply, "big5"), nd:1,
+                note:"The five largest banks' share of what is served. It is "
+                   + ofPctN(P.supply.open, 1) + " in the opening quarter "
+                   + P.supply.open_q + " — when the phase is a handful of "
+                   + "institutions and a single quarter's mix decides it — and then "
+                   + "sits between " + ofPctN(P.supply.post_lo, 1) + " and "
+                   + ofPctN(P.supply.post_hi, 1) + " for every quarter after, "
+                   + ofPctN(P.supply.alltime, 2) + " all-time. Flat after the "
+                   + "opening quarter is the finding; the opening quarter is not "
+                   + "the start of a trend."});
+  ofPlainTable(host, "Supply against consumption, by bloc — all-time",
+    ["Bloc", "Share of outflow", "Share of inflow", "Out / in"],
+    P.supply.blocs.map(function(r){
+      return [r[0], ofPctN(r[1], 2), ofPctN(r[2], 2),
+              (r[3] === null || r[3] === undefined) ? "—"
+                : Number(r[3]).toFixed(4)]; }),
+    "The two sides of payment initiation are held by different firms. The "
+    + "aggregator and initiator bloc supplies " + ofPctN(P.supply.agg_out, 2)
+    + " of outflow and consumes " + ofPctN(P.supply.agg_in, 1) + " of inflow — it is "
+    + "almost purely a consumer of the phase — while the big five are the mirror "
+    + "image. The bloc lists are the one hand-curated classification on this page "
+    + "and are matched at word starts, so a name is filed by its own first word and "
+    + "not by a fragment inside another.");
+
+  /* ---- institutions ---- */
+  ofDiv("ofsech", host, "The institutions on each side, " + P.window);
+  var lg = ofDiv("oflg", host);
+  ["B", "D"].forEach(function(k){
+    var any = P.tx_top.concat(P.rx_top).filter(function(r){ return r.bd === k; })[0];
+    if (!any) return;
+    var i = document.createElement("i"); i.className = "oflgk";
+    i.style.background = any.bdcol; i.style.width = "9px"; i.style.height = "9px";
+    i.style.borderRadius = "50%";
+    var sp = document.createElement("span"); sp.textContent = any.bdname;
+    lg.appendChild(i); lg.appendChild(sp);
+  });
+  ofPITable(host, "Largest transmitters — the accounts being paid from, " + P.window,
+    P.tx_top, "outflow",
+    "Ranked on this window's share of payment-initiation outflow. “Out / in” is the "
+    + "institution's outflow over its inflow in the same window: far above one means "
+    + "it serves initiations and barely initiates, and a blank means it has no "
+    + "inflow to divide by. Segment is the regulatory prudential segment, S1 the "
+    + "largest banks and IP a payment institution.");
+  ofPITable(host, "Largest receivers — the initiators, " + P.window,
+    P.rx_top, "inflow",
+    "Ranked on this window's share of payment-initiation inflow. An initiator with "
+    + "no accounts of its own has no outflow, so its “out / in” is at or near zero "
+    + "or blank; that is what a pure ITP looks like in this table.");
+  if (P.both && P.both.length)
+    ofPlainTable(host, "In both top tens, " + P.window,
+      ["Institution", "Segment", "Rank as transmitter", "Rank as receiver",
+       "Out / in, " + P.window, "Out / in, all-time"],
+      P.both.map(function(r){
+        return [r[0], r[1], r[2], r[3],
+                (r[4] === null || r[4] === undefined) ? "—" : Number(r[4]).toFixed(3),
+                (r[5] === null || r[5] === undefined) ? "—" : Number(r[5]).toFixed(3)];
+      }),
+      "Appearing in both top tens is not the same as being balanced, and the out / "
+      + "in column is what separates them: a bank can be a large receiver in "
+      + "absolute terms and still send fifteen times what it pulls. Only a ratio "
+      + "near one marks a firm that is a payer's bank and an initiator at the same "
+      + "scale. Read the segment column rather than assuming — the institution at "
+      + "the top of the transmitter list is not an S1, and its all-time ratio is "
+      + "the closest to one in this table.");
+
+  /* ---- two-sidedness ---- */
+  ofDiv("ofsech", host, "How few institutions do both");
+  ofPlainTable(host, "Payment-initiation roles, all-time",
+    ["Role", "Institutions", "Share of outflow", "Share of inflow"],
+    P.two_sided.roles.map(function(r){
+      return [r[0], r[1] === null ? "—" : Number(r[1]).toLocaleString(),
+              ofPctN(r[2], 2), ofPctN(r[3], 2)]; }),
+    "Only " + P.two_sided.n_two + " of the " + P.two_sided.n_active
+    + " institutions ever active in payment initiation appear on both sides of an "
+    + "edge. The " + P.two_sided.n_recv_only + " that only ever receive take "
+    + ofPctN(P.two_sided.recv_only_in, 1) + " of all inflow, which is the "
+    + "concentration of the initiator side stated as a count. A role is assigned "
+    + "over the whole sample, so an institution that transmitted once years ago is "
+    + "two-sided here.");
+  ofPlainTable(host, "Overlap with transactional data, all-time",
+    ["Node set", "Institutions"],
+    P.two_sided.overlap.map(function(r){
+      return [r[0], r[1] === null ? "—" : Number(r[1]).toLocaleString()]; }),
+    "The " + P.two_sided.n_pi_only + " payment-initiation-only institutions are the "
+    + "phase's own population — firms that never appear in transactional data at "
+    + "all. They are numerous and small: the " + P.two_sided.pi_only_tx
+    + " of them that transmit carry " + ofPctN(P.two_sided.pi_only_out, 2)
+    + " of outflow between them. A count of participants and a share of volume are "
+    + "different facts about this phase, and they point opposite ways.");
+
+  /* ---- the payment funnel ---- */
+  if (P.funnel && P.funnel.length){
+    ofDiv("ofsech", host, "The payment funnel");
+    var pf = P.funnel[0];
+    var mult = (pf && pf.first) ? (pf.last / pf.first) : null;
+    ofDiv("ofcap", host, "The dashboard's national payment funnels — completed "
+      + "journeys over journeys started, country-wide, not per institution. Treat "
+      + "the LEVEL as uninterpretable. "
+      + (pf ? "The single-payments rate goes from " + Number(pf.first).toFixed(3)
+              + " in " + pf.x[0] + " to " + Number(pf.last).toFixed(3) + " in "
+              + pf.x[pf.x.length - 1]
+              + (mult ? " — a factor of " + mult.toFixed(1) : "")
+              + (pf.wmin !== null && pf.wmin !== undefined
+                 ? ", with weekly values spanning " + Number(pf.wmin).toFixed(3)
+                   + " to " + Number(pf.wmax).toFixed(3) : "")
+              + ". " : "")
+      + "A conversion rate that moves that far over three years is more likely a "
+      + "change in what the dashboard counts as a started journey than a change in "
+      + "how often people finish a payment. Nothing in this pipeline can date such "
+      + "a redefinition, so the series is shown as a coverage diagnostic and no "
+      + "claim about behaviour is made from it. Nothing else on this page is "
+      + "derived from it.");
+    var fg = ofDiv("ofgrid", host);
+    P.funnel.forEach(function(p){
+      ofLine(fg, {title:p.title, x:p.x, series:ofSeries(p, "series"), nd:3,
+                  band:p.band ? {y:p.band, color:SERIES_PI} : null, note:p.note});
+    });
+  }
+
+  /* ---- gravity ---- */
+  var G = OFDATA.gravity;
+  if (G){
+    ofDiv("ofsech", host, "Which pairs form, in payment initiation");
+    ofDiv("ofcap", host, "The same dyadic specifications section 11 runs on "
+      + "transactional data, refitted on the payment-initiation sample. Only the "
+      + "two headline specifications were run for this phase, so the wild-bootstrap "
+      + "column is blank throughout — that is a job not run, not a bootstrap that "
+      + "failed, and it means these p-values have no small-cluster correction "
+      + "behind them. Read them as descriptive, and read the support column first.");
+    var lad1 = ofLadder(host, G, "lpm_fe", "pi",
+      "Does a link exist — LPM with transmitter and receiver FE",
+      G.terms, G.labels, 1,
+      "Under node fixed effects only pair-level covariates are identified. "
+      + "Same-institution-type is the one term that separates from zero here, and "
+      + "it is the term most likely to be picking up who is allowed to do what "
+      + "rather than who chooses whom.");
+    var lad2 = ofLadder(host, G, "ppml_fe", "pi",
+      "Volume — PPML over the full grid, with tx and rx FE",
+      G.terms, G.labels, 1,
+      "Coefficients are proportional effects on adjusted volume, on a phase whose "
+      + "volume is mostly polling. A blank two-way standard error means the "
+      + "estimator failed on that term and the one-way column carries the "
+      + "inference.");
+    if (!lad1 && !lad2)
+      ofDiv("ofcap", host, "net_gravity_results carries no rows for the "
+        + "payment-initiation sample in this build.");
+  }
+  ofSrc(host, P.src + (G ? ", " + G.src : ""));
+}
+
 /* ------------------------------------------------------------------ router --- */
 var OFTABS = [
   ["overview", "Overview", ofTabOverview],
   ["eras", "Eras", ofTabEras],
+  ["pi", "Payment initiation", ofTabPI],
   ["position", "Position §9", ofTabPosition],
   ["conc", "Concentration §5", ofTabConcentration],
   ["removal", "Node removal", ofTabRemoval],
@@ -4548,7 +5357,9 @@ def make_explorer(qe: pd.DataFrame, names: dict, window: list[str], alpha: float
                        ("choke", _choke_payload(names)),
                        ("removal", _removal_payload(names, qe)),
                        ("sec9", _sec9_payload(Gall, names, full, window)),
-                       ("eras", _eras_payload(names))):
+                       ("eras", _eras_payload(names)),
+                       ("funnels", _funnels_payload()),
+                       ("pi", _pi_payload(names))):
         if block:
             payload[key] = block
 
@@ -4636,6 +5447,12 @@ def make_explorer(qe: pd.DataFrame, names: dict, window: list[str], alpha: float
                                             "net_6_outcomes.py"],
         "Section 11 ladders and node fit": ["net_gravity_results, "
                                             "net_gravity_nodefit", "net_7_gravity.py"],
+        "Conversion funnels": ["net_funnel_quarter", "net_1_quality.py"],
+        "Conversion funnels, weekly spread": ["net_funnel_week", "net_1_quality.py"],
+        "Payment initiation": ["net_pi_usage_quarter, net_pi_institutions, "
+                               "net_pi_summary", "net_5_attributes.py"],
+        "Payment-initiation polling share": ["of_endpoint_week",
+                                             "scrape_22_of_endpoint_tensor.py"],
     }
     html = _assemble_html(net, payload=payload, schemes=schemes, legends=legends,
                           header_html=header_html, toolbar_html=toolbar_html)
@@ -4649,16 +5466,17 @@ def make_explorer(qe: pd.DataFrame, names: dict, window: list[str], alpha: float
 
 # ------------------------------------------------------------------------- main
 def main() -> None:
-    ap = argparse.ArgumentParser(description="network figures n5-n12 + pyvis explorer")
+    ap = argparse.ArgumentParser(
+        description="network figures n5-n12, n21, n23 + pyvis explorer")
     ap.add_argument("--alpha", type=float, default=ALPHA_DEFAULT,
                     help="disparity-filter significance level (default 0.05)")
     ap.add_argument("--only", nargs="*", default=None,
                     choices=["n5", "n6", "n7", "n8", "n9", "n10", "n11", "n12",
-                             "n21", "html"],
+                             "n21", "n23", "html"],
                     help="produce only the listed outputs (default: all)")
     args = ap.parse_args()
     todo = set(args.only) if args.only else \
-        {"n5", "n6", "n7", "n8", "n9", "n10", "n11", "n12", "n21", "html"}
+        {"n5", "n6", "n7", "n8", "n9", "n10", "n11", "n12", "n21", "n23", "html"}
 
     _setup_logging()
     _guard_inputs()
@@ -4666,7 +5484,7 @@ def main() -> None:
     HTML_DIR.mkdir(parents=True, exist_ok=True)
 
     ew = _read("net_edges_week")
-    _read("net_edges_month")  # guarded input; monthly grain not used by any figure
+    em = _read("net_edges_month")           # monthly grain: n23 only
     qe = _read("net_edges_quarter")
     qe = qe[qe["quarter"] != "alltime"]
     nodes = _read("net_nodes")
@@ -4717,6 +5535,15 @@ def main() -> None:
                         "net_3_structure.py")
         else:
             fig_removal_curves(rc)
+    if "n23" in todo:
+        # Optional stage outputs: net_5_attributes.py writes the PI panels and
+        # net_1_quality.py the funnels, and both are opt-in for this script.
+        us = _load_opt("net_pi_usage_quarter")
+        if us is None or not len(us):
+            log.warning("n23 skipped: no net_pi_usage_quarter — run "
+                        "net_5_attributes.py")
+        else:
+            fig_pi(em, qe, us, _load_opt("net_funnel_week"), names)
     if "html" in todo:
         make_explorer(qe, names, window, args.alpha)
     log.info("done: %d outputs requested", len(todo))

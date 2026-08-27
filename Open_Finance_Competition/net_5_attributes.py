@@ -78,9 +78,51 @@ the CSV with `dtype=str` — the house convention already used for
 `of_org_cnpj.csv` in net_2_build — or pandas will infer float64 and silently
 eat the leading zeros.
 
+Payment-initiation usage panels
+-------------------------------
+The same attributes are then spent on the one layer the pipeline never analysed.
+Everything downstream (the report's PI section) must be a LOOKUP into these
+panels, never a recomputation, so the facts are materialised here.
+
+* **Direction.** In payment initiation the TRANSMITTER is the account-holding
+  institution (the *detentora de conta*) that executes the payment and the
+  RECEIVER is the payment initiator (ITP) that asked for it -- the mirror image
+  of transactional data. `side="tx"` is therefore the SUPPLY side (deposit
+  incumbents) and `side="rx"` the DEMAND side (initiators). This is stated
+  nowhere upstream; it is verified off the panel itself.
+* **Weights.** `total_adj` from `net_edges_quarter`, self-loops excluded, exactly
+  as net_3/net_4 do.
+* **Classification is data-driven** from `seg_type` (S1-S5 / IP / unmapped) and
+  `is_digital_D` (B / D / unmapped); the `bloc` scheme is the ONE hand-curated
+  exception and its name lists are copied from net_8_viz.py with provenance.
+  Each scheme PARTITIONS the roster, so `share` sums to 1 inside every
+  (quarter, side, class_scheme) -- asserted. No trend is asserted: the
+  receiver-side flip is a finding, not an invariant.
+* **`quarter="alltime"` / `window="alltime"`** carry the whole-sample rows (the
+  literal net_3/net_4 already use), so a whole-sample number is a row lookup.
+
 Outputs:
   processed/net_node_attrs.csv/.parquet           173 rows, one per org_id
   processed/net_node_attrs_matchlog.csv/.parquet  per-route match counts
+  processed/net_pi_usage_quarter.csv/.parquet     quarter x side x class_scheme x
+                                                  class_value: n_institutions,
+                                                  total_adj, share. Schemes:
+                                                  seg_type, bank_type, bloc
+                                                  (big_five / aggregator_initiator
+                                                  / other), role (two_sided /
+                                                  transmit_only / receive_only)
+  processed/net_pi_institutions.csv/.parquet      window (alltime | latest quarter)
+                                                  x org_id x side: total_adj,
+                                                  share, n_counterparties,
+                                                  is_digital_D, seg_type,
+                                                  out_in_ratio (NA unless two-sided
+                                                  with volume in the window),
+                                                  phase_membership
+  processed/net_pi_summary.csv/.parquet           long (metric, window, value,
+                                                  unit): PI-vs-TD scale per
+                                                  quarter and all-time, node-set
+                                                  overlap (pi_only / td_only /
+                                                  both) and the PI roster shape
 
 Usage (from Open-Finance/Code/):
     python Open_Finance_Competition/net_5_attributes.py
@@ -717,6 +759,387 @@ def check_coverage(attrs: pd.DataFrame, no_assert: bool) -> None:
 
 
 # ---------------------------------------------------------------------------
+# (6) Payment-initiation usage panels
+# ---------------------------------------------------------------------------
+#
+# DIRECTION, and it is the opposite of the intuitive one. In payment initiation
+# the dashboard's TRANSMITTER is the account-holding institution (the *detentora
+# de conta*) that executes the payment, and the RECEIVER is the payment initiator
+# (the ITP) that asked for it. So on this layer `tx` is the SUPPLY side --
+# deposit incumbents -- and `rx` is the DEMAND side -- the initiators. That is
+# the mirror image of transactional data, where the transmitter is the
+# institution whose customer data is being read. Nothing upstream states this; it
+# is verified off the panel itself (the largest PI transmitters are Nubank, Itau,
+# Santander, Bradesco, Caixa; the largest PI receivers are Iniciador, Google Pay,
+# Belvo, Pluggy, Muevy), and every consumer of the panels below has to read
+# `side` with that in mind.
+
+PI_PHASE = "payment-initiation"
+TD_PHASE = "transactional-data"
+ALLTIME = "alltime"      # whole-sample window label -- the literal net_3/net_4 use
+
+# Blocs. COPIED VERBATIM from net_8_viz.py's EXPLORER_BIG5 / EXPLORER_AGG (which
+# themselves mirror make_network_report.py's BIG5 / AGGREGATORS). Copied rather
+# than imported on purpose: net_8_viz runs LAST in the pipeline, so importing it
+# here would invert the dependency order for the sake of two tuples of strings.
+# If the lists change there they must change here too -- the copies are
+# reconciled in review, not by code.
+# These two tuples are the ONLY HAND-CURATED classification in the PI panels.
+# Every other class_value below is read off the attrs (`seg_type`,
+# `is_digital_D`) or off the edge panel itself (the tx/rx role split).
+BLOC_BIG5 = ("BANCO DO BRASIL", "CAIXA", "BRADESCO", "ITA", "SANTANDER")
+BLOC_AGG = ("KLAVI", "PLUGGY", "BELVO", "QUANTO", "FINNET", "MUEVY",
+            "GOOGLE PAY", "INICIADOR", "LINA", "DLOCAL")
+
+# Each scheme PARTITIONS the roster, which is what lets `share` sum to 1 inside
+# every (quarter, side, class_scheme) -- the panel's one hard assert. Note that
+# "receive-only" is a value of `role` and NOT of `bloc`: six of the ten
+# receive-only institutions are also in BLOC_AGG, so one bloc scheme carrying
+# big five + aggregators + receive-only would double-count them and could not sum
+# to 1. Splitting the schemes keeps all three lookups available and the assert
+# meaningful.
+CLASS_SCHEMES = ("seg_type", "bank_type", "bloc", "role")
+
+PI_USAGE_COLS = ["quarter", "side", "class_scheme", "class_value",
+                 "n_institutions", "total_adj", "share"]
+PI_INST_COLS = ["window", "org_id", "org_name", "side", "total_adj", "share",
+                "n_counterparties", "is_digital_D", "seg_type", "out_in_ratio",
+                "phase_membership"]
+PI_SUMMARY_COLS = ["metric", "window", "value", "unit"]
+
+
+def _as_bool(s: pd.Series) -> pd.Series:
+    """CSV/parquet-tolerant boolean read (net_3_structure uses the same trick)."""
+    if s.dtype == bool:
+        return s
+    return s.astype("string").str.strip().str.lower().isin({"true", "1", "t", "yes"})
+
+
+def load_edges_quarter() -> pd.DataFrame:
+    """net_edges_quarter with SELF-LOOPS DROPPED -- the doctrine of net_3/net_4.
+
+    A self-loop is an institution transmitting to itself; net_2_build keeps and
+    flags it and every metric downstream excludes it, so the PI panels exclude it
+    too or their shares would not be comparable with anything else in the pipeline.
+    """
+    eq = None
+    for ext in (".parquet", ".csv"):
+        p = PROC / f"net_edges_quarter{ext}"
+        if p.exists():
+            eq = pd.read_parquet(p) if ext == ".parquet" else pd.read_csv(p)
+            break
+    if eq is None:
+        raise FileNotFoundError(
+            f"net_edges_quarter not found in {PROC} -- run net_2_build.py first")
+    for c in ("quarter", "phase", "transmitter_id", "receiver_id"):
+        eq[c] = eq[c].astype(str)
+    eq["total_adj"] = pd.to_numeric(eq["total_adj"], errors="coerce").fillna(0.0)
+    loops = _as_bool(eq["self_loop"])
+    n_loops = int(loops.sum())
+    eq = eq.loc[~loops].copy()
+    log.info("net_edges_quarter: %d rows kept (%d self-loop rows dropped), phases %s, "
+             "quarters %s..%s", len(eq), n_loops, sorted(eq["phase"].unique()),
+             eq["quarter"].min(), eq["quarter"].max())
+    return eq
+
+
+def _bloc_of(name: str) -> str:
+    """Hand-curated bloc of an institution NAME; word-start anchored on purpose.
+
+    net_8_viz._bloc_of tests raw containment, which on the short "ITA" key also
+    swallows "AME DIGITAL BRASIL INSTITUICAO DE PAGAMENTO LTDA" (the "ITA" inside
+    "DIGITAL") and files a payment institution under the big five. Anchoring at a
+    word start -- the rule route 4 already uses for names -- keeps ITAU UNIBANCO
+    and drops AME DIGITAL. On this roster that one row is the entire difference
+    between the two rules; it is written down here so the divergence from
+    net_8_viz is deliberate and visible rather than a silent second recipe.
+    """
+    up = str(name).upper()
+    if any(_anchored(k, up) for k in BLOC_BIG5):
+        return "big_five"
+    if any(_anchored(k, up) for k in BLOC_AGG):
+        return "aggregator_initiator"
+    return "other"
+
+
+def _side_long(edges: pd.DataFrame) -> pd.DataFrame:
+    """(quarter, side, org_id) -> adjusted volume + counterparty count.
+
+    `side` is the institution's role ON THE EDGE -- see the direction note at the
+    head of this section. An `alltime` pseudo-quarter is appended so a whole-
+    sample lookup is a row and not a groupby in the consumer.
+
+    Counterparties are counted on PRESENCE, not on positive volume: a quarter in
+    which every request between two institutions failed is still a relationship
+    (net_edges_quarter keeps the row with total_adj == 0), which is the convention
+    the report's role language already uses.
+    """
+    frames = []
+    for side, own, other in (("tx", "transmitter_id", "receiver_id"),
+                             ("rx", "receiver_id", "transmitter_id")):
+        g = (edges.groupby(["quarter", own])
+             .agg(total_adj=("total_adj", "sum"), n_counterparties=(other, "nunique"))
+             .reset_index().rename(columns={own: "org_id"}))
+        g["side"] = side
+        a = (edges.groupby(own)
+             .agg(total_adj=("total_adj", "sum"), n_counterparties=(other, "nunique"))
+             .reset_index().rename(columns={own: "org_id"}))
+        a["quarter"] = ALLTIME
+        a["side"] = side
+        frames += [g, a]
+    out = pd.concat(frames, ignore_index=True)
+    return out[["quarter", "side", "org_id", "total_adj", "n_counterparties"]]
+
+
+def _pi_roles(pi: pd.DataFrame) -> pd.Series:
+    """org_id -> two_sided | transmit_only | receive_only, from all-time PI presence."""
+    tx = set(pi["transmitter_id"])
+    rx = set(pi["receiver_id"])
+    role = {o: ("two_sided" if (o in tx and o in rx)
+                else "transmit_only" if o in tx else "receive_only")
+            for o in tx | rx}
+    return pd.Series(role, dtype="object")
+
+
+def _phase_membership(pi: pd.DataFrame, td: pd.DataFrame) -> pd.Series:
+    """org_id -> pi_only | td_only | both, over ALL-TIME presence in each phase.
+
+    An institution attribute, not a window attribute: it is constant across the
+    windows of net_pi_institutions on purpose, so "is this a PI-native firm?" gets
+    the same answer in every row that mentions it. `td_only` cannot appear inside
+    net_pi_institutions by construction (that panel only lists PI participants) --
+    the count lives in net_pi_summary instead.
+    """
+    p = set(pi["transmitter_id"]) | set(pi["receiver_id"])
+    t = set(td["transmitter_id"]) | set(td["receiver_id"])
+    mem = {o: ("both" if (o in p and o in t) else "pi_only" if o in p else "td_only")
+           for o in p | t}
+    return pd.Series(mem, dtype="object")
+
+
+def build_pi_classes(orgs: list[str], attrs: pd.DataFrame, names: dict[str, str],
+                     roles: pd.Series) -> pd.DataFrame:
+    """One class_value per class_scheme per institution. Data-driven but for `bloc`.
+
+    Unclassifiable is a class, never a dropped row: seg_type and is_digital_D
+    resolve for only part of the roster (see the coverage lines above), and the
+    orgs they miss go to "unmapped" so the shares still close on 1 and the
+    unclassified mass is visible instead of quietly rescaling everything else.
+    """
+    seg = attrs.set_index("org_id")["seg_type"]
+    bd = attrs.set_index("org_id")["is_digital_D"]
+    c = pd.DataFrame({"org_id": list(orgs)})
+    c["seg_type"] = [str(seg.get(o)) if not pd.isna(seg.get(o)) else "unmapped"
+                     for o in c["org_id"]]
+    c["bank_type"] = [str(bd.get(o)) if not pd.isna(bd.get(o)) else "unmapped"
+                      for o in c["org_id"]]
+    c["bloc"] = [_bloc_of(names.get(o, "")) for o in c["org_id"]]
+    c["role"] = [str(roles.get(o, "unmapped")) for o in c["org_id"]]
+    for scheme in CLASS_SCHEMES:
+        log.info("PI class scheme %-10s -> %s", scheme,
+                 dict(sorted(c[scheme].value_counts().items())))
+    return c
+
+
+def build_pi_usage(side_long: pd.DataFrame, classes: pd.DataFrame) -> pd.DataFrame:
+    """quarter x side x class_scheme x class_value volume shares of payment initiation.
+
+    The grid is COMPLETED: every (quarter, side) carries every class_value the
+    scheme ever takes, zero-filled where the class is absent, so a report lookup
+    can never miss a key and silently print nothing.
+    """
+    d = side_long.merge(classes, on="org_id", how="left", validate="many_to_one")
+    quarters = sorted(d["quarter"].unique())
+    out = []
+    for scheme in CLASS_SCHEMES:
+        vals = sorted(d[scheme].unique())
+        g = (d.groupby(["quarter", "side", scheme])
+             .agg(n_institutions=("org_id", "nunique"), total_adj=("total_adj", "sum"))
+             .reset_index().rename(columns={scheme: "class_value"}))
+        idx = pd.MultiIndex.from_product([quarters, ["rx", "tx"], vals],
+                                         names=["quarter", "side", "class_value"])
+        g = (g.set_index(["quarter", "side", "class_value"])
+             .reindex(idx, fill_value=0).reset_index())
+        g["class_scheme"] = scheme
+        out.append(g)
+    u = pd.concat(out, ignore_index=True)
+    u["n_institutions"] = u["n_institutions"].astype(int)
+    u["total_adj"] = u["total_adj"].astype(float)
+    keys = ["quarter", "side", "class_scheme"]
+    tot = u.groupby(keys)["total_adj"].transform("sum")
+    u["share"] = np.where(tot > 0, u["total_adj"] / tot, np.nan)
+
+    # HARD ASSERT: each scheme partitions the roster, so its shares close on 1
+    # inside every (quarter, side) that carries any volume. Deliberately NOT
+    # asserted: any trend in those shares. The receiver-side flip from banks to
+    # specialist initiators is a FINDING of this data, not an invariant of it, and
+    # pinning it would turn a future reversal into a crash instead of a result.
+    s = u.groupby(keys)["share"].sum()
+    live = u.groupby(keys)["total_adj"].sum() > 0
+    dev = (s[live] - 1.0).abs()
+    worst = float(dev.max()) if len(dev) else 0.0
+    assert worst < 1e-9, \
+        f"net_pi_usage_quarter shares do not sum to 1 (worst deviation {worst:.3e}); " \
+        f"offenders: {s[live][dev >= 1e-9].to_dict()}"
+    log.info("net_pi_usage_quarter: %d rows, %d quarters + '%s', %d schemes; shares sum "
+             "to 1 within %.2e over %d live (quarter, side, scheme) groups (%d empty)",
+             len(u), len(quarters) - 1, ALLTIME, len(CLASS_SCHEMES), worst,
+             int(live.sum()), int((~live).sum()))
+    return u[PI_USAGE_COLS]
+
+
+def build_pi_institutions(side_long: pd.DataFrame, attrs: pd.DataFrame,
+                          names: dict[str, str], membership: pd.Series,
+                          windows: list[str]) -> pd.DataFrame:
+    """One row per institution x side x window. EVERY institution, not a top-N.
+
+    A stored top-N would decide the report's slices for it; the report is supposed
+    to slice this itself.
+
+    `out_in_ratio` is PI out-strength over in-strength in the same window -- an
+    institution-level statistic, so it repeats on the tx and rx rows of the same
+    org. It is defined ONLY for institutions that are two-sided WITH VOLUME in
+    that window and left NA otherwise: a one-sided institution's ratio is 0 or
+    infinite, and encoding either would let a consumer average it into nonsense.
+    """
+    d = side_long[side_long["quarter"].isin(windows)].copy()
+    d = d.rename(columns={"quarter": "window"})
+    tot = d.groupby(["window", "side"])["total_adj"].transform("sum")
+    d["share"] = np.where(tot > 0, d["total_adj"] / tot, np.nan)
+
+    wide = d.pivot_table(index=["window", "org_id"], columns="side",
+                         values="total_adj", aggfunc="sum")
+    for s in ("tx", "rx"):
+        if s not in wide.columns:
+            wide[s] = np.nan
+    ratio = (wide["tx"] / wide["rx"]).where((wide["tx"] > 0) & (wide["rx"] > 0))
+    d = d.merge(ratio.rename("out_in_ratio").reset_index(), on=["window", "org_id"],
+                how="left")
+
+    a = attrs.set_index("org_id")
+    d["org_name"] = [names.get(o, "") for o in d["org_id"]]
+    d["is_digital_D"] = d["org_id"].map(a["is_digital_D"]).astype("string")
+    d["seg_type"] = d["org_id"].map(a["seg_type"]).astype("string")
+    d["phase_membership"] = d["org_id"].map(membership).astype("string")
+    n_two = int(d.loc[d["window"] == ALLTIME, "out_in_ratio"].notna().sum()) // 2
+    log.info("net_pi_institutions: %d rows over windows %s; all-time %d org x side rows, "
+             "%d institutions two-sided with an out_in_ratio; phase_membership %s",
+             len(d), windows, int((d["window"] == ALLTIME).sum()), n_two,
+             dict(sorted(d.loc[d["window"] == ALLTIME]
+                         .drop_duplicates("org_id")["phase_membership"]
+                         .value_counts().items())))
+    return d[PI_INST_COLS]
+
+
+def build_pi_summary(pi: pd.DataFrame, td: pd.DataFrame, membership: pd.Series,
+                     roles: pd.Series) -> pd.DataFrame:
+    """Long panel of the one-line PI facts: PI-vs-TD scale and node-set overlap.
+
+    Long (metric, window, value, unit) rather than wide because the two families
+    have different grains -- the scale metrics are per quarter, the overlap counts
+    are whole-sample -- and a wide frame would have to null-pad one of them. Every
+    number the PI section of the report needs but which is not a share of PI
+    itself lives here, so the report never has to divide two panels together.
+    """
+    rows: list[dict] = []
+
+    def _add(metric: str, window: str, value, unit: str) -> None:
+        rows.append({"metric": metric, "window": window,
+                     "value": np.nan if value is None or pd.isna(value) else float(value),
+                     "unit": unit})
+
+    piq = pi.groupby("quarter")["total_adj"].sum()
+    tdq = td.groupby("quarter")["total_adj"].sum()
+    for q in sorted(set(piq.index) | set(tdq.index)) + [ALLTIME]:
+        p = float(pi["total_adj"].sum()) if q == ALLTIME else float(piq.get(q, 0.0))
+        t = float(td["total_adj"].sum()) if q == ALLTIME else float(tdq.get(q, 0.0))
+        _add("pi_total_adj", q, p, "volume")
+        _add("td_total_adj", q, t, "volume")
+        _add("pi_share_of_td", q, (p / t) if t > 0 else np.nan, "ratio")
+
+    # Node-set overlap. pi_only + td_only + both is the whole node roster.
+    vc = membership.value_counts()
+    for k in ("pi_only", "td_only", "both"):
+        _add(f"n_{k}", ALLTIME, int(vc.get(k, 0)), "count")
+    _add("n_pi_active", ALLTIME, int(membership.isin(["pi_only", "both"]).sum()), "count")
+    _add("n_td_active", ALLTIME, int(membership.isin(["td_only", "both"]).sum()), "count")
+    _add("n_nodes_total", ALLTIME, int(len(membership)), "count")
+
+    # PI roster shape.
+    rvc = roles.value_counts()
+    _add("n_pi_transmitters", ALLTIME, int(pi["transmitter_id"].nunique()), "count")
+    _add("n_pi_receivers", ALLTIME, int(pi["receiver_id"].nunique()), "count")
+    for k in ("two_sided", "transmit_only", "receive_only"):
+        _add(f"n_pi_{k}", ALLTIME, int(rvc.get(k, 0)), "count")
+
+    s = pd.DataFrame(rows)[PI_SUMMARY_COLS]
+    scale = s.loc[(s["metric"] == "pi_share_of_td") & (s["window"] == ALLTIME), "value"]
+    log.info("net_pi_summary: %d rows | PI is %.4f%% of TD adjusted volume all-time | "
+             "node sets: %d pi_only, %d td_only, %d both", len(s),
+             100 * float(scale.iloc[0]) if len(scale) else float("nan"),
+             int(vc.get("pi_only", 0)), int(vc.get("td_only", 0)), int(vc.get("both", 0)))
+    return s
+
+
+def log_pi_headlines(usage: pd.DataFrame) -> None:
+    """Log the receiver-side series and its crossover. REPORTED, never asserted."""
+    qs = [q for q in sorted(usage["quarter"].unique()) if q != ALLTIME]
+
+    def _series(scheme: str, val: str, side: str) -> pd.Series:
+        return (usage[(usage["side"] == side) & (usage["class_scheme"] == scheme)
+                      & (usage["class_value"] == val)].set_index("quarter")["share"])
+
+    nan = float("nan")
+    for scheme, val in (("seg_type", "IP"), ("bloc", "aggregator_initiator")):
+        rx = _series(scheme, val, "rx")
+        cross = next((q for q in qs if float(rx.get(q, 0.0)) > 0.5), None)
+        log.info("PI inflow share of %s=%s: %s", scheme, val,
+                 ", ".join(f"{q} {100 * float(rx.get(q, nan)):.2f}%" for q in qs))
+        log.info("    crossover (first quarter above 50%% of PI inflow): %s | all-time "
+                 "%.2f%%", cross, 100 * float(rx.get(ALLTIME, nan)))
+    for scheme, val, side, label in (
+            ("seg_type", "S1", "rx", "S1 share of PI inflow"),
+            ("bloc", "big_five", "tx", "big-five share of PI outflow"),
+            ("bloc", "big_five", "rx", "big-five share of PI inflow"),
+            ("seg_type", "S1", "tx", "S1 share of PI outflow"),
+            ("bank_type", "B", "tx", "B (brick-and-mortar) share of PI outflow"),
+            ("bank_type", "D", "tx", "D (digital) share of PI outflow"),
+            ("role", "receive_only", "rx", "receive-only share of PI inflow")):
+        r = _series(scheme, val, side)
+        log.info("%-42s: %s %.2f%% -> %s %.2f%% | all-time %.2f%%", label,
+                 qs[0], 100 * float(r.get(qs[0], nan)),
+                 qs[-1], 100 * float(r.get(qs[-1], nan)),
+                 100 * float(r.get(ALLTIME, nan)))
+
+
+def build_pi_panels(attrs: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """The three PI panels, from net_edges_quarter plus the attrs built above."""
+    eq = load_edges_quarter()
+    pi = eq[eq["phase"] == PI_PHASE].copy()
+    td = eq[eq["phase"] == TD_PHASE].copy()
+    assert len(pi), f"no {PI_PHASE} rows in net_edges_quarter"
+    names = dict(attrs[["org_id", "organisation"]].itertuples(index=False, name=None))
+
+    roles = _pi_roles(pi)
+    membership = _phase_membership(pi, td)
+    side_long = _side_long(pi)
+    orgs = sorted(set(side_long["org_id"]))
+    classes = build_pi_classes(orgs, attrs, names, roles)
+
+    usage = build_pi_usage(side_long, classes)
+    latest = max(q for q in side_long["quarter"].unique() if q != ALLTIME)
+    inst = build_pi_institutions(side_long, attrs, names, membership, [ALLTIME, latest])
+    summary = build_pi_summary(pi, td, membership, roles)
+    log_pi_headlines(usage)
+    log.info("PI roster: %d institutions ever active (%d transmitters / account holders, "
+             "%d receivers / initiators, %d two-sided, %d receive-only); latest quarter %s",
+             len(orgs), int(pi["transmitter_id"].nunique()),
+             int(pi["receiver_id"].nunique()),
+             int((roles == "two_sided").sum()), int((roles == "receive_only").sum()), latest)
+    return usage, inst, summary
+
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
@@ -773,6 +1196,20 @@ def main() -> None:
                          sort_cols=["route_ix"], log=log)
     log.info("done: net_node_attrs %d rows | net_node_attrs_matchlog %d rows",
              len(attrs), len(ml))
+
+    # Payment-initiation usage panels. Downstream of the attrs (they classify by
+    # seg_type / is_digital_D) and of net_edges_quarter, so they are built last
+    # and written separately -- a failure here cannot corrupt the two panels above.
+    usage, inst, summary = build_pi_panels(attrs)
+    atomic_write_outputs(usage, PROC, "net_pi_usage_quarter",
+                         sort_cols=["quarter", "side", "class_scheme", "class_value"],
+                         log=log)
+    atomic_write_outputs(inst, PROC, "net_pi_institutions",
+                         sort_cols=["window", "side", "org_id"], log=log)
+    atomic_write_outputs(summary, PROC, "net_pi_summary",
+                         sort_cols=["metric", "window"], log=log)
+    log.info("done: net_pi_usage_quarter %d rows | net_pi_institutions %d rows | "
+             "net_pi_summary %d rows", len(usage), len(inst), len(summary))
 
 
 if __name__ == "__main__":

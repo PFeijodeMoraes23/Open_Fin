@@ -11,15 +11,18 @@ Open_Finance_Debt/processed/ and writes the SELF-CONTAINED markdown report
 Sections: (1) data & quality, (2) network measurement model, (3) global structure, (4) maps,
 (5) concentration & dependency, (6) meso structure, (7) dynamics, (8) information-type
 layers, (9) structural position & competition, (10) network position & economic outcomes,
-(11) dyadic gravity, (12) methods, (13) limitations & directions, (14) reproduction &
-maintenance (run order, storage inventory, verification standard, known pitfalls).
-Figures n1–n20 are referenced by relative path (figures/…), so
+(11) dyadic gravity, (12) payment initiation, (13) methods, (14) limitations & directions,
+(15) reproduction & maintenance (run order, storage inventory, verification standard,
+known pitfalls).
+Figures n1–n23 are referenced by relative path (figures/…), so
 the Drafts/Open_Finance_Competition folder travels as a unit.
 
 Missing inputs never crash the build: every section degrades to a "(not yet computed)" note,
-section 8 reports the pair×API scrape as pending until of_pair_api_mix exists, and section 10
+section 8 reports the pair×API scrape as pending until of_pair_api_mix exists, section 10
 reports node attributes / outcome regressions as pending until net_5_attributes.py and
-net_6_outcomes.py have run. Metric columns are located by candidate name lists, so mild naming
+net_6_outcomes.py have run, and the conversion-funnel material (section 1, section 7,
+figure n22) and section 12 degrade the same way until the optional funnel scrapes and
+net_5_attributes.py's PI panels are on disk. Metric columns are located by candidate name lists, so mild naming
 drift in the upstream scripts degrades a row, not the report.
 
 Also splices a condensed ~half-page summary (headline bullets + figures n5/n10 via relative
@@ -112,6 +115,18 @@ KNOWN_TABLES: dict[str, tuple[str, str]] = {
     "net_gravity_results":
         ("block × spec × outcome × sample × term", "net_7_gravity.py"),
     "net_gravity_nodefit": ("phase × org × role", "net_7_gravity.py"),
+    "net_funnel_week": ("date × phase × funnel × variant", "net_1_quality.py"),
+    "net_funnel_quarter": ("quarter × phase × funnel × variant", "net_1_quality.py"),
+    "net_funnel_org_quarter":
+        ("quarter × funnel × variant × org", "net_1_quality.py"),
+    "funnels_org_week":
+        ("date × funnel × variant × org", "Open_Finance_Debt/scrape_5_funnels_by_institution.py"),
+    "funnels_org_coverage":
+        ("funnel × variant × org", "Open_Finance_Debt/scrape_5_funnels_by_institution.py"),
+    "net_pi_usage_quarter":
+        ("quarter × side × class scheme × class", "net_5_attributes.py"),
+    "net_pi_institutions": ("window × org × side", "net_5_attributes.py"),
+    "net_pi_summary": ("metric × window", "net_5_attributes.py"),
 }
 # Non net_* inputs read for fallbacks / the layers section.
 EXTRA_TABLES = ["of_pair_week", "of_pair_totals", "of_pair_api_mix", "of_pair_api_week"]
@@ -616,6 +631,37 @@ CAP = {
         "covariates are standardized. A coefficient drawn hollow has no usable two-way "
         "cluster standard error and therefore carries no band; it is not a precise "
         "estimate.",
+    22: "The dashboard's own conversion funnels against the network's weekly traffic, "
+        "two stacked panels on one weekly axis. Top: the four national single-step "
+        "conversion rates, colored by phase and separated by line style within a phase "
+        "— the two consents variants are drawn together but are **not** comparable to "
+        "each other, since the receiver variant divides an institution's own consents "
+        "by its own intents while the transmitter variant divides consents granted at a "
+        "transmitter by intents initiated by *all* receivers at it. Each series is "
+        "reindexed onto its own complete Friday grid, so a week the dashboard did not "
+        "publish breaks the line instead of being interpolated across, and the breaks "
+        "are marked. Bottom: distinct active pairs per week, self-loops excluded, so the "
+        "funnel can be read against the traffic it is supposed to be feeding. The span "
+        "observed by only one of the two sources is hatched across both panels — the "
+        "funnel now runs five weeks past the last network week, which is more data "
+        "rather than missing data. Nothing in the top panel reconciles to the bottom "
+        "one: the funnels count consent and payment conversions, the network counts API "
+        "calls.",
+    23: "Payment initiation in four panels. (a) Adjusted volume by month for both "
+        "phases, stacked on two separate axes rather than a twin axis, because PI is "
+        "well under one percent of transactional data and a shared scale flattens it "
+        "into the baseline while a secondary axis invites the reader to treat two "
+        "different scales as one crossing. (b) Receiver share of PI inflow by "
+        "institution segment, with the quarter in which specialist payment "
+        "institutions become the largest receiving class marked. (c) The top eight "
+        "transmitters' shares of PI outflow — the supply side, which does not turn "
+        "over. (d) The national PI payment funnel, whose *level* cannot be read: the "
+        "single-payments rate roughly triples over the sample, which is a move large "
+        "enough to suspect a change in how the dashboard defines the denominator. "
+        "Throughout: the transmitter is the account-holding institution executing the "
+        "payment and the receiver is the initiator that asked for it — the opposite of "
+        "transactional data — and volume is API calls on the initiation journey, never "
+        "a payment count and never a value.",
     20: "Node margins predicted by observable attributes alone. The fixed-effects "
         "specifications reproduce these margins exactly by construction, so the "
         "no-fixed-effects model is the only one that can be asked this question; the "
@@ -686,12 +732,16 @@ def header_block() -> str:
         "it moves over time; section 8 splits the edges by information type; sections 9 to "
         "11 leave description behind and ask what position is associated with, first "
         "descriptively, then against balance-sheet outcomes, then against the question of "
-        "which pairs of institutions connect at all. Every metric name, every formula and "
-        "every estimating equation is defined once, in section 12, indexed by the section "
-        "that uses it; section 13 states what the design cannot support, and section 14 is "
-        "the reproduction appendix. A reader in a hurry can take sections 9 to 11 as the "
+        "which pairs of institutions connect at all. Section 12 then doubles back on the "
+        "smaller of the two layers: payment initiation runs in the opposite direction "
+        "to everything before it, and reading it as a variant of transactional data "
+        "gets its economics backwards, so it is given its own chapter rather than a "
+        "column in everyone else’s tables. Every metric name, every formula and "
+        "every estimating equation is defined once, in section 13, indexed by the section "
+        "that uses it; section 14 states what the design cannot support, and section 15 is "
+        "the reproduction appendix. A reader in a hurry can take sections 9 to 12 as the "
         "substantive findings and treat the rest as the apparatus that licenses them.\n\n"
-        "**Every term and formula is defined in section 12 (Methods).** Readers new to "
+        "**Every term and formula is defined in section 13 (Methods).** Readers new to "
         "the network vocabulary — strength, reciprocity, PageRank and HITS, "
         "core–periphery, modularity, nestedness, the disparity filter — may want to read "
         "that section first; each metric there carries its definition, the exact formula "
@@ -818,6 +868,243 @@ def _open_data_note(ss: pd.DataFrame | None) -> str:
     return s
 
 
+# --------------------------------------------------------- conversion funnels (§1)
+# The dashboard's four weekly conversion series. `funnel` IS the phase — consents is
+# the transactional-data journey, payment the payment-initiation one — and the two
+# variants inside a funnel are DIFFERENT objects with different denominators, which is
+# why nothing here ever averages across a variant.
+FUNNEL_ORDER = [("consents", "receivers"), ("consents", "transmitters"),
+                ("payment", "payments"), ("payment", "automatic-payments")]
+FUNNEL_NAME = {
+    ("consents", "receivers"): "`consents / receivers`",
+    ("consents", "transmitters"): "`consents / transmitters`",
+    ("payment", "payments"): "`payment / payments`",
+    ("payment", "automatic-payments"): "`payment / automatic-payments`",
+}
+FUNNEL_GLOSS = {
+    ("consents", "receivers"):
+        "consents received by a receiver, over the consent intents that same receiver "
+        "requested",
+    ("consents", "transmitters"):
+        "consents granted at a transmitter, over the intents initiated by **all** "
+        "receivers at it",
+    ("payment", "payments"):
+        "payments executed at the account-holding institution, over the payment "
+        "consents granted there",
+    ("payment", "automatic-payments"):
+        "the same ratio for recurring (Pix Automático) payments",
+}
+
+
+def _funnel_stats(T: dict) -> dict | None:
+    """Per (funnel, variant): weeks, span and first / last / min / max rate.
+
+    Every figure quoted in the funnel prose comes out of this dict, so the paragraph
+    and Figure 22 describe the same series. Returns None when the optional funnel
+    scrape has not run, which is the only reason the block can be absent.
+    """
+    fw = T.get("net_funnel_week")
+    need = {"funnel", "variant", "date", "rate"}
+    if fw is None or not len(fw) or not need <= set(fw.columns):
+        return None
+    out: dict = {}
+    for key in FUNNEL_ORDER:
+        g = fw[(fw["funnel"].astype(str) == key[0])
+               & (fw["variant"].astype(str) == key[1])].sort_values("date")
+        if not len(g):
+            continue
+        r = pd.to_numeric(g["rate"], errors="coerce")
+        out[key] = {"n": int(len(g)), "d0": str(g["date"].iloc[0]),
+                    "d1": str(g["date"].iloc[-1]), "r0": float(r.iloc[0]),
+                    "r1": float(r.iloc[-1]), "lo": float(r.min()),
+                    "hi": float(r.max())}
+    return out or None
+
+
+def _funnel_overhang(T: dict) -> tuple[int, str, str] | None:
+    """(weeks the funnel runs past the network, last funnel week, last network week).
+
+    Counted at DATE grain over `in_network_week` rather than by differencing two
+    maxima: the funnel grid is ragged, and a series can be missing a Friday that the
+    network has.
+    """
+    fw = T.get("net_funnel_week")
+    if fw is None or "in_network_week" not in fw.columns or "date" not in fw.columns:
+        return None
+    d = fw["date"].astype(str)
+    flag = fw["in_network_week"]
+    if flag.dtype != bool:
+        flag = flag.astype(str).str.strip().str.lower().isin({"true", "t", "1", "yes"})
+    past = sorted(set(d[~flag]))
+    inside = sorted(set(d[flag]))
+    if not past or not inside:
+        return None
+    return len(past), max(past), max(inside)
+
+
+def _funnel_para(T: dict) -> str:
+    """§1's account of the dashboard's conversion funnels, and of what they are not.
+
+    The three claims this paragraph has to carry — single-step rather than
+    multi-stage; the two consents variants are different objects; the funnels cannot
+    be reconciled to the pair grid even in principle — are properties of the
+    DEFINITIONS and stand without the panel, so the block degrades to prose plus a
+    pending note rather than disappearing. Everything numeric is a lookup into
+    `net_funnel_week`.
+    """
+    s = ("**The dashboard's own conversion funnels, and why they cannot be reconciled "
+         "to the grid.** Beside the pair panel the dashboard publishes four national "
+         "weekly *conversion* series, and they are worth defining exactly, because "
+         "their names invite a much stronger reading than they support. Each is a "
+         "**single-step ratio**, not a journey. `consents / receivers` is "
+         + FUNNEL_GLOSS[("consents", "receivers")] + "; `consents / transmitters` is "
+         + FUNNEL_GLOSS[("consents", "transmitters")] + "; `payment / payments` and "
+         "`payment / automatic-payments` are "
+         + FUNNEL_GLOSS[("payment", "payments")] + ", for single and for recurring "
+         "(Pix Automático) payments respectively. None of them is \"consent granted → "
+         "data actually shared\", and none is \"payment initiated → payment settled\". "
+         "The dashboard does publish separate multi-stage funnel pages; this project "
+         "has never scraped them, so the intermediate stages are not in this dataset "
+         "at all and no statement about them appears anywhere in this report.")
+
+    s += ("\n\nTwo consequences follow, and the second governs how the series may be "
+          "used here. First, **the two consents variants are not the same object and "
+          "must never be pooled.** The receiver variant divides an institution's own "
+          "numerator by its own denominator. The transmitter variant divides an "
+          "institution-level numerator — consents granted at that transmitter — by a "
+          "network-aggregated denominator: the intents initiated by *all* receivers at "
+          "it. Their levels are therefore not comparable, the gap between them is a "
+          "property of the denominators rather than a measure of anything, and an "
+          "average of the two would be an average of two different quantities. Figure "
+          "22 draws them on one axis only so that the asymmetry is visible; "
+          "`net_1_quality.py` stores them as separate series and never means across a "
+          "variant.")
+
+    s += ("\n\nSecond, **the funnel rates cannot be reconciled to the bilateral grid, "
+          "and not because the two scrapes disagree — because their denominators are "
+          "different objects.** The funnels count consents and payments; the network "
+          "counts API calls. There is no ratio of the one to the other that has an "
+          "interpretation, no coverage statistic that would improve by bringing them "
+          "closer together, and no arithmetic anywhere in this report that divides one "
+          "into the other. They are also national, so they carry no counterparty and "
+          "cannot be assigned to an edge even in principle. What they are good for is "
+          "the subject of section 7: they are the dashboard's own measure of the layer "
+          "sitting immediately above the traffic this report measures.")
+
+    st = _funnel_stats(T)
+    if st is None:
+        return s + "\n\n" + pending_note("net_1_quality.py")
+
+    spans = "; ".join(
+        f"{FUNNEL_NAME[k]} {v['n']} weeks from {v['d0']}, {v['r0']:.3f} → "
+        f"{v['r1']:.3f} (weekly range {v['lo']:.3f}–{v['hi']:.3f})"
+        for k, v in ((k, st[k]) for k in FUNNEL_ORDER if k in st))
+    s += ("\n\nThe series themselves, read off `net_funnel_week` (national, weekly, "
+          "Friday-anchored; first and last observed rate, then the weekly range): "
+          + spans + ".")
+
+    ov = _funnel_overhang(T)
+    if ov is not None:
+        n_past, d_fun, d_net = ov
+        s += (f" All four now run to **{d_fun}**, which is **{n_past} weeks past the "
+              f"network's last observed week of {d_net}**: the funnel scrape was "
+              f"refreshed after the pair panels were vintage-frozen. That overhang is "
+              f"more data rather than missing data, which is why `in_network_week` "
+              f"records the overlap instead of an assertion enforcing it — the "
+              f"containment check a reader would expect here runs the wrong way round.")
+
+    pk = st.get(("payment", "payments"))
+    if pk is not None and pk["r0"] > 0:
+        s += (f"\n\n**One level shift needs flagging rather than narrating.** The "
+              f"single-payments rate runs from a weekly minimum of {pk['lo']:.4f} to a "
+              f"maximum of {pk['hi']:.4f} — a spread of {pk['hi'] / pk['lo']:.1f}× "
+              f"— and ends at {pk['r1'] / pk['r0']:.1f}× its opening value. A "
+              f"conversion rate that multiplies several-fold inside three years is a "
+              f"large enough move that a change in how the dashboard defines the "
+              f"denominator is at least as plausible as a change in behaviour, and "
+              f"nothing in the scraped payload — which carries only "
+              f"`{{date, rate}}`, with no stage-level counts behind it — can "
+              f"separate the two. It is recorded here as a caveat on the series, and "
+              f"nowhere in this report is it read as a finding about payment "
+              f"initiation.")
+    return s
+
+
+def _funnel_org_para(T: dict) -> str:
+    """The per-institution funnel cut: a participation finding and an honesty note.
+
+    Both halves are counted from the stored panels — `funnels_org_coverage` for who
+    returned a series at all, `funnels_org_week` for the rates that exceed 1 — because
+    both move with every refresh of the optional institution-level scrape.
+    """
+    cov = T.get("funnels_org_coverage")
+    ow = T.get("funnels_org_week")
+    if cov is None or not len(cov) or "empty" not in cov.columns:
+        return ("**Per-institution funnels.** *(not yet computed — run `python "
+                "Open_Finance_Debt/scrape_5_funnels_by_institution.py` first.)*")
+
+    empty = cov["empty"]
+    if empty.dtype != bool:
+        empty = empty.astype(str).str.strip().str.lower().isin({"true", "t", "1", "yes"})
+    n_slots = int(len(cov))
+    n_empty = int(empty.sum())
+    n_org_rost = int(cov["org_id"].nunique())
+    n_org_live = int(cov.loc[~empty, "org_id"].nunique())
+
+    s = ("**The same four funnels exist per institution, and most institutions return "
+         "nothing.** The funnel request carries an organisation filter, so each series "
+         "can be pulled for a single institution; the roster it is pulled over has "
+         f"{n_slots:,} (funnel, variant, institution) slots across {n_org_rost} "
+         f"distinct rostered institutions. **{n_empty:,} of those {n_slots:,} slots "
+         f"come back with no object at all**, and only {n_org_live} of the "
+         f"{n_org_rost} institutions return a series on any funnel. An institution "
+         "that never converted anything is absent from the response rather than "
+         "present with a zero, so the emptiness is data rather than a scrape failure: "
+         "it says how much of the registered participant list is registered without "
+         "converting, in the same register as the roster-versus-active gaps this "
+         "section's coverage panel records. Nothing is imputed into those slots.")
+
+    if ow is None or not len(ow) or "rate" not in ow.columns:
+        return s
+    r = pd.to_numeric(ow["rate"], errors="coerce")
+    n_rows = int(len(ow))
+    over = r > 1
+    n_over = int(over.sum())
+    if not n_over:
+        return s
+    mx = float(r.max())
+    by = ""
+    if {"funnel", "variant"} <= set(ow.columns):
+        c = (ow.loc[over].groupby([ow.loc[over, "funnel"].astype(str),
+                                   ow.loc[over, "variant"].astype(str)]).size()
+             .sort_values(ascending=False))
+        if len(c):
+            (fn, va), n = c.index[0], int(c.iloc[0])
+            by = (f", {n} of them in `{fn} / {va}` alone — the youngest and thinnest "
+                  "of the four series")
+    n_org_bad = (int(ow.loc[over, "org_id"].nunique())
+                 if "org_id" in ow.columns else None)
+
+    s += ("\n\n**And a per-institution funnel rate is not a clean within-cell share.** "
+          f"Of the {n_rows:,} institution-week rates in `funnels_org_week`, "
+          f"**{n_over} exceed 1**, the worst at {mx:.1f}{by}"
+          + (f", and they fall in {n_org_bad} of the {n_org_live} institutions that "
+             "return anything at all" if n_org_bad else "")
+          + ". A ratio above one is neither a data-entry error nor a scrape artefact: "
+          "it is a numerator and a denominator attributed to *different weeks*, the "
+          "same pathology the dashboard's bilateral cut shows. The offenders are "
+          "low-volume institution-weeks, where a small denominator is what makes a "
+          "misattributed numerator blow up. The consequence is that the quantity is a "
+          "ratio of two weekly counts rather than a conversion share, and it cannot be "
+          "averaged as though it were one. The rates are therefore stored **verbatim — "
+          "never clipped, never dropped** — with an explicit `rate_gt_1` flag, counted "
+          "per institution in `funnels_org_coverage` (`n_over_one`, `max_rate`), and "
+          "excluded from the quarterly means in `net_funnel_org_quarter`. Clipping "
+          "them would have hidden a property of the source; averaging them in would "
+          "have moved a mean by a factor of hundreds on a thin cell.")
+    return s
+
+
 def sec1_quality(T: dict) -> str:
     parts = ["## 1 Data and quality"]
     parts.append(
@@ -905,6 +1192,8 @@ def sec1_quality(T: dict) -> str:
                        "rostered receiver."
                      + _worst_recon_week(rec, c_cov))
 
+    parts.append(_funnel_para(T))
+
     ss = T.get("net_quality_success_share")
     c_ss = pick(ss, "success_share", "succ_share", "share_200")
     parts.append(_continuity_para(T))
@@ -923,7 +1212,9 @@ def sec1_quality(T: dict) -> str:
     parts += [fig_block(1, "quality_coverage", CAP[1], "net_1_quality.py"),
               fig_block(2, "quality_continuity", CAP[2], "net_1_quality.py"),
               fig_block(3, "quality_success", CAP[3], "net_1_quality.py"),
-              fig_block(4, "quality_semantic_mix", CAP[4], "net_1_quality.py")]
+              fig_block(4, "quality_semantic_mix", CAP[4], "net_1_quality.py"),
+              fig_block(22, "funnels", CAP[22], "net_1_quality.py"),
+              _funnel_org_para(T)]
 
     fl = T.get("net_quality_flags")
     bad_weeks: list[str] = []
@@ -968,8 +1259,19 @@ def sec2_measurement(T: dict) -> str:
     parts.append(
         "**Canonical object.** A two-layer (TD, PI) directed, weighted, temporal network "
         "at weekly grain. Nodes are institutions (`org_id`); an edge t→r in week w "
-        "carries the number of API calls in which receiver r (client) pulled customer "
-        "data from transmitter t (server). Only the two bilateral phases are modeled — "
+        "carries the number of API calls the receiver r (client role) made against the "
+        "transmitter t (server role). **What travels over that edge is not the same "
+        "thing in the two layers, and the direction is not the same relationship.** In "
+        "transactional data the client pulls customer data and the server holds it, so "
+        "t→r reads as \"t shared data with r\". In payment initiation the server is the "
+        "account-holding institution (*detentora de conta*) that executes the payment "
+        "and the client is the payment initiator (ITP) that asked for it, so the same "
+        "arrow reads as \"t executed payments on r's instruction\" — the account book "
+        "is on the transmitting end in both layers, but the *economic* direction is "
+        "reversed. Section 12 sets out the evidence and the consequences; a sentence "
+        "that describes every edge in this report as a customer-data pull is a "
+        "transactional-data sentence applied to payment initiation. Only the two "
+        "bilateral phases are modeled — "
         "open-data has no receiver identity and is excluded. The network is **not** "
         "bipartite: most receivers also transmit, so the transmitter×receiver incidence "
         "is kept only as a view (heatmap, nestedness). Absence of a row means zero calls; "
@@ -996,7 +1298,7 @@ def sec2_measurement(T: dict) -> str:
         "would rank an institution by how badly its endpoints perform. But the adjustment "
         "is applied at the transmitter-week level, not the pair level, because the "
         "per-pair split simply does not exist — so `adj` is the best available "
-        "approximation and not a measurement, and section 12.2 states the independence "
+        "approximation and not a measurement, and section 13.2 states the independence "
         "assumption it rests on. `bin` is used wherever the question is about the "
         "*existence* of a relationship rather than its size: a relationship whose entire "
         "window happened to fail is still a relationship, and deriving the adjacency from "
@@ -1004,6 +1306,14 @@ def sec2_measurement(T: dict) -> str:
         "relationships. The general rule is that binary metrics answer questions about "
         "market architecture and weighted metrics answer questions about market share, "
         "and the two can move in opposite directions without either being wrong."
+    )
+    parts.append(
+        "One quantity deliberately stays outside the weights doctrine. The dashboard’s "
+        "own conversion funnels (section 1, Figure 22) are its measure of the **consent "
+        "layer** — whether an intent became a consent, whether a consent became a "
+        "payment — while every weight defined above sits one layer below that, in the "
+        "API traffic a granted consent subsequently generates; the two are read "
+        "alongside each other and are never combined into a single number."
     )
     cov = _root_coverage(T)
     n_cnpj, n_org = cov["edge_flag"]
@@ -1017,13 +1327,13 @@ def sec2_measurement(T: dict) -> str:
         "concentration results get robustness reruns that drop or collapse them. "
         f"`net_5_attributes.py` later resolves a root for {n_attr} of {n_attr_tot} orgs "
         "by adding name-matching routes, and that wider map — not this one — is what "
-        "section 10's conglomerate panel is built from; section 12 restates both."
+        "section 10's conglomerate panel is built from; section 13 restates both."
     )
 
     parts.append(
         "**Where the resulting panels live.** Every table this report reads is listed, "
         "with its grain, its producing script and its live row count, in the storage "
-        "inventory of section 14.2 — it is an appendix object rather than part of the "
+        "inventory of section 15.2 — it is an appendix object rather than part of the "
         "argument, and it is kept in one place so that no section has to describe its own "
         "inputs."
     )
@@ -1070,7 +1380,7 @@ def sec3_global(T: dict) -> str:
         "the two phases — the payment-initiation roster is larger, starts five months "
         "later, and its participants receive by regulatory design — so the comparison "
         "that carries weight is each phase against its own past. Definitions and formulas "
-        "are in section 12.3."
+        "are in section 13.3."
     )
     g = T.get("net_metrics_global_week")
     if g is None or "phase" not in (g.columns if g is not None else []):
@@ -1155,7 +1465,7 @@ def sec4_maps() -> str:
         "would have deleted every small institution, since the top hundred pairs carry "
         "the overwhelming majority of volume, and the resulting map would have shown the "
         "five biggest banks and nothing else. The disparity filter instead judges each "
-        "edge against the profile of its own endpoint (section 12.8), so a peripheral "
+        "edge against the profile of its own endpoint (section 13.8), so a peripheral "
         "institution's single most important relationship survives even when its absolute "
         "volume is negligible, and a large institution's routine small connections do "
         "not. Consequently the maps *understate* how many connections exist and are "
@@ -1249,7 +1559,7 @@ def sec5_concentration(T: dict, name_map: dict) -> str:
         "and each individual position is not. Read alone, market concentration would miss "
         "exactly the bilateral fragility this section is about; dependency concentration "
         "read alone would miss which institutions the fragility runs to. Formulas for "
-        "both are in section 12.5."
+        "both are in section 13.5."
     )
     parts.append(fig_block(10, "concentration_series", CAP[10]))
 
@@ -1289,7 +1599,7 @@ def sec5_concentration(T: dict, name_map: dict) -> str:
             "the undamped ancestor of PageRank, is deliberately absent: this digraph is "
             "not strongly connected, so the eigenvector is ill-defined and mass piles up "
             "in sinks; PageRank's teleportation term is precisely the standard repair "
-            "(section 12.4)."
+            "(section 13.4)."
         )
         parts.append(
             "HITS adds what neither degree nor PageRank gives, and its vocabulary happens "
@@ -1568,7 +1878,7 @@ def _removal_block(T: dict, name_map: dict) -> str:
         "not the question of what would happen if one of them actually failed. That would "
         "require knowing which flows are substitutable, at what cost and over what "
         "horizon, none of which the dashboard observes. This is the same restriction "
-        "already imposed on betweenness (section 12.4), for the same reason."
+        "already imposed on betweenness (section 13.4), for the same reason."
     )
     if lead_done and len(c1) and c1.iloc[0].get("removed_org"):
         org = c1.iloc[0]["removed_org"]
@@ -1764,7 +2074,7 @@ def sec6_meso(T: dict, name_map: dict) -> str:
         "(high NODF) or the market has separate cliques serving separate clienteles (low). "
         "A tiered *and* nested market is fragile in a specific way — the periphery has no "
         "alternative partner that the core does not already contain. Definitions and "
-        "formulas are in section 12.6; the core partition below is a heuristic fit and its "
+        "formulas are in section 13.6; the core partition below is a heuristic fit and its "
         "$\\rho$ is a lower bound on the attainable one."
     )
     ms = T.get("net_meso_summary_quarter")
@@ -2065,6 +2375,116 @@ def _churn_vs_entry(T: dict) -> str:
     return " ".join(out)
 
 
+def _funnel_vs_growth(T: dict) -> list[str]:
+    """§7: the consent funnel beside the quarters of entry and densification.
+
+    A join of three stored panels at quarter grain — `net_funnel_quarter` for the two
+    transactional-data conversion rates, `net_temporal_quarter` for first-ever entry,
+    `net_metrics_global_quarter` for the density of the quarterly union graph. No
+    correlation is computed and none should be: with fourteen quarters and two series
+    that both trend, a coefficient would be a statement about the trends and would
+    read as a statement about a mechanism.
+    """
+    fq = T.get("net_funnel_quarter")
+    tq = T.get("net_temporal_quarter")
+    gq = T.get("net_metrics_global_quarter")
+    if fq is None or not len(fq) or "quarter" not in fq.columns:
+        return ["**The consent funnel against the network's own growth.** "
+                + pending_note("net_1_quality.py")]
+
+    ph = "transactional-data"
+    f = fq[fq["phase"].astype(str) == ph].copy() if "phase" in fq.columns else fq.copy()
+    c_rate = pick(f, "rate_mean")
+    c_n = pick(f, "n_weeks")
+    if c_rate is None:
+        return ["**The consent funnel against the network's own growth.** "
+                + pending_note("net_1_quality.py")]
+    if c_n is not None:
+        f = f[pd.to_numeric(f[c_n], errors="coerce").fillna(0) >= 10]
+    piv = f.pivot_table(index="quarter", columns="variant", values=c_rate,
+                        aggfunc="mean")
+
+    ent = None
+    if tq is not None and "quarter" in tq.columns:
+        e = tq[tq["quarter"].astype(str) != "alltime"]
+        if "phase" in e.columns:
+            e = e[e["phase"].astype(str) == ph]
+        keep = [c for c in ("n_entry_nodes", "n_entry_edges") if c in e.columns]
+        if keep:
+            ent = e.set_index(e["quarter"].astype(str))[keep]
+
+    den = None
+    if gq is not None and {"quarter", "density"} <= set(gq.columns):
+        d = gq[gq["quarter"].astype(str) != "alltime"]
+        if "phase" in d.columns:
+            d = d[d["phase"].astype(str) == ph]
+        if "variant" in d.columns:
+            d = d[d["variant"].astype(str) == "baseline"]
+        if len(d):
+            den = d.set_index(d["quarter"].astype(str))["density"]
+
+    quarters = [q for q in piv.index.astype(str)
+                if (ent is None or q in ent.index) and (den is None or q in den.index)]
+    if not quarters:
+        return ["**The consent funnel against the network's own growth.** "
+                + pending_note("net_1_quality.py")]
+
+    rows = []
+    for q in quarters:
+        r = {"Quarter": q}
+        for va, hdr in (("receivers", "Funnel, receivers"),
+                        ("transmitters", "Funnel, transmitters")):
+            v = piv.loc[q, va] if va in piv.columns else float("nan")
+            r[hdr] = fnum(v, "{:.3f}")
+        if ent is not None:
+            for c, hdr in (("n_entry_nodes", "Institutions entering"),
+                           ("n_entry_edges", "Pairs first appearing")):
+                if c in ent.columns:
+                    r[hdr] = fnum(ent.loc[q, c], "{:,.0f}")
+        if den is not None:
+            r["Density"] = fnum(den.loc[q], "{:.3f}")
+        rows.append(r)
+
+    lead = (
+        "**The consent funnel moves in the same direction as the network, and that is "
+        "not evidence that one drives the other.** The dashboard's transactional-data "
+        "conversion rates (section 1) sit one layer above the traffic this section "
+        "counts: they say what share of consent intents became consents, while entry "
+        "and densification say how many institutions and relationships the resulting "
+        "traffic ran over. Both rise across the sample. The temptation is to read the "
+        "funnel as the mechanism — better conversion, more relationships — and nothing "
+        "in this data supports that reading, in either direction. The funnel is "
+        "national and carries no counterparty, so it cannot be attributed to the pairs "
+        "that entered; its denominator is consent intents rather than API calls, so it "
+        "is not a rescaling of the traffic either (section 1 sets out why the two "
+        "cannot be reconciled even in principle); and both series are trending, which "
+        "is enough on its own to produce co-movement between any two of them. No "
+        "correlation coefficient is reported for exactly that reason: with fourteen "
+        "quarters and two trends, the number would describe the trends and would be "
+        "read as describing a mechanism. What the table below is for is calibration — "
+        "how big the conversion improvement is next to how much the network grew — and "
+        "the two are of very different sizes.")
+
+    cap = (
+        "Transactional data, quarter by quarter. The two funnel columns are `rate_mean` "
+        "in `net_funnel_quarter`, i.e. the **mean of the weekly national rates within "
+        "the quarter** (quarters observed for fewer than ten weeks are dropped, so the "
+        "live partial quarter does not appear); the entry columns are first-ever "
+        "appearance from `net_temporal_quarter`, counted **once per institution and "
+        "once per directed pair over the whole sample**; density is that of the "
+        "**quarterly union graph** in `net_metrics_global_quarter`, which is not the "
+        "mean of the weekly densities section 3 prints for the same quarter — a "
+        "union counts a relationship active in one week as present all quarter and "
+        "carries a larger node set in its denominator, so the two neither match nor "
+        "differ in a fixed direction and must not be read across. The two funnel "
+        "variants have different denominators and are not comparable to each other "
+        "either:")
+    return [lead, cap, md_table_fixed(pd.DataFrame(rows), tex=(
+        "net_funnel_growth",
+        "Transactional-data conversion funnel beside entry and densification, by "
+        "quarter."))]
+
+
 def sec7_dynamics(T: dict) -> str:
     parts = ["## 7 Dynamics"]
     parts.append(
@@ -2096,7 +2516,7 @@ def sec7_dynamics(T: dict) -> str:
         "log edges on log nodes across weekly snapshots, where a slope above $1$ means "
         "each new participant arrives with more relationships than the average incumbent "
         "had — the network getting denser rather than merely larger. Formulas are in "
-        "section 12.7."
+        "section 13.7."
     )
     parts.append(fig_block(12, "edge_survival", CAP[12]))
 
@@ -2178,6 +2598,7 @@ def sec7_dynamics(T: dict) -> str:
             f"Edge-survival panel: {len(sv):,} cohort rows; curves are plotted in "
             "Figure 12 (the last, right-censored cohort is dropped from plots)."
         )
+    parts += _funnel_vs_growth(T)
     return "\n\n".join(p for p in parts if p)
 
 
@@ -2542,7 +2963,7 @@ def _core_para(T: dict, name_map: dict, window: list[str]) -> str:
         f"By {last} the core takes essentially all transactional-data inflow and supplies "
         f"almost all outflow, so the periphery is now mostly institutions that neither "
         f"send nor receive much. Note the core is fitted by a heuristic "
-        f"(section 12.6), so part of a size change reflects fit sensitivity rather than "
+        f"(section 13.6), so part of a size change reflects fit sensitivity rather than "
         f"promotion; the jump is concentrated in one quarter, which is a reason to treat "
         f"the level, not the exact path, as the finding.")
 
@@ -2615,7 +3036,7 @@ QIDX_SOURCE = (HERE / "net_6_outcomes.py", "anomes // 100 * 4 + anomes % 100 // 
 def assert_quarter_index_convention() -> None:
     """Stop the build if net_6_outcomes has redefined the quarter index underneath it.
 
-    Re-deriving that index is the first trap of section 14.4: moving `_qidx` to
+    Re-deriving that index is the first trap of section 15.4: moving `_qidx` to
     `Year*4 + (Quarter-1)` shifts every quarter stored in `net_outcome_results` by one,
     a CUT21_Q left at 8087 would then split the pre-trend a quarter early, and no
     assertion anywhere would fire. The producer's source is parsed — never imported,
@@ -2801,7 +3222,7 @@ def _s10_lead(res: pd.DataFrame | None) -> list[str]:
         "panel. It is exploratory throughout, and deliberately short: network exposure "
         "is measured only from 2023, so the section's job is to record what these data "
         "will and will not support. The estimating equations, the standardization, the "
-        "clustering and the bootstrap are in section 12.9."
+        "clustering and the bootstrap are in section 13.9."
     ]
     n_exp = _cell(res, "spread_ann_a4", "cut21", "full", "n_exposed")
     n_ent = _cell(res, "spread_ann_a4", "cut21", "full", "n_entities")
@@ -3408,7 +3829,7 @@ def _grav_lead(T: dict, res: pd.DataFrame | None) -> list[str]:
         "*could* carry transactional data into one estimation sample, realized or not, "
         "and asking whether observable characteristics of the two institutions predict "
         "which links appear and how much flows over them. The specifications, the "
-        "fixed-effects algebra and the inference are defined in section 12.10; every "
+        "fixed-effects algebra and the inference are defined in section 13.10; every "
         "number below is read from `net_gravity_results`, and nothing is estimated here.")
     p.append(
         "The answer is a **null on similarity, and an unusually well-identified one**. "
@@ -3706,7 +4127,7 @@ def sec11_gravity(T: dict, name_map: dict) -> str:
 
 
 # --------------------------------------------------------------------------- #
-# Section 14 — maintainer's appendix (absorbed from the retired HANDOFF.md)
+# Section 15 — maintainer's appendix (absorbed from the retired HANDOFF.md)
 # --------------------------------------------------------------------------- #
 # This section exists so the deliverable is self-contained: the run order, the
 # pitfalls and the verification standard used to live in a separate HANDOFF.md,
@@ -3768,7 +4189,7 @@ def _ppml_tx_gap(T: dict) -> int | None:
 
 
 def _trap_tie_is_presence(T: dict) -> str:
-    """The 14.4 entry on adjacency, with its counts read off the stored panels.
+    """The 15.4 entry on adjacency, with its counts read off the stored panels.
 
     The counts belong to the data rather than to the prose — they move with every
     re-scrape — so they are looked up like every other number in this report, and the
@@ -3797,12 +4218,12 @@ def _trap_tie_is_presence(T: dict) -> str:
     return s
 
 
-# Rendered as section 14.4. Each entry is a property of this data or this pipeline that
+# Rendered as section 15.4. Each entry is a property of this data or this pipeline that
 # produces a wrong answer without producing an error — the failure mode a maintainer
 # cannot discover by reading a traceback. Entries are written as statements about the
 # data, not as incident reports: keep that register when adding to the list, and do not
 # delete entries, since every one of them costs real time to rediscover. Purely
-# operational guidance (concurrency, detached jobs) belongs in 14.1, not here.
+# operational guidance (concurrency, detached jobs) belongs in 15.1, not here.
 # An entry's body is either fixed text or a function of the loaded tables, so that an
 # entry quoting a magnitude looks it up like the rest of the report instead of carrying a
 # typed-in count that goes stale at the next refresh.
@@ -3912,8 +4333,8 @@ TRAPS: list[tuple[str, str | Callable[[dict], str]]] = [
 ]
 
 
-def sec14_repro(T: dict) -> str:
-    parts = ["## 14 Reproduction and maintenance"]
+def sec15_repro(T: dict) -> str:
+    parts = ["## 15 Reproduction and maintenance"]
     parts.append(
         "Everything in this report is generated: no number in the prose is typed in, and "
         "each one is a lookup into a stored panel, so the text and the tables cannot drift "
@@ -3923,7 +4344,7 @@ def sec14_repro(T: dict) -> str:
         "its numbers are quotable, and the properties of this data that produce wrong "
         "answers without producing errors.")
 
-    parts.append("### 14.1 Run order")
+    parts.append("### 15.1 Run order")
     parts.append(
         "From `Open-Finance/Code/`, each line as `python Open_Finance_Competition/<script>`. "
         "The whole chain is roughly 25 minutes, dominated by the two bootstrap stages.")
@@ -3968,7 +4389,7 @@ def sec14_repro(T: dict) -> str:
         "outlive the shell that started them, which on Windows means a detached "
         "`Start-Process` rather than `nohup`.")
 
-    parts.append("### 14.2 Storage inventory")
+    parts.append("### 15.2 Storage inventory")
     parts.append(
         "Every panel the report reads, with its grain, its producing script and its row "
         "count read live from `processed/` at build time. A table listed as not yet "
@@ -3986,7 +4407,7 @@ def sec14_repro(T: dict) -> str:
                          "Files": "+".join(have) if have else "—"})
     parts.append(md_table(pd.DataFrame(inv_rows)))
 
-    parts.append("### 14.3 The verification standard")
+    parts.append("### 15.3 The verification standard")
     parts.append(
         "**A quantity is admissible in this document only if it re-derives from a stored "
         "panel.** The section-10 and section-11 tables render directly from "
@@ -4016,7 +4437,7 @@ def sec14_repro(T: dict) -> str:
         "treated as part of the method rather than a formality, and it has caught defects "
         "in the inputs to section 11 that every internal assertion passed.")
 
-    parts.append("### 14.4 Properties of the data that mislead")
+    parts.append("### 15.4 Properties of the data that mislead")
     parts.append(
         "**The failure mode that matters in this pipeline is the one that does not raise "
         "an error.** Each item below is a property of the data or of the implementation "
@@ -4028,7 +4449,7 @@ def sec14_repro(T: dict) -> str:
     return "\n\n".join(parts)
 
 
-def sec12_methods() -> str:
+def sec13_methods() -> str:
     """Definitions, formulas and implementation notes for every metric in the report.
 
     Static by construction: this section documents *how* each number is produced, so it
@@ -4036,13 +4457,13 @@ def sec12_methods() -> str:
     typesets with MathJax before printing the PDF.
     """
     items = [
-        "## 12 Methods: definitions and formulas",
+        "## 13 Methods: definitions and formulas",
         "Every quantity in this report is defined here, with the formula actually "
         "implemented and the term's meaning in the network-science literature. Reading "
         "order: notation, then weights, then metric families in the order the sections "
         "use them.",
 
-        "### 12.1 Notation",
+        "### 13.1 Notation",
         "For a given phase $p \\in \\{\\text{TD}, \\text{PI}\\}$ and time window $w$ "
         "(week, month or quarter), the network is the directed weighted graph "
         "$G_{p,w} = (V, E, W)$. A node $i \\in V$ is an institution (`org_id`). A "
@@ -4061,7 +4482,7 @@ def sec12_methods() -> str:
         "distinction matters throughout: degree measures how many institutions you deal "
         "with, strength measures how much data flows.",
 
-        "### 12.2 Edge weights",
+        "### 13.2 Edge weights",
         "The dashboard reports HTTP 200 and 500 responses together, so a raw call count "
         "mixes delivered data with failures. The per-institution success split exists "
         "(`of_org_status_week`) but the per-pair split does not, so the **adjusted "
@@ -4078,7 +4499,7 @@ def sec12_methods() -> str:
         "color scales, where raw magnitudes spanning nine orders of magnitude would "
         "collapse the picture.",
 
-        "### 12.3 Size, density, reciprocity, components",
+        "### 13.3 Size, density, reciprocity, components",
         "**Density** is the share of possible directed links that exist — the standard "
         "measure of how complete a network is:",
         "$$d = \\frac{m}{n(n-1)}.$$",
@@ -4111,7 +4532,7 @@ def sec12_methods() -> str:
         "redundancy: whether a node's counterparties also deal with each other. Via "
         "`networkx.average_clustering(G, weight='weight')`.",
 
-        "### 12.4 Centrality",
+        "### 13.4 Centrality",
         "**PageRank** is the stationary distribution of a random walk that follows edges "
         "with probability $\\alpha = 0.85$ and teleports uniformly otherwise:",
         "$$\\pi_j = \\frac{1-\\alpha}{n} + \\alpha \\sum_{i \\to j} "
@@ -4142,7 +4563,7 @@ def sec12_methods() -> str:
         "iteration need not converge); PageRank's teleportation term is exactly the "
         "standard fix, and it is reported instead.",
 
-        "### 12.5 Concentration and dependency",
+        "### 13.5 Concentration and dependency",
         "**HHI** (Herfindahl–Hirschman index) is the sum of squared market shares. For "
         "transmission, shares are of total adjusted volume sent:",
         "$$\\text{HHI}^{\\text{tx}} = \\sum_{i} \\left("
@@ -4172,7 +4593,7 @@ def sec12_methods() -> str:
         "edge with $\\text{share}^{\\text{in}}_{ij} > 0.5$, i.e. one transmitter "
         "supplying the majority of a receiver's inflow.",
 
-        "### 12.6 Meso structure",
+        "### 13.6 Meso structure",
         "**Core–periphery.** The idealized core–periphery block model (Borgatti and "
         "Everett, 2000) partitions nodes into a core $C$ that is densely interconnected "
         "and a periphery $P$ that connects to the core but not to itself. Fit quality is "
@@ -4223,7 +4644,7 @@ def sec12_methods() -> str:
         "even though the graph is not bipartite (most receivers also transmit), and it "
         "is used only here and for the heatmap ordering.",
 
-        "### 12.7 Temporal measures",
+        "### 13.7 Temporal measures",
         "**Entry and exit** count nodes and edges whose first or last active window is "
         "the one shown. **Edge survival** groups edges into cohorts by the quarter they "
         "first appear and reports the share still active $k$ quarters later; the final "
@@ -4236,7 +4657,7 @@ def sec12_methods() -> str:
         "meaning edges accumulate faster than nodes, so the network gets denser as it "
         "grows rather than merely larger.",
 
-        "### 12.8 Visualization methods",
+        "### 13.8 Visualization methods",
         "**Disparity filter.** Drawing all edges is useless when the top 100 pairs carry "
         "over 90% of volume. A global weight threshold would simply delete every small "
         "institution, so the maps use the multiscale backbone of Serrano et al. (2009), "
@@ -4258,7 +4679,7 @@ def sec12_methods() -> str:
         "computed once on the union of all panels and then frozen, so growth reads as "
         "fill-in rather than as the map reshuffling itself between panels.",
 
-        "### 12.9 Outcome regressions",
+        "### 13.9 Outcome regressions",
         "Section 10 leaves the network and joins it to balance-sheet outcomes, so it "
         "needs an estimating equation rather than a metric definition. The unit is a "
         "**prudential conglomerate** $c$ (CNPJ root) by **quarter** $q$, with $q = "
@@ -4388,11 +4809,11 @@ def sec12_methods() -> str:
         "non-participants*, and a large part of the control group is inside Open "
         "Finance.",
     ]
-    # 12.10 is appended rather than inlined above only because it was written later; it
+    # 13.10 is appended rather than inlined above only because it was written later; it
     # must stay INSIDE the returned list. It sat after a `return` for one release and
-    # therefore never rendered — the section jumped 12.9 → 13 in the built PDF.
+    # therefore never rendered — the section jumped 13.9 → 14 in the built PDF.
     items.extend([
-        "### 12.10 Gravity specifications (section 11)",
+        "### 13.10 Gravity specifications (section 11)",
         "**Unit of observation.** The directed dyad $(i, j)$, where $i$ ranges over the "
         "$89$ institutions rostered as transactional-data transmitters and $j$ over the "
         "$46$ rostered as receivers, giving $89 \\times 46 = 4{,}094$ potential dyads. "
@@ -4494,7 +4915,7 @@ def sec12_methods() -> str:
         "institution's expected degree by more than 2.5 partners.",
     ])
     items.extend([
-        "### 12.11 Node-removal exposure (section 5)",
+        "### 13.11 Node-removal exposure (section 5)",
         "**The removal model.** For a given phase and window, institutions are deleted "
         "from the graph one at a time in a fixed order, and after each deletion the "
         "surviving graph is remeasured. Deletion is **whole-node**: removing $i$ removes "
@@ -4518,8 +4939,8 @@ def sec12_methods() -> str:
         "are ranked, never which of their edges is cut. Four are targeted: "
         "**`out_strength`** ranks by adjusted volume transmitted, **`total_strength`** by "
         "the sum of transmitted and received, **`pagerank_send`** by importance as a "
-        "source of data (section 12.4), and **`core_first`** takes the fitted "
-        "core–periphery members (section 12.6) before anyone else, in strength order "
+        "source of data (section 13.4), and **`core_first`** takes the fitted "
+        "core–periphery members (section 13.6) before anyone else, in strength order "
         "within each block. The fifth, **`random`**, is the null against which the other "
         "four are read: a uniformly random deletion order, repeated over **100 seeded "
         "draws**, with every stored metric column holding the mean across draws and the "
@@ -4542,7 +4963,7 @@ def sec12_methods() -> str:
         "**majority-hit count** `recv_majority_hit` counts surviving receivers whose "
         "remaining inflow is under half their intact inflow, with denominator the nodes "
         "carrying positive in-strength in the intact graph — the node-side analogue of "
-        "the choke-edge count in section 12.5.",
+        "the choke-edge count in section 13.5.",
         "**Robustness index.** `auc_gwcc` is the mean of the GWCC share over all stored "
         "depths, a Schneider-style summary of the whole curve in one number: $1$ means "
         "the survivor graph never fragments at any depth, and lower values mean it breaks "
@@ -4559,13 +4980,13 @@ def sec12_methods() -> str:
         "quantify is what would follow from an actual outage, which depends on which "
         "flows are substitutable, at what cost and over what horizon — none of it "
         "observed by the dashboard. This is the same restriction imposed on betweenness "
-        "in section 12.4, and for the same reason.",
+        "in section 13.4, and for the same reason.",
     ])
     return "\n\n".join(items)
 
 
-def sec13_caveats(T: dict) -> str:
-    parts = ["## 13 Limitations and directions"]
+def sec14_caveats(T: dict) -> str:
+    parts = ["## 14 Limitations and directions"]
     parts.append(
         "The limitations below are not disclaimers appended to finished results; they are "
         "the boundary of what this data can be asked. They fall into two kinds. The first "
@@ -4858,7 +5279,7 @@ def main() -> None:
              sec4_maps(), sec5_concentration(T, name_map), sec6_meso(T, name_map),
              sec7_dynamics(T), sec8_layers(T), sec9_position(T, name_map),
              sec10_outcomes(T, name_map), sec11_gravity(T, name_map),
-             sec12_methods(), sec13_caveats(T), sec14_repro(T)]
+             sec13_methods(), sec14_caveats(T), sec15_repro(T)]
     md = "\n\n".join(parts) + "\n"
     for n in range(1, 15):
         assert f"## {n} " in md, f"section {n} missing from assembled report"

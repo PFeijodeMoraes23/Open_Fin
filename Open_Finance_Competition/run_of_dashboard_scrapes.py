@@ -35,11 +35,15 @@ Stages
     11    pair x API joint layer  ~5k + sparse  -> of_pair_api_mix / of_pair_api_week
     12    offline consistency checks again, now including the pair x API identities
     13    per-layer network analysis (offline; needs stage 11's panels)
+    14    per-institution funnels  ~88 requests  -> funnels_org_week
+          (opt-in: --org-funnels; the same Server Action as stage 6, with its
+          correlations slot FILLED with organisation UUIDs, 5 per body)
 
 Usage (from Open-Finance/Code/):
     python Open_Finance_Competition/run_of_dashboard_scrapes.py --list
     python Open_Finance_Competition/run_of_dashboard_scrapes.py --not-before 2026-08-06T01:00
     python Open_Finance_Competition/run_of_dashboard_scrapes.py --only 7 --force
+    python Open_Finance_Competition/run_of_dashboard_scrapes.py --only 14 --org-funnels
 """
 from __future__ import annotations
 
@@ -87,12 +91,24 @@ STEPS = [
      "Offline re-check incl. pair x API (I/J)", False),
     (13, HERE, "net_4_layers.py", [],
      "Per-layer network analysis (information-type layers)", False),
+    (14, OFD, "scrape_5_funnels_by_institution.py", [],
+     "Per-institution funnels (~88 req) - opt-in: --org-funnels", True),
 ]
-OPT_IN = {6}                       # stages skipped unless explicitly enabled
+# Stages skipped unless explicitly enabled, each behind its OWN flag (below).
+# 6  = national funnels (may need Playwright for the Server Action hash)
+# 14 = the same action with its correlations slot filled per organisation
+OPT_IN = {6, 14}
 # Scrapers that accept the resource-courtesy flags (--max-rps, the pause sentinel,
 # --priority). Stage 6 joined them on 2026-08-26: it used to run un-paced and deaf
 # to the watchdog because its 4 Server Action requests go through the SYNC client.
-RESOURCE_STAGES = {1, 2, 3, 6, 7, 8, 9, 11}
+# Stage 14 joined on 2026-08-27; like stage 6 it drives the SYNC client, so it needs
+# --max-rps and the pause sentinel handed to it explicitly.
+RESOURCE_STAGES = {1, 2, 3, 6, 7, 8, 9, 11, 14}
+
+# Which CLI flag opts each OPT_IN stage in. Keeping them separate matters: stage 6 is
+# 4 requests against the national series, stage 14 is ~88 against 286 institutions, and
+# --funnels should not silently drag the second one along.
+OPT_IN_FLAG = {6: "funnels", 14: "org_funnels"}
 
 # --------------------------------------------------------------------------- #
 sys.path.insert(0, str(OFD))
@@ -260,6 +276,8 @@ def main() -> int:
     ap.add_argument("--skip", default="", help="comma list of stages to skip")
     ap.add_argument("--list", action="store_true", help="print the stage table and exit")
     ap.add_argument("--funnels", action="store_true", help="include stage 6 (Playwright)")
+    ap.add_argument("--org-funnels", action="store_true",
+                    help="include stage 14 (per-institution funnels, ~88 requests)")
     ap.add_argument("--force", action="store_true", help="ignore --not-before")
     ap.add_argument("--dry-run", action="store_true", help="pass --dry-run to the new scrapers")
     ap.add_argument("--concurrency", type=int, default=None)
@@ -286,14 +304,15 @@ def main() -> int:
     if cli.from_stage is not None:
         steps = [s for s in steps if s[0] >= cli.from_stage]
     skip = {int(x) for x in cli.skip.split(",") if x.strip()}
-    if not cli.funnels:
-        skip |= OPT_IN
+    skip |= {stage for stage, flag in OPT_IN_FLAG.items() if not getattr(cli, flag, False)}
     steps = [s for s in steps if s[0] not in skip]
 
     if cli.list:
         print(f"{'#':>3}  {'net':>3}  script                                description")
         for stage, _d, script, extra, desc, net in STEPS:
             mark = "opt" if stage in OPT_IN else ("net" if net else "-")
+            if stage in OPT_IN_FLAG:
+                desc = f"{desc}  [--{OPT_IN_FLAG[stage].replace('_', '-')}]"
             print(f"{stage:>3}  {mark:>3}  {script + ' ' + ' '.join(extra):<38}  {desc}")
         print(f"\nselected now: {[s[0] for s in steps]}")
         return 0
