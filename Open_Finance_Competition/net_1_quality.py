@@ -607,11 +607,14 @@ def funnel_org_quarter(fo: pd.DataFrame) -> pd.DataFrame | None:
       logs an error and returns None — "not built" — instead of taking down the four
       REQUIRED panels with it;
     * rates outside [0, 1] are dropped from the means rather than asserted away.
-      scrape_5's docstring claims institution-level rates stay inside [0, 1]; the
-      delivered panel does not (measured: 95 of 18,393 rows, max 238.5, on small
-      denominators). A ratio above 1 is a numerator and a denominator attributed to
-      different weeks, not a share, so it cannot enter a mean — but it is also not a
-      reason to lose the rest of the run. The count is logged, loudly.
+      scrape_5's docstring once claimed institution-level rates stay inside [0, 1];
+      the delivered panel does not (measured 2026-08-27: 95 of 18,393 rows, max 238.5).
+      A ratio above 1 is NOT cross-week attribution — that explanation was tested and
+      refuted — but a numerator and a denominator drawn from populations the
+      organisation filter splits unequally, which is why it shows per institution
+      (0.52%) and never nationally (0 of 659). It is therefore not a share and cannot
+      enter a mean, while being no reason to lose the rest of the run. The count is
+      logged, loudly.
     """
     q = fo.copy()
     missing = [c for c in ("funnel", "variant", "org_id", "org_name", "date", "rate")
@@ -629,8 +632,9 @@ def funnel_org_quarter(fo: pd.DataFrame) -> pd.DataFrame | None:
         b = q[out_of_range]
         log.warning("funnels_org_week: %d of %d rows (%.2f%%) have rate outside [0, 1] "
                     "(max %.1f, %d orgs, worst %s %s %s) — EXCLUDED from the quarterly "
-                    "means: a ratio above 1 is a numerator and denominator attributed "
-                    "to different weeks, not a share", len(b), len(q),
+                    "means: a ratio above 1 is a numerator and a denominator over "
+                    "populations the org filter splits unequally, not a share",
+                    len(b), len(q),
                     100 * len(b) / len(q), b["rate"].max(), b["org_id"].nunique(),
                     b.loc[b["rate"].idxmax(), "org_name"],
                     b.loc[b["rate"].idxmax(), "funnel"],

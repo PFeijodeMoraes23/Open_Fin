@@ -18,13 +18,14 @@ This script pulls the INSTITUTION-LEVEL cut of all four funnels:
 
 The BILATERAL cut (both slots filled) is deliberately out of scope: it is
 thousands of dyads and, more importantly, a bilateral "rate" is not a share —
-one probed pair-week came back at 1.5531 because numerator and denominator are
-attributed to different weeks.
+one probed pair-week came back at 1.5531, the narrowest filter producing the
+worst version of the population mismatch described below. Do not use bilateral
+rates at all.
 
 **Institution-level rates are NOT bounded by 1 either.** DISCOVERY.md §Phase D said
 they were, but that rested on ONE probed transmitter; the first full run (2026-08-27,
-436 institution-series) found the same cross-week attribution pathology as the
-bilateral cut, just rarely: **95 of 18,393 points (0.52%) exceed 1**, worst
+436 institution-series) found the same unbounded behaviour as the bilateral cut,
+just rarely: **95 of 18,393 points (0.52%) exceed 1**, worst
 BANCO RIBEIRAO PRETO / automatic-payments / 2025-05-30 = 238.5. What the offenders
 actually look like:
 
@@ -37,7 +38,63 @@ actually look like:
   against 555.9k for points inside [0,1], a ~14x gap. They are NOT low relative to the
   institution's own history (median own-history volume percentile 0.50 either way) and
   NOT systematically early in a series (median position 0.46 vs 0.51). A small
-  denominator is what makes the misattributed numerator blow up, not novelty.
+  denominator AMPLIFIES the excess without causing it: recovering each rate as an
+  exact rational puts 18% of the offenders on a denominator of at least 1,000 (max
+  11,316; BTG/payments 25,091/11,316 = 2.22), and corr(log rate, log den) = -0.45, so
+  the huge excesses need a tiny denominator while the modest 1.0-2.0 ones sit at
+  1e2-1e4.
+
+**WHY they exceed 1 — and why it is NOT cross-week attribution (tested 2026-08-27).**
+An earlier version of this docstring blamed a numerator and a denominator landing in
+different weeks. That was refuted by three independent tests:
+
+1. **Arithmetic impossibility.** The excesses come in persistent RUNS, not blips:
+   69.5% of offending points sit inside a run of >= 3 weeks, and
+   RECARGAPAY/automatic-payments is above 1 in **40 of its 42 weeks (39 consecutive)**.
+   Under ``r_t = N_t / D_{t-1}`` with a true share <= 1, that run needs the denominator
+   to grow by **10^10**; UNICRED needs 4.6e5 over 4 weeks and BELVO 1.8e3 over 11.
+2. **No compensating dip.** Neighbour rate / series median is 1.00 at t-1, 1.10 at t+1
+   and 1.07 at t+-2 — statistically identical to the 1.00 of a placebo drawn around
+   random points. A borrowed numerator has to leave a hole; there is none.
+3. **Smoothing makes it worse.** Points above 1 go 95 (weekly) -> 107 (2w) -> 108 (3w)
+   -> **112 (4w)** -> 123 (8w). No window washes it out and no lag length fits better
+   than another; first-difference AR1 is -0.17..+0.02, ordinary noise rather than the
+   ~-0.5 a one-week swap implies.
+
+What the excess actually tracks is **how restrictive the filter is**, i.e. the
+numerator and the denominator are drawn from populations the correlation filter splits
+unequally: **0 of 659 national weekly rates (0%) -> 95 of 18,393 per-institution
+(0.52%) -> 1 of 1 probed bilateral pair-weeks (1.55)**. A time lag would show at EVERY
+level of aggregation including national; nationally the max rate is 0.903 and nothing
+reaches 0.95. Named mechanisms:
+
+* **UNICRED**: its 79.85 week (2024-06-07) coincides with a **40x spike in its own API
+  volume** (152k -> 5,175,130) — bulk onboarding/consent migration, where granted
+  consents arrive without matching contemporaneous intents at the same UUID.
+* **CLOUDWALK**: five consecutive weeks inside a 1.6% band (1.617-1.678) while the
+  underlying counts moved ~8x — a fixed multiplier, i.e. a systematically wider
+  numerator population, not noise.
+* **automatic-payments** (worst series, 2.09% of its institution-weeks): one recurring
+  consent authorises many initiations, so a payments FLOW is divided by a
+  new-consents FLOW, which is structurally unbounded.
+
+Only ``payment/payments`` could be reconstructed independently (create-initiation over
+create-payment-consent endpoint calls, national corr **0.95**); the two consents
+funnels have **no API-side counterpart to their numerator** — a consent authorised in
+the customer's browser emits no endpoint call — so they are structurally unverifiable.
+And nothing enforces the ceiling: the national ``payment/payments`` rate has drifted
+**0.22 (2023-06) -> 0.89 (2026-07)**, so expect MORE institutions above 1 at each
+refresh, not fewer.
+
+**How a consumer should use these rates.** As an ORDINAL, slow-moving indicator of
+conversion posture — never a bounded share, never at weekly frequency. Prefer MEDIANS
+over means and a quarter over a week: excluding the >1 weeks moves a series median by
+<= 0.086 in every affected series except RECARGAPAY (where >1 IS the regime), but moves
+a mean by up to **3.49**. Never feed the rate to anything where the [0,1] reading is
+load-bearing (logit/share transforms, ratio decompositions); use within-institution
+changes or ranks instead. Do not use bilateral rates at all. And coverage binds first:
+**241 of the 436** rostered (funnel, variant, role, institution) slots return nothing,
+and **39 of the 195** that do are more than half exact zeros.
 
 So a per-institution weekly "rate" is not reliably a within-cell share. Rates are stored
 **VERBATIM — never clipped, never dropped** — and carry an explicit ``rate_gt_1`` flag
@@ -469,8 +526,9 @@ def panel_complaints(df: pd.DataFrame, max_over_one_pct: float = 2.0) -> list[st
     * ``rate == 0.0`` and ``rate == 1.0`` are ordinary data (an institution that
       converted nothing, or everything, that week), so the interval is CLOSED and
       neither endpoint is ever flagged.
-    * ``rate > 1`` is a real, rare artifact of the dashboard attributing a week's
-      numerator and denominator differently — see the module docstring. Clipping it
+    * ``rate > 1`` is a real, rare consequence of the organisation filter splitting
+      the numerator's and the denominator's populations unequally — see the module
+      docstring, and note it is NOT a cross-week artifact. Clipping it
       would fabricate data and dropping it would bias the low-volume weeks, so it is
       stored, counted, and only fatal once it stops being rare: above
       ``max_over_one_pct`` of points the SEMANTICS have changed and a human should
@@ -494,7 +552,8 @@ def panel_complaints(df: pd.DataFrame, max_over_one_pct: float = 2.0) -> list[st
         if pct > max_over_one_pct:
             out.append(msg + f" — exceeds --max-over-one-pct={max_over_one_pct}")
         else:
-            log.warning("cross-week attribution artifacts: %s — stored verbatim, "
+            log.warning("filter population-mismatch rates above 1: %s — stored "
+                        "verbatim, "
                         "counted in %s", msg, COVERAGE)
     if df["date"].isna().any():
         out.append(f"{int(df['date'].isna().sum())} unparseable date(s)")
@@ -564,10 +623,11 @@ def main() -> None:
                     help="tolerated failed batches after the retry pass")
     ap.add_argument("--max-over-one-pct", type=float, default=2.0,
                     help="abort if MORE than this %% of institution-weeks come back above "
-                         "1.0. Rates >1 are a known rare artifact of the dashboard "
-                         "attributing a week's numerator and denominator differently "
-                         "(~0.2%% of points on 2026-08-27); a large share instead means "
-                         "the series stopped being a conversion share.")
+                         "1.0. Rates >1 are a known rare consequence of the org filter "
+                         "splitting the numerator's and the denominator's populations "
+                         "unequally (0.52%% of points on 2026-08-27, against 0%% "
+                         "nationally); a large share instead means the series stopped "
+                         "being a conversion share.")
     ap.add_argument("--allow-shrink", action="store_true",
                     help="overwrite the panel even if this run has FEWER rows (dangerous)")
     ap.add_argument("--dry-run", action="store_true", help="print the plan; no network, no writes")

@@ -293,9 +293,15 @@ Notes for the (still gated) per-institution scraper:
 - Filtered series DROP weeks with no activity (181/180 points vs the national 187), so the
   grid is not dense; join on date, never on position.
 - **A bilateral rate is not bounded by 1**: 2026-03-06 for NUBANK←MERCADO PAGO came back at
-  1.5531. Numerator and denominator are evidently attributed to different weeks/pairs, so
-  the pair-level "conversion rate" is not a within-cell share. The national and
-  per-transmitter series stayed inside (0,1).
+  1.5531. The cause is NOT cross-week/cross-pair attribution: that story was tested on
+  2026-08-27 and REFUTED (the excesses come in runs, not blips; there is no compensating
+  dip; smoothing raises the count). Numerator and denominator are drawn from populations
+  the correlation filter splits unequally, and the excess scales with how restrictive the
+  filter is — 0 of 659 national weekly rates above 1, 95 of 18,393 per-institution
+  (0.52%), 1 of 1 probed bilateral pair-weeks. So the pair-level "conversion rate" is not
+  a within-cell share and bilateral rates should not be used at all. The NATIONAL series
+  stays inside (0,1) (max 0.903); the per-transmitter series does NOT — see
+  `scrape_5_funnels_by_institution.py`'s module docstring for the full test.
 - The RSC body carries ONLY `{client, server, clientName, serverName, rates:[{date, rate}]}`
   — there are no stage-level counts hiding behind the rate regex (checked on the raw
   `raw/<phase>/funnel-*.rsc.txt` archives now kept by `scrape_4_funnels`).

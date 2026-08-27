@@ -867,14 +867,31 @@ def main() -> int:
                         no_fun if fw is None else "of_pair_week missing"))
 
     # P4 — funnels_org_week rates. A rate ABOVE 1 is NOT a defect here and must never
-    #      fail: the institution-filtered dashboard series attribute a numerator and a
-    #      denominator to different weeks, so 95 of 18,393 rows land above 1 (max 238.5)
-    #      on small denominators. scrape_5 stores them verbatim and flags them, net_1
-    #      excludes them from its means (see P6), and this row's job is to keep that
-    #      contract honest rather than to relitigate it: the stored `rate_gt_1` flag has
-    #      to agree with a recomputation from `rate` — it is redundant on purpose, so it
-    #      survives a CSV round-trip where a float comparison would not — and the
-    #      count/max/share are reported so the excursion staying RARE stays visible.
+    #      fail: the organisation filter splits the numerator's and the denominator's
+    #      POPULATIONS unequally — it keeps, on each side of the ratio, only what the
+    #      dashboard can attribute to the named institution, and the two sides are
+    #      attributable to different degrees — so a filtered numerator counts
+    #      conversions whose matching denominator events were already cut away. 95 of
+    #      18,393 rows land above 1 (max 238.5) on the 2026-08-27 panel.
+    #      This comment used to blame cross-week attribution. That was TESTED on
+    #      2026-08-27 and REFUTED: the excursions come in RUNS rather than blips (69.5%
+    #      of them inside a run of >= 3 weeks; one series above 1 in 40 of its 42 weeks,
+    #      39 consecutive), which a one-week lag could produce only with 10^10 growth in
+    #      the denominator; there is no compensating dip beside them (neighbour/median
+    #      1.00 at t-1, 1.10 at t+1, against a 1.00 placebo); and smoothing RAISES the
+    #      count (95 weekly -> 112 on a four-week mean) instead of washing it out. What
+    #      the excursion tracks is the FILTER: 0 of 659 national weekly rates exceed 1,
+    #      0.52% of institution-weeks do, and the one bilateral pair-week ever probed
+    #      came back at 1.55. A timing defect would appear at every level of
+    #      aggregation, the national one included; it appears at none.
+    #      The CONTRACT is unchanged by the correction. scrape_5 stores them verbatim
+    #      and flags them, net_1 excludes them from its means (see P6), and this row's
+    #      job is to keep that contract honest rather than to relitigate it: the stored
+    #      `rate_gt_1` flag has to agree with a recomputation from `rate` — it is
+    #      redundant on purpose, so it survives a CSV round-trip where a float
+    #      comparison would not — and the count/max/share are reported so the excursion
+    #      staying RARE stays visible, and so does the national count it is judged
+    #      against.
     #      A NEGATIVE rate has no such story and is always fatal, as are a NaN rate, a
     #      duplicate key and a non-Friday week.
     if fow is not None:
@@ -889,14 +906,20 @@ def main() -> int:
         n_dup = int(o.duplicated(["funnel", "variant", "org_id", "date"]).sum())
         n_dow = int((pd.to_datetime(o["date"], errors="coerce").dt.dayofweek != 4).sum())
         n_bad = n_neg + n_nan + n_flag + n_dup + n_dow
+        nat = ""
+        if fw is not None and "rate" in fw.columns:
+            nr = pd.to_numeric(fw["rate"], errors="coerce").dropna()
+            if len(nr):
+                nat = f" against {int((nr > 1).sum())} of {len(nr)} nationally"
         results.append(("P4. funnels_org_week rates and rate_gt_1 flag",
                         "FAIL" if n_bad else "OK", None,
                         f"{n_gt1} of {len(o)} rows "
-                        f"({100 * n_gt1 / max(len(o), 1):.2f}%) exceed 1 (max {mx:.1f}) "
-                        f"— EXPECTED, not judged: numerator and denominator land in "
-                        f"different weeks; rate_gt_1 disagrees with rate > 1 on "
-                        f"{n_flag} row(s); {n_neg} negative, {n_nan} NaN, {n_dup} "
-                        f"duplicate keys, {n_dow} non-Friday weeks"))
+                        f"({100 * n_gt1 / max(len(o), 1):.2f}%) exceed 1 (max {mx:.1f})"
+                        f"{nat} — EXPECTED, not judged: the org filter splits the "
+                        f"numerator's and the denominator's populations unequally; the "
+                        f"cross-week story was refuted 2026-08-27; rate_gt_1 disagrees "
+                        f"with rate > 1 on {n_flag} row(s); {n_neg} negative, {n_nan} "
+                        f"NaN, {n_dup} duplicate keys, {n_dow} non-Friday weeks"))
     else:
         results.append(("P4. funnels_org_week rates and rate_gt_1 flag", "SKIP", None,
                         no_fun))
@@ -958,7 +981,8 @@ def main() -> int:
     # P6 — the per-institution twin of P2, with one extra rule that has to be replicated
     #      exactly or the CHECK is wrong rather than the panel: net_1 EXCLUDES the
     #      out-of-[0,1] rows from its means (P4's 95 rows), because a ratio above 1 is a
-    #      numerator and a denominator from different weeks and cannot enter a mean. So
+    #      numerator and a denominator over unequally filtered populations (P4) and
+    #      cannot enter a mean. So
     #      the reference aggregates only rows with rate in [0, 1]. Reproducing the panel
     #      from the unfiltered series would fail, and that failure would be this file's
     #      bug, not net_1's.
