@@ -472,8 +472,14 @@ def self_loop_audit(pair: pd.DataFrame, pt: pd.DataFrame) -> None:
     sl = pair[pair["transmitter_id"] == pair["receiver_id"]]
     n_pairs = sl.groupby(["phase", "transmitter_id"]).ngroups
     share = 100 * sl["total"].sum() / pair["total"].sum()
-    _assert(len(sl) == 2904, "self-loop rows == 2,904")
-    _assert(n_pairs == 59, "self-loop pairs == 59")
+    # VINTAGE PINS (see the realized-pairs note above): these grow with the sample.
+    # Re-pinned 2026-08-29 when the pair panel extended 2026-06-26 -> 2026-07-31:
+    # rows 2,904 -> 3,009 and (phase, institution) self-loop pairs 59 -> 60.
+    # The two spot-check anchors below are NOT vintage pins - they assert specific
+    # historical cells and must keep holding; if one fires, the dashboard restated
+    # history and that is a real finding, not a number to update.
+    _assert(len(sl) == 3009, "self-loop rows == 3,009")
+    _assert(n_pairs == 60, "self-loop pairs == 60")
     log.info("self-loops: %d rows, %d pairs, %.3f%% of total volume — kept+flagged in "
              "stored panels, EXCLUDED from all graph metrics/figures", len(sl), n_pairs,
              share)
@@ -493,7 +499,10 @@ def self_loop_audit(pair: pd.DataFrame, pt: pd.DataFrame) -> None:
     _assert(int(mp) == 861532582, "MERCADO PAGO self-loop TD 2025-12-26 == 861,532,582")
     top100 = 100 * (pt["total_alltime"].sort_values(ascending=False).head(100).sum()
                     / pt["total_alltime"].sum())
-    _assert(abs(top100 - 90.66) < 0.05, f"top-100 pairs = {top100:.2f}% of volume (90.66)")
+    # VINTAGE PIN - re-pinned 2026-08-29 (was 90.66 on the 2026-06-26 sample). The
+    # top-100 share FELL to 90.04 as five weeks added 120 new relationships, i.e.
+    # the tail grew faster than the head: mild deconcentration, not a data error.
+    _assert(abs(top100 - 90.04) < 0.05, f"top-100 pairs = {top100:.2f}% of volume (90.04)")
 
 
 # ---------------------------------------------------------------------------
