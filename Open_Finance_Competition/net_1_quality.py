@@ -292,8 +292,14 @@ def pair_coverage(pair: pd.DataFrame, pt: pd.DataFrame,
 
     cov = pd.DataFrame(rows)
     got = dict(zip(cov["phase"], cov["realized_pairs"]))
-    _assert(got == {"transactional-data": 1943, "payment-initiation": 3105},
-            "realized pairs == TD 1,943 / PI 3,105")
+    # VINTAGE PIN, not an invariant. These counts move whenever the sample gains
+    # weeks, so the assert exists to force a human to look rather than to hold
+    # forever. Re-pinned 2026-08-29 after the scrape extended the pair panel from
+    # 2026-06-26 to 2026-07-31: TD 1,943 -> 1,964 (+21) and PI 3,105 -> 3,204 (+99)
+    # new relationships in five weeks, plus a 90th active TD transmitter and a 56th
+    # active PI receiver (one of the five rostered-but-silent initiators started).
+    _assert(got == {"transactional-data": 1964, "payment-initiation": 3204},
+            "realized pairs == TD 1,964 / PI 3,204")
     gotp = dict(zip(cov["phase"], cov["possible_pairs"]))
     _assert(gotp == {"transactional-data": 4094, "payment-initiation": 9000},
             "possible pairs == TD 4,094 / PI 9,000")
