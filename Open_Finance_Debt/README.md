@@ -5,7 +5,7 @@ Scrape **all available data** from the Open Finance Brasil citizen dashboard
 starting from the *API requests evolution* view, and normalize it into tidy panels
 for debt / credit-market research.
 
-Part of the `Open-Finance/Code` repo. Follows the repo conventions: an
+Part of the `Open_Fin` repo (`Open-Finance/Code/Open_Fin`). Follows the `Open-Finance/Code` conventions: an
 `OPEN_FINANCE` path anchor (`of_paths.py` + per-project [`utils/paths.py`](utils/paths.py)),
 a `raw/` (archived downloads) + `processed/` (panels) split, and `scrape_*.py`
 scripts with rotating-file logging and exponential-backoff retry.
@@ -146,7 +146,7 @@ playwright install chromium       # one-time (discovery + funnel hash capture)
 ## Run
 
 ```bash
-# from Open-Finance/Code/  — pull every dashboard page
+# from Open-Finance/Code/Open_Fin/  — pull every dashboard page
 python Open_Finance_Debt/scrape_2_pull_dashboard.py   # api-requests: evolution, status, rankings
 python Open_Finance_Debt/scrape_3_consents.py         # active + unique consents
 python Open_Finance_Debt/scrape_4_funnels.py          # payment + consents funnels

@@ -18,7 +18,7 @@ Outputs (Drafts/Open_Finance_Debt/analysis/):
     a1_rdit_results.md      spec table (τ, se, p) per outcome × spec + placebos
     a1_rdit.png             the two series with cutoff + fitted pre/post
 
-Usage (from Open-Finance/Code/):
+Usage (from Open-Finance/Code/Open_Fin/):
     python Open_Finance_Debt/analysis_1_rdit.py
 """
 from __future__ import annotations

@@ -25,7 +25,7 @@ Inputs:  processed/competition_org_shares.csv, processed/of_products_index.csv,
          shared/IF_DATA/List/IF_DATA_List_*.csv, shared/PIX/pix_mandatory_institutions.csv
 Output:  processed/of_participation_institution.csv
 
-Usage (from Open-Finance/Code/):
+Usage (from Open-Finance/Code/Open_Fin/):
     python Open_Finance_Debt/panel_8_of_participation.py
 """
 from __future__ import annotations

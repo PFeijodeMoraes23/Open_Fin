@@ -29,7 +29,7 @@ Also splices a condensed ~half-page summary (headline bullets + figures n5/n10 v
 paths) into the debt report REPORT_OPFIN.md through
 utils.report_section.update_section("net_summary", …) — a no-op if that report is absent.
 
-Usage (from Open-Finance/Code/, after net_1..net_3 and net_5..net_8 —
+Usage (from Open-Finance/Code/Open_Fin/, after net_1..net_3 and net_5..net_8 —
 sections 10, 11 and the layer tables degrade to pending notes without them):
     python Open_Finance_Competition/make_network_report.py
     python Open_Finance_Competition/make_network_report.py --pdf   # + NETWORK_OPFIN.pdf
@@ -6059,7 +6059,7 @@ def sec15_repro(T: dict) -> str:
 
     parts.append("### 15.1 Run order")
     parts.append(
-        "From `Open-Finance/Code/`, each line as `python Open_Finance_Competition/<script>`. "
+        "From `Open-Finance/Code/Open_Fin/`, each line as `python Open_Finance_Competition/<script>`. "
         "The two funnel scrapes are optional and are run rarely — their panels feed the "
         "conversion-funnel material of sections 1, 7 and 12 and nothing else, and the "
         "per-institution one is the longest single job in the repo. Without them the "

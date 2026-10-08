@@ -27,7 +27,7 @@ Outputs:
                                              sem_condicoes_pct, renda_comprometida_pct)
     processed/serasa_inadimplencia.csv      (date, negativados_mn, value_text, url)
 
-Usage (from Open-Finance/Code/):
+Usage (from Open-Finance/Code/Open_Fin/):
     python Open_Finance_Debt/scrape_15_peic_serasa.py
     python Open_Finance_Debt/scrape_15_peic_serasa.py --skip-serasa
 """

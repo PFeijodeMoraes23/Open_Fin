@@ -46,7 +46,7 @@ Outputs (processed/):
     of_org_endpoint_week.csv/.parquet  date, phase, role, org_id, organisation,
                                     endpoint_id, endpoint, total, resolution
 
-Usage (from Open-Finance/Code/):
+Usage (from Open-Finance/Code/Open_Fin/):
     python Open_Finance_Debt/scrape_22_of_endpoint_tensor.py
     python Open_Finance_Debt/scrape_22_of_endpoint_tensor.py --smoke
     python Open_Finance_Debt/scrape_22_of_endpoint_tensor.py --phases transactional-data --min-alltime 1000

@@ -17,7 +17,7 @@ that validates the result.
 
 The `net_*` scripts turn the bilateral panels into the transmission-network study.
 Each one writes its outputs to `../Open_Finance_Debt/processed/` and self-asserts before
-writing; run them in order from `Open-Finance/Code/`:
+writing; run them in order from `Open-Finance/Code/Open_Fin/`:
 
 ```bash
 python Open_Finance_Competition/net_1_quality.py        # coverage, success shares, flags
@@ -64,7 +64,7 @@ re-running resumes where it stopped.
 ## Run
 
 ```bash
-# from Open-Finance/Code/
+# from Open-Finance/Code/Open_Fin/
 python Open_Finance_Competition/run_of_dashboard_scrapes.py --list
 python Open_Finance_Competition/run_of_dashboard_scrapes.py --not-before 2026-08-06T01:00
 python Open_Finance_Competition/run_of_dashboard_scrapes.py --from 8      # resume

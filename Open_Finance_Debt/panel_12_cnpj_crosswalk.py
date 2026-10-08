@@ -47,7 +47,7 @@ Outputs: processed/of_org_cnpj.csv
          processed/ifdata_name_cnpj.csv (codinst, norm_name, cnpj_root, cod_conglom_prud)
          raw/of_panel/participants_directory_YYYY-MM-DD.json (verbatim archive, all snapshots kept)
 
-Usage (from Open-Finance/Code/):
+Usage (from Open-Finance/Code/Open_Fin/):
     python Open_Finance_Debt/panel_12_cnpj_crosswalk.py
     python Open_Finance_Debt/panel_12_cnpj_crosswalk.py --offline   # newest archive, no HTTP
 """

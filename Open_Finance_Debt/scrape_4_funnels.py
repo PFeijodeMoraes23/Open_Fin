@@ -36,7 +36,7 @@ Outputs:
     raw/<phase>/funnel-<funnel>-<variant>.rsc.txt   (the RAW text/x-component body)
     processed/funnels_panel.csv/.parquet            (funnel, variant, date, rate)
 
-Usage (from Open-Finance/Code/):
+Usage (from Open-Finance/Code/Open_Fin/):
     python Open_Finance_Debt/scrape_4_funnels.py
     python Open_Finance_Debt/scrape_4_funnels.py --hash <next-action-hash>  # skip discovery
     python Open_Finance_Debt/scrape_4_funnels.py --dry-run                  # plan, no network

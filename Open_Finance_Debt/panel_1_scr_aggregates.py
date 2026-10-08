@@ -20,7 +20,7 @@ Outputs (processed/, gitignored):
     scr_carteira_by_modalidade.csv/.parquet   date, cliente, modalidade, …
     _scr_parts/<level>__YYYYMM.parquet        per-month parts (resume state)
 
-Usage (from Open-Finance/Code/):
+Usage (from Open-Finance/Code/Open_Fin/):
     python Open_Finance_Debt/panel_1_scr_aggregates.py --limit-files 1   # quick test
     python Open_Finance_Debt/panel_1_scr_aggregates.py                   # full (resumable; ~15-20 min)
     python Open_Finance_Debt/panel_1_scr_aggregates.py --annual          # Dec snapshots only (fast)

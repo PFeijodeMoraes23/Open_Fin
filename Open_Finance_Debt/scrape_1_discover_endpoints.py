@@ -20,7 +20,7 @@ and writes:
 Inspect endpoint_manifest.json to confirm the real metrics endpoint + payload
 before building Phase B (scrape_2_pull_dashboard.py).
 
-Usage (from Open-Finance/Code/):
+Usage (from Open-Finance/Code/Open_Fin/):
     python Open_Finance_Debt/scrape_1_discover_endpoints.py
     python Open_Finance_Debt/scrape_1_discover_endpoints.py --headed
     python Open_Finance_Debt/scrape_1_discover_endpoints.py --routes /open-data/api-requests/evolution

@@ -64,7 +64,7 @@ Figures (Drafts/Open_Finance_Competition/figures/):
     n4_quality_semantic_mix.png TD volume by semantic category, bad weeks shaded
     n22_funnels.png             the four funnel rates + weekly active pairs, one axis
 
-Usage (from Open-Finance/Code/):
+Usage (from Open-Finance/Code/Open_Fin/):
     python Open_Finance_Competition/net_1_quality.py
     python Open_Finance_Competition/net_1_quality.py --no-figures
 """

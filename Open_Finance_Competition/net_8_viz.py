@@ -41,7 +41,7 @@ Design notes:
     log = log1p(adj) for layouts, widths, heatmap shading; bin for presence.
   * Every stochastic call gets seed=42.
 
-Usage (from Open-Finance/Code/, after net_2_build.py and net_3_structure.py):
+Usage (from Open-Finance/Code/Open_Fin/, after net_2_build.py and net_3_structure.py):
     python Open_Finance_Competition/net_8_viz.py
     python Open_Finance_Competition/net_8_viz.py --only n5 n6 html
 """

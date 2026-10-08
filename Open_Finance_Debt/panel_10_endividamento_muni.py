@@ -21,7 +21,7 @@ than raw credit — though the ratio is credit/wage, so interpret as a debt-inte
 
 Output: processed/endividamento_muni_panel.csv/.parquet  (município × year, + mca_code)
 
-Usage (from Open-Finance/Code/, after panel_7):
+Usage (from Open-Finance/Code/Open_Fin/, after panel_7):
     python Open_Finance_Debt/panel_10_endividamento_muni.py
 """
 from __future__ import annotations

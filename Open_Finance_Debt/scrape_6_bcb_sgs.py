@@ -17,7 +17,7 @@ Outputs:
     raw/BCB_SGS/sgs_<code>.json
     processed/bcb_sgs_panel.csv/.parquet     (series_code, series_name, date, value)
 
-Usage (from Open-Finance/Code/):
+Usage (from Open-Finance/Code/Open_Fin/):
     python Open_Finance_Debt/scrape_6_bcb_sgs.py
     python Open_Finance_Debt/scrape_6_bcb_sgs.py --start 2010-01-01
 """

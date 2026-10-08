@@ -95,7 +95,7 @@ Outputs:
                                                  model's fit is exact by
                                                  construction and not shown)
 
-Usage (from Open-Finance/Code/, after net_2, net_3, net_5 and net_6):
+Usage (from Open-Finance/Code/Open_Fin/, after net_2, net_3, net_5 and net_6):
     python Open_Finance_Competition/net_7_gravity.py
     python Open_Finance_Competition/net_7_gravity.py --with-pi --skip-boot
 """

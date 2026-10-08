@@ -61,7 +61,7 @@ Outputs:
     figures/n16_event_study.png                  beta_k, both outcomes, 95% CI
     figures/n17_position_outcomes.png            pre->post d log_dep vs exposure
 
-Usage (from Open-Finance/Code/, after net_3_structure.py and net_5_attributes.py):
+Usage (from Open-Finance/Code/Open_Fin/, after net_3_structure.py and net_5_attributes.py):
     python Open_Finance_Competition/net_6_outcomes.py
     python Open_Finance_Competition/net_6_outcomes.py --min-exposed 40
 """

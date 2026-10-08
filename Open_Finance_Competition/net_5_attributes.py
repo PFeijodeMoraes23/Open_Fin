@@ -124,7 +124,7 @@ Outputs:
                                                   overlap (pi_only / td_only /
                                                   both) and the PI roster shape
 
-Usage (from Open-Finance/Code/):
+Usage (from Open-Finance/Code/Open_Fin/):
     python Open_Finance_Competition/net_5_attributes.py
     python Open_Finance_Competition/net_5_attributes.py --no-assert
 """

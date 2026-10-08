@@ -28,7 +28,7 @@ Outputs:
     processed/api_requests_ranking_apis.csv/.parquet
     processed/api_requests_ranking_organisations.csv/.parquet
 
-Usage (from Open-Finance/Code/):
+Usage (from Open-Finance/Code/Open_Fin/):
     python Open_Finance_Debt/scrape_2_pull_dashboard.py
     python Open_Finance_Debt/scrape_2_pull_dashboard.py --phases open-data
 """

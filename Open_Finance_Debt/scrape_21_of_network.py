@@ -30,7 +30,7 @@ Outputs (processed/):
     of_pair_totals.csv          phase, transmitter_id, transmitter, receiver_id,
                                 receiver, total_alltime, n_weeks, first_date, last_date
 
-Usage (from Open-Finance/Code/):
+Usage (from Open-Finance/Code/Open_Fin/):
     python Open_Finance_Debt/scrape_21_of_network.py
     python Open_Finance_Debt/scrape_21_of_network.py --smoke
     python Open_Finance_Debt/scrape_21_of_network.py --phases transactional-data

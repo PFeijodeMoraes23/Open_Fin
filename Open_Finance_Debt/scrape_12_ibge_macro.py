@@ -23,7 +23,7 @@ Uses the IBGE "agregados" v3 REST API (same one as Egan_et_al_2025_Rep/scrape_4_
 Raw JSON is archived under raw/IBGE_SIDRA/. Variables/levels that error are logged and skipped,
 so the pull degrades gracefully.
 
-Usage (from Open-Finance/Code/):
+Usage (from Open-Finance/Code/Open_Fin/):
     python Open_Finance_Debt/scrape_12_ibge_macro.py
     python Open_Finance_Debt/scrape_12_ibge_macro.py --gdp-start 2010 --gdp-end 2021
     python Open_Finance_Debt/scrape_12_ibge_macro.py --skip-ipca

@@ -83,7 +83,7 @@ Naming: "variant" (baseline | ex_conglomerate | collapsed) is the SPECIFICATION
 robustness dimension; "strategy" and the net_removal_* panels are node deletion. The
 two vocabularies are deliberately kept apart — nothing here is called "robustness".
 
-Usage (from Open-Finance/Code/, after net_2_build.py):
+Usage (from Open-Finance/Code/Open_Fin/, after net_2_build.py):
     python Open_Finance_Competition/net_3_structure.py
 """
 from __future__ import annotations

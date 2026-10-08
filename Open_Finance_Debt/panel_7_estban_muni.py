@@ -16,7 +16,7 @@ to of_participation_institution.cnpj_root (panel_8) and IF.Data.
 
 Output: processed/estban_muni_panel.csv/.parquet   (monthly, institution × município)
 
-Usage (from Open-Finance/Code/):
+Usage (from Open-Finance/Code/Open_Fin/):
     python Open_Finance_Debt/panel_7_estban_muni.py [--since 2016]
 """
 from __future__ import annotations

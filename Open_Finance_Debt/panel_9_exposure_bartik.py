@@ -23,7 +23,7 @@ Inputs:  processed/estban_muni_panel.csv (panel_7), processed/of_participation_i
          shared/PIX/pix_muni_panel.csv, shared/PIX/pix_mandatory_institutions.csv
 Output:  processed/of_exposure_muni.csv   (one row per município)
 
-Usage (from Open-Finance/Code/, after panel_7 + panel_8):
+Usage (from Open-Finance/Code/Open_Fin/, after panel_7 + panel_8):
     python Open_Finance_Debt/panel_9_exposure_bartik.py [--pre 2018 2020]
 """
 from __future__ import annotations

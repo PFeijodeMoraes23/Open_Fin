@@ -17,7 +17,7 @@ Outputs:
     raw/OF_REPORTS/<name>.pdf + <name>.txt
     processed/of_reports_metrics.csv     (report, period, metric, value_text, context)
 
-Usage (from Open-Finance/Code/):
+Usage (from Open-Finance/Code/Open_Fin/):
     python Open_Finance_Debt/scrape_10_of_reports.py
 """
 from __future__ import annotations

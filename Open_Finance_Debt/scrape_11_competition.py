@@ -23,7 +23,7 @@ Outputs:
     processed/of_org_week.csv      date, phase, role, org_id, organisation, total
     processed/of_api_week.csv      date, phase, api_id, api_name, total
 
-Usage (from Open-Finance/Code/):
+Usage (from Open-Finance/Code/Open_Fin/):
     python Open_Finance_Debt/scrape_11_competition.py
 """
 from __future__ import annotations

@@ -21,7 +21,7 @@ Outputs:
     raw/OF_PRODUCTS/<family>/<org>.json
     processed/of_products_index.csv      (org, cnpj, group, family, version, endpoint, records, pages)
 
-Usage (from Open-Finance/Code/):
+Usage (from Open-Finance/Code/Open_Fin/):
     python Open_Finance_Debt/scrape_8_of_products.py                    # credit only
     python Open_Finance_Debt/scrape_8_of_products.py --investments --channels
     python Open_Finance_Debt/scrape_8_of_products.py --all --limit 5    # quick test, 5 institutions

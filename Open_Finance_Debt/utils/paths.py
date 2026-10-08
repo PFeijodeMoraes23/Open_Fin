@@ -10,8 +10,8 @@ and the whole pipeline follows.
 
 Layout anchor
 -------------
-    OPEN_FINANCE = .../Open-Finance        repo grandparent (4 levels up)
-    DATA_ROOT    = OPEN_FINANCE/Code/Open_Finance_Debt
+    OPEN_FINANCE = .../Open-Finance        repo grandparent (5 levels up)
+    DATA_ROOT    = OPEN_FINANCE/Code/Open_Fin/Open_Finance_Debt
     RAW          = DATA_ROOT/raw           archived raw API responses (gitignored)
     PROCESSED    = DATA_ROOT/processed     tidy CSV / Parquet panels (gitignored)
     LOGS         = DATA_ROOT/logs          rotating run logs
@@ -35,16 +35,16 @@ from pathlib import Path
 # ---------------------------------------------------------------------------
 # Anchor
 # ---------------------------------------------------------------------------
-# utils/paths.py -> utils -> Open_Finance_Debt -> Code -> Open-Finance
+# utils/paths.py -> utils -> Open_Finance_Debt -> Open_Fin -> Code -> Open-Finance
 _ENV_ROOT = os.environ.get("OPEN_FINANCE_ROOT", "").strip()
 OPEN_FINANCE: Path = (
     Path(_ENV_ROOT).expanduser().resolve()
     if _ENV_ROOT
-    else Path(__file__).resolve().parents[3]
+    else Path(__file__).resolve().parents[4]
 )
 
 CODE: Path      = OPEN_FINANCE / "Code"
-DATA_ROOT: Path = CODE / "Open_Finance_Debt"
+DATA_ROOT: Path = CODE / "Open_Fin" / "Open_Finance_Debt"
 RAW: Path       = DATA_ROOT / "raw"
 PROCESSED: Path = DATA_ROOT / "processed"
 LOGS: Path      = DATA_ROOT / "logs"

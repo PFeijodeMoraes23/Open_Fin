@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+*.log
+
+# build / compiled / env artifacts
+*.exe
+*.err
+*.out
+*.so
+.venv/
+.env
+
+# data outputs (kept out of the code repo)
+Open_Finance_Debt/raw/
+Open_Finance_Debt/processed/
+Open_Finance_Debt/logs/
+Open_Finance_Competition/logs/

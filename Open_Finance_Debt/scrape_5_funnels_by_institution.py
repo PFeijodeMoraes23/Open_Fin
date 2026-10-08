@@ -131,7 +131,7 @@ Outputs (processed/):
     funnels_org_coverage.csv           + n_weeks, first_date, last_date, empty,
                                        n_over_one, max_rate  (per rostered org)
 
-Usage (from Open-Finance/Code/):
+Usage (from Open-Finance/Code/Open_Fin/):
     python Open_Finance_Debt/scrape_5_funnels_by_institution.py --max-rps 1.0
     python Open_Finance_Debt/scrape_5_funnels_by_institution.py --dry-run
     python Open_Finance_Debt/scrape_5_funnels_by_institution.py --smoke

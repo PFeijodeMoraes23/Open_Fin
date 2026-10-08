@@ -27,7 +27,7 @@ Run AFTER the scrapers/panels (scrape_2..10, panel_1, panel_2). To refresh Part 
 analysis scripts (analysis_1..12) — they update their blocks in REPORT_OPFIN.md — then re-run this to
 refresh Part I / appendices and the PDF. Missing inputs are skipped gracefully.
 
-Usage (from Open-Finance/Code/):
+Usage (from Open-Finance/Code/Open_Fin/):
     python Open_Finance_Debt/make_report.py
 """
 from __future__ import annotations

@@ -32,7 +32,7 @@ and the GraphML exports, per the weights doctrine. Bilateral phases only
 Hard asserts: 240,845 rows; sum(total) reconciles exactly with of_pair_week;
 2,904 self-loop rows; two spot-check edges verified against the dashboard UI.
 
-Usage (from Open-Finance/Code/):
+Usage (from Open-Finance/Code/Open_Fin/):
     python Open_Finance_Competition/net_2_build.py
 """
 from __future__ import annotations

@@ -20,7 +20,7 @@ Safety: the whole probe issues ~300 requests over ~5 minutes (~1 req/s average),
 which is far below the ~2000-per-5-min threshold that a ~8 req/s run tripped. It
 aborts the moment it sees a 403 and recommends the last clean level.
 
-Usage (from Open-Finance/Code/):
+Usage (from Open-Finance/Code/Open_Fin/):
     python Open_Finance_Competition/probe_rate.py
     python Open_Finance_Competition/probe_rate.py --rates 1,2,3,4 --per-level 60
 """

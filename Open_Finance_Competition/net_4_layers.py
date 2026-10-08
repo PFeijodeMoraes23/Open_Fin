@@ -86,7 +86,7 @@ This script does NOT touch the report. Section 8 of NETWORK_OPFIN.md
 directly and fills itself in as soon as they exist — nothing here renames those
 columns — so simply re-run make_network_report.py afterwards.
 
-Usage (from Open-Finance/Code/, after stage 11 = scrape_23_of_pair_api.py):
+Usage (from Open-Finance/Code/Open_Fin/, after stage 11 = scrape_23_of_pair_api.py):
     python Open_Finance_Competition/net_4_layers.py
     python Open_Finance_Competition/net_4_layers.py --no-figures
 """

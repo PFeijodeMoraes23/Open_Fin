@@ -39,7 +39,7 @@ Stages
           (opt-in: --org-funnels; the same Server Action as stage 6, with its
           correlations slot FILLED with organisation UUIDs, 5 per body)
 
-Usage (from Open-Finance/Code/):
+Usage (from Open-Finance/Code/Open_Fin/):
     python Open_Finance_Competition/run_of_dashboard_scrapes.py --list
     python Open_Finance_Competition/run_of_dashboard_scrapes.py --not-before 2026-08-06T01:00
     python Open_Finance_Competition/run_of_dashboard_scrapes.py --only 7 --force

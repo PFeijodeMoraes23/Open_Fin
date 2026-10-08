@@ -16,7 +16,7 @@ Outputs:
     processed/consents_active_panel.csv/.parquet      (role, date, value)
     processed/consents_unique_panel.csv/.parquet       (role, date, cpf, cnpj)
 
-Usage (from Open-Finance/Code/):
+Usage (from Open-Finance/Code/Open_Fin/):
     python Open_Finance_Debt/scrape_3_consents.py
 """
 from __future__ import annotations

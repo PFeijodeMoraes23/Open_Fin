@@ -76,7 +76,7 @@ times — which is exactly the drift an in-stage assert cannot see.
 
 Exit codes: 0 all good (warnings allowed), 1 at least one check off by >5%.
 
-Usage (from Open-Finance/Code/):
+Usage (from Open-Finance/Code/Open_Fin/):
     python Open_Finance_Competition/check_of_consistency.py
     python Open_Finance_Competition/check_of_consistency.py --warn-pct 1 --fail-pct 3
 """

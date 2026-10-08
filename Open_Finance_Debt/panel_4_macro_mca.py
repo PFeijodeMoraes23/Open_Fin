@@ -24,7 +24,7 @@ Outputs (processed/):
   * employment_mca_panel.csv/.parquet   MCA employment aggregates (RAIS stock + CAGED flow)
   * macro_mca_panel.csv/.parquet        the master join (GDP + employment + UF debt + national controls)
 
-Usage (from Open-Finance/Code/, after scrape_6/12/13 + panel_2):
+Usage (from Open-Finance/Code/Open_Fin/, after scrape_6/12/13 + panel_2):
     python Open_Finance_Debt/panel_4_macro_mca.py
 """
 from __future__ import annotations

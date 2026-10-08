@@ -23,7 +23,7 @@ We reuse the service-account key the RAIS scripts already use
 unavailable the script logs a clear error and exits non-zero WITHOUT writing partial output;
 downstream steps (panel_4, make_report) skip the missing panels gracefully.
 
-Usage (from Open-Finance/Code/):
+Usage (from Open-Finance/Code/Open_Fin/):
     python Open_Finance_Debt/scrape_13_employment.py                 # RAIS + Novo CAGED
     python Open_Finance_Debt/scrape_13_employment.py --include-old-caged
     python Open_Finance_Debt/scrape_13_employment.py --source rais --rais-start 2010 --rais-end 2023

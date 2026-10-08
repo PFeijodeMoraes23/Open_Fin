@@ -20,7 +20,7 @@ SCR_process.R:
     <SCRData>/docs/*.pdf
     <SCRData>/_scr_download_manifest.csv
 
-Usage (from Open-Finance/Code/):
+Usage (from Open-Finance/Code/Open_Fin/):
     python Open_Finance_Debt/scrape_9_bcb_scr.py --manifest-only      # dry run: sizes + local status
     python Open_Finance_Debt/scrape_9_bcb_scr.py                      # download all missing/incomplete years
     python Open_Finance_Debt/scrape_9_bcb_scr.py --years 2025 2026    # specific years

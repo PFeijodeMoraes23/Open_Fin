@@ -25,7 +25,7 @@ the P1a outcome (see Drafts/Open_Finance_Debt/IDENTIFICATION.md). Institution ty
 
 Output: processed/institution_credit_panel.csv  (AnoMes × CodInst × modalidade)
 
-Usage (from Open-Finance/Code/):
+Usage (from Open-Finance/Code/Open_Fin/):
     python Open_Finance_Debt/scrape_18_ifdata_legacy_credit.py --quarters 201912,202112   # sample/validate
     python Open_Finance_Debt/scrape_18_ifdata_legacy_credit.py                            # full 2014Q4→2024Q4
 """

@@ -23,7 +23,7 @@ Outputs:
     raw/OF_WAYBACK/<timestamp>_<slug>.html
     processed/of_wayback_metrics.csv     (capture_date, url, metric, value_text, value, context)
 
-Usage (from Open-Finance/Code/):
+Usage (from Open-Finance/Code/Open_Fin/):
     python Open_Finance_Debt/scrape_14_of_wayback.py
     python Open_Finance_Debt/scrape_14_of_wayback.py --max-pages 200 --to 20230601
 """

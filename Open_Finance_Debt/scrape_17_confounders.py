@@ -19,7 +19,7 @@ This does not scrape SCR/IF.Data/ESTBAN (already on disk); municipal PIX for the
 
 Output: processed/confounders_panel.csv   (monthly, national, 2019-01 → latest available)
 
-Usage (from Open-Finance/Code/):
+Usage (from Open-Finance/Code/Open_Fin/):
     python Open_Finance_Debt/scrape_17_confounders.py
 """
 from __future__ import annotations

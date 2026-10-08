@@ -29,7 +29,7 @@ Outputs (processed/):
     competition_growth.csv             phase, role, organisation, first_date, last_date,
                                        total_first, total_last, growth_x
 
-Usage (from Open-Finance/Code/, after scrape_11):
+Usage (from Open-Finance/Code/Open_Fin/, after scrape_11):
     python Open_Finance_Debt/panel_3_competition.py
 """
 from __future__ import annotations

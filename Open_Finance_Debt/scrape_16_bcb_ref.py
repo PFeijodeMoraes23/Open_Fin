@@ -23,7 +23,7 @@ Outputs:
         (edition, sheet, title, date, series, value) — tidy panel of every sheet whose
         title matches the household comprometimento/endividamento indicators.
 
-Usage (from Open-Finance/Code/):
+Usage (from Open-Finance/Code/Open_Fin/):
     python Open_Finance_Debt/scrape_16_bcb_ref.py
     python Open_Finance_Debt/scrape_16_bcb_ref.py --start-year 2019
 """

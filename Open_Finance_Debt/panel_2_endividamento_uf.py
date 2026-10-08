@@ -51,7 +51,7 @@ Inputs:  processed/scr_carteira_by_uf_modalidade.csv (panel_1, carteira + a_venc
          IBGE SIDRA t/7437 v/10750 (income/person/month), t/6579 v/9324 (population)
 Output:  processed/constructed_debt_burden_uf.csv/.parquet
 
-Usage (from Open-Finance/Code/, after panel_1 + scrape_6):
+Usage (from Open-Finance/Code/Open_Fin/, after panel_1 + scrape_6):
     python Open_Finance_Debt/panel_2_endividamento_uf.py
 """
 from __future__ import annotations

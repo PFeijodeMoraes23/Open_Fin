@@ -6,8 +6,8 @@ Companion to make_report.py's PDF step, but general-purpose: renders any Markdow
 (e.g. IDENTIFICATION.md) to a same-named PDF next to it. Math ($…$ and $$…$$) is protected
 from the Markdown parser and typeset by MathJax v3 in the browser before printing.
 
-Usage (from Open-Finance/Code/):
-    python Open_Finance_Debt/render_md.py ../Drafts/Open_Finance_Debt/IDENTIFICATION.md
+Usage (from Open-Finance/Code/Open_Fin/):
+    python Open_Finance_Debt/render_md.py ../../Drafts/Open_Finance_Debt/IDENTIFICATION.md
     python Open_Finance_Debt/render_md.py <path-to.md> [-o out.pdf]
 """
 from __future__ import annotations

@@ -24,7 +24,7 @@ Inputs:  processed/estban_muni_panel.csv (panel_7), processed/of_usage_instituti
          Code/IBGE/muni_mca_regions_2010_2024_panel.csv, shared/PIX/pix_mandatory_institutions.csv
 Outputs: processed/of_exposure_uf.csv (27 UFs), processed/of_exposure_mca.csv (≈468 MCAs)
 
-Usage (from Open-Finance/Code/, after panel_7 + panel_11):
+Usage (from Open-Finance/Code/Open_Fin/, after panel_7 + panel_11):
     python Open_Finance_Debt/panel_13_exposure_uf_mca.py [--pre 2018 2020]
 """
 from __future__ import annotations

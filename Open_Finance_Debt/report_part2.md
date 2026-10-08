@@ -258,7 +258,7 @@ is the gap.* (Older canonical page numbers to confirm before manuscript.)
 
 ## 9. Data pipeline & deliverables
 
-New scripts under `Code/Open_Finance_Debt/` (following the `scrape_`/`panel_` idioms and `utils/paths.py`):
+New scripts under `Code/Open_Fin/Open_Finance_Debt/` (following the `scrape_`/`panel_` idioms and `utils/paths.py`):
 
 | Script | Output | Purpose |
 |---|---|---|

@@ -13,7 +13,7 @@ Outputs:
     raw/OF_PORTAL/<slug>/<file>                  any resource files found (usually none yet)
     processed/of_portal_catalog.csv               (slug, title, updated, n_resources, urls)
 
-Usage (from Open-Finance/Code/):
+Usage (from Open-Finance/Code/Open_Fin/):
     python Open_Finance_Debt/scrape_7_of_portal.py
 """
 from __future__ import annotations

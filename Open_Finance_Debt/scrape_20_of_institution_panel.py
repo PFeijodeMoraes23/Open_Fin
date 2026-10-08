@@ -37,7 +37,7 @@ Outputs (processed/):
     reference/of_endpoint_catalog.csv  phase, endpoint_id, endpoint_label, api_id, api_group,
                                      semantic_category, credit_relevant, alltime_total, rank_in_phase
 
-Usage (from Open-Finance/Code/):
+Usage (from Open-Finance/Code/Open_Fin/):
     python Open_Finance_Debt/scrape_20_of_institution_panel.py
     python Open_Finance_Debt/scrape_20_of_institution_panel.py --smoke
     python Open_Finance_Debt/scrape_20_of_institution_panel.py --stages org,status --phases transactional-data

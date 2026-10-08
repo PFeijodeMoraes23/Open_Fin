@@ -23,7 +23,7 @@ Output:
     processed/of_prehistory_panel.csv
         (date, metric, value, value_text, source, source_detail, n_candidates)
 
-Usage (from Open-Finance/Code/, after scrape_10 / scrape_14 / scrape_3):
+Usage (from Open-Finance/Code/Open_Fin/, after scrape_10 / scrape_14 / scrape_3):
     python Open_Finance_Debt/panel_5_of_prehistory.py
 """
 from __future__ import annotations

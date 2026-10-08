@@ -33,7 +33,7 @@ into both outputs, because legal names are not unique across the full roster.
 
 Outputs: processed/of_usage_institution.csv (1 row/org), processed/of_usage_institution_q.csv (org×quarter)
 
-Usage (from Open-Finance/Code/, after scrape_20 + panel_8):
+Usage (from Open-Finance/Code/Open_Fin/, after scrape_20 + panel_8):
     python Open_Finance_Debt/panel_11_of_usage.py
 """
 from __future__ import annotations

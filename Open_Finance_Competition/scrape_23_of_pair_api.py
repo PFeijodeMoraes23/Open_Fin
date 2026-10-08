@@ -38,7 +38,7 @@ Outputs (processed/):
     of_pair_api_week.csv/.parquet   date, phase, transmitter_id, transmitter,
                                     receiver_id, receiver, api_id, api_name, total
 
-Usage (from Open-Finance/Code/):
+Usage (from Open-Finance/Code/Open_Fin/):
     python Open_Finance_Competition/scrape_23_of_pair_api.py --smoke
     python Open_Finance_Competition/scrape_23_of_pair_api.py --dry-run
     python Open_Finance_Competition/scrape_23_of_pair_api.py

@@ -20,7 +20,7 @@ produces the same panel for all three phases over full history in ~230 requests 
 
 Output: processed/of_endpoint_week.csv   (date, phase, role, endpoint_id, endpoint, total)
 
-Usage (from Open-Finance/Code/):
+Usage (from Open-Finance/Code/Open_Fin/):
     python Open_Finance_Debt/scrape_19_of_usage_detail.py [--phase transactional-data]
 """
 from __future__ import annotations

@@ -15,7 +15,7 @@ Outputs:
     processed/it_services_daily_uptime.csv/.parquet   (service, date, uptime_pct)
     processed/it_services_summary.csv                 (service, days, mean/min uptime_pct)
 
-Usage (from Open-Finance/Code/):
+Usage (from Open-Finance/Code/Open_Fin/):
     python Open_Finance_Debt/scrape_5_monitoring.py
 """
 from __future__ import annotations
