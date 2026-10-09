@@ -20,7 +20,7 @@ Per quarter (AnoMes) the relevant files are:
 
 We extract, per (AnoMes, CodInst, modalidade): carteira ativa (modality Total) and vencido>15d,
 plus the PF grand total, giving institution×quarter PF credit with full pre-2021 history —
-the P1a outcome (see Drafts/Open_Finance_Debt/IDENTIFICATION.md). Institution type 1005
+the P1a outcome (see Drafts/Open_Fin/Open_Finance_Debt/IDENTIFICATION.md). Institution type 1005
 (Financial Conglomerates + Independents) matches table 62's selector (trel['s']).
 
 Output: processed/institution_credit_panel.csv  (AnoMes × CodInst × modalidade)

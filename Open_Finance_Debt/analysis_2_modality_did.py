@@ -18,7 +18,7 @@ CAVEAT (reported): the high-exposure modalities are also the most Selic-sensitiv
 while the controls are the least — so β conflates OF exposure with differential rate sensitivity.
 Rural (business) and 'Outros' are excluded. This is a suggestive Phase-0 cut, not the identified core.
 
-Outputs (Drafts/Open_Finance_Debt/analysis/): a2_modality_did_results.md, a2_modality_did.png
+Outputs (Drafts/Open_Fin/Open_Finance_Debt/analysis/): a2_modality_did_results.md, a2_modality_did.png
 
 Usage: python Open_Finance_Debt/analysis_2_modality_did.py
 """
@@ -48,7 +48,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
 PROC = paths.PROCESSED
-OUT = paths.OPEN_FINANCE / "Drafts" / "Open_Finance_Debt" / "analysis"
+OUT = paths.OPEN_FINANCE / "Drafts" / "Open_Fin" / "Open_Finance_Debt" / "analysis"
 CUTOFF = pd.Timestamp("2021-08-01")
 WIN = (pd.Timestamp("2018-01-01"), pd.Timestamp("2024-12-01"))
 log = logging.getLogger("modality_did")

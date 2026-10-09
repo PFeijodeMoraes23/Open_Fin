@@ -195,7 +195,7 @@ python Open_Finance_Debt/scrape_22_of_endpoint_tensor.py     # endpoint tensor (
 # competition / market structure (from the full per-institution panel)
 python Open_Finance_Debt/panel_3_competition.py           # HHI / CR4-CR8 / shares / ranks / growth
 
-# single self-contained report — writes to  ../Drafts/Open_Finance_Debt/  (OUTSIDE the Code repo)
+# single self-contained report — writes to  ../../Drafts/Open_Fin/Open_Finance_Debt/  (OUTSIDE the Code repo)
 # make_report owns Part I + appendices (updated in place); analysis_1..12 write Part II blocks into
 # the same REPORT_OPFIN.md. Bootstrapped once, it is independent of the retired REPORT/IDENTIFICATION.
 python Open_Finance_Debt/make_report.py                   # -> REPORT_OPFIN.md + REPORT_OPFIN.pdf (single deliverable)

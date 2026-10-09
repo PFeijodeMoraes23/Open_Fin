@@ -78,8 +78,8 @@ import networkx as nx    # noqa: E402
 from pyvis.network import Network  # noqa: E402
 
 PROC = paths.PROCESSED
-FIG = paths.OPEN_FINANCE / "Drafts" / "Open_Finance_Competition" / "figures"
-HTML_DIR = paths.OPEN_FINANCE / "Drafts" / "Open_Finance_Competition"
+FIG = paths.OPEN_FINANCE / "Drafts" / "Open_Fin" / "Open_Finance_Competition" / "figures"
+HTML_DIR = paths.OPEN_FINANCE / "Drafts" / "Open_Fin" / "Open_Finance_Competition"
 
 OKABE = ["#0072B2", "#E69F00", "#009E73", "#D55E00", "#CC79A7", "#56B4E9", "#F0E442"]
 GRAY = "#999999"
@@ -1295,6 +1295,11 @@ def load_node_context() -> tuple[pd.DataFrame, dict, dict]:
 # which meant the same fragment had to read correctly in a legend, in a caption and
 # in a dossier caveat at once, and left every call site owning the trailing period.
 # Standalone sentences travel; fragments do not.
+# Authorship line printed at the foot of the explorer, with the build date.
+# make_network_report.py prints the same line under the report title; change both
+# together.
+EXPLORER_BYLINE = "Pedro Feijó de Moraes with Claude"
+
 EXPLORER_NOTES = {
     "expo": ("This is a property of the sample, not an estimated effect: section 10 "
              "concludes that this design cannot read exposure as an effect."),
@@ -1334,16 +1339,17 @@ body{
   padding:0 18px 28px;
   display:grid; gap:12px;
   grid-template-columns:minmax(0,1fr) 348px;
-  grid-template-areas:"head head" "bar bar" "map panel" "find find";
+  grid-template-areas:"head head" "bar bar" "map panel" "find find" "foot foot";
 }
 @media (max-width:1180px){
   body{grid-template-columns:minmax(0,1fr);
-       grid-template-areas:"head" "bar" "map" "panel" "find"}
+       grid-template-areas:"head" "bar" "map" "panel" "find" "foot"}
 }
 /* pyvis emits .card > #mynetwork and a #loadingBar as direct body children. */
 .card{grid-area:map; border:0!important; background:none!important; margin:0!important}
 #loadingBar{grid-area:map}
 #ofhead{grid-area:head} #oftoolbar{grid-area:bar} #ofpanel{grid-area:panel}
+#ofcredit{grid-area:foot}
 
 /* ---- header ---- */
 #ofhead{padding:14px 0 2px; border-bottom:1px solid var(--border); margin-bottom:2px}
@@ -1440,6 +1446,10 @@ div.outerBorder{all:unset!important; position:absolute!important; inset:0!import
   border-radius:2px!important; max-width:240px}
 #text{position:static!important; width:auto!important; margin-top:9px;
   font:12px var(--font)!important; color:var(--ink-2)!important}
+
+/* ---- authorship and date, the last row of the page ---- */
+#ofcredit{padding-top:10px; border-top:1px solid var(--border);
+  font-size:11.5px; color:var(--ink-2)}
 """
 
 # The runtime. One state object, one writer: `ofRefresh` recomputes every node and
@@ -5019,7 +5029,7 @@ function ofBuildTabs(){
 
 
 def _assemble_html(net, *, payload: dict, schemes: dict, legends: dict,
-                   header_html: str, toolbar_html: str) -> str:
+                   header_html: str, toolbar_html: str, footer_html: str) -> str:
     """Turn pyvis's skeleton into the finished page, and assert it came out right.
 
     pyvis emits a document with no doctype (so browsers use quirks mode, which
@@ -5059,6 +5069,9 @@ def _assemble_html(net, *, payload: dict, schemes: dict, legends: dict,
             + "<script>" + EXPLORER_TABS_JS + "</script>"
             + "<script>" + EXPLORER_TABS2_JS + "</script>")
     html = html.replace("<body>", "<body>" + body, 1)
+    # The authorship line goes last in the document, after pyvis's own canvas and
+    # draw script, so it is the bottom of the page in source order as well as on screen.
+    html = html.replace("</body>", footer_html + "\n</body>", 1)
 
     # cdn_resources="in_line" inlines vis-network but the template still emits
     # Bootstrap CDN tags; drop them so the file renders identically with no network.
@@ -5072,6 +5085,7 @@ def _assemble_html(net, *, payload: dict, schemes: dict, legends: dict,
     assert html.count("<title>") == 1, "expected exactly one <title>"
     assert "neighbourhoodHighlight" not in html, "dead pyvis utility JS survived"
     assert html.count("const OFDATA") == 1, "OFDATA must appear exactly once"
+    assert html.count('<footer id="ofcredit">') == 1, "authorship footer missing or doubled"
     assert re.search(r"<center>\s*<h1>", html) is None, "empty h1 placeholder survived"
     return html
 
@@ -5275,7 +5289,10 @@ def make_explorer(qe: pd.DataFrame, names: dict, window: list[str], alpha: float
                 f'This grades the MODEL, not the institution.</span>')
 
     # ---- header and toolbar -------------------------------------------------
-    built = _dt.date.today().isoformat()
+    today = _dt.date.today()
+    built = today.isoformat()
+    footer_html = (f'<footer id="ofcredit">{EXPLORER_BYLINE} &#183; '
+                   f'{today:%B} {today.day}, {today.year}</footer>')
     header_html = (
         '<header id="ofhead">'
         f'<h1>Open Finance information-transmission network — '
@@ -5455,7 +5472,8 @@ def make_explorer(qe: pd.DataFrame, names: dict, window: list[str], alpha: float
                                              "scrape_22_of_endpoint_tensor.py"],
     }
     html = _assemble_html(net, payload=payload, schemes=schemes, legends=legends,
-                          header_html=header_html, toolbar_html=toolbar_html)
+                          header_html=header_html, toolbar_html=toolbar_html,
+                          footer_html=footer_html)
     out = HTML_DIR / "net_explorer.html"
     out.write_text(html, encoding="utf-8")
     log.info("explorer written: %s (%d nodes, %d edges, %d color schemes, %.0f KB)",

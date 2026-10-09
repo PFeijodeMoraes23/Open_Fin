@@ -6,7 +6,7 @@ Reads every net_* table produced by net_1_quality / net_2_build / net_3_structur
 scrape_23 has run, the pair×API layer tables of_pair_api_mix / of_pair_api_week) from
 Open_Finance_Debt/processed/ and writes the SELF-CONTAINED markdown report
 
-    Drafts/Open_Finance_Competition/NETWORK_OPFIN.md
+    Drafts/Open_Fin/Open_Finance_Competition/NETWORK_OPFIN.md
 
 Sections: (1) data & quality, (2) network measurement model, (3) global structure, (4) maps,
 (5) concentration & dependency, (6) meso structure, (7) dynamics, (8) information-type
@@ -15,7 +15,7 @@ layers, (9) structural position & competition, (10) network position & economic 
 (15) reproduction & maintenance (run order, storage inventory, verification standard,
 known pitfalls).
 Figures n1–n23 are referenced by relative path (figures/…), so
-the Drafts/Open_Finance_Competition folder travels as a unit.
+the Drafts/Open_Fin/Open_Finance_Competition folder travels as a unit.
 
 Missing inputs never crash the build: every section degrades to a "(not yet computed)" note,
 section 8 reports the pair×API scrape as pending until of_pair_api_mix exists, section 10
@@ -61,9 +61,13 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 PROC = paths.PROCESSED
-OUT_DIR = paths.OPEN_FINANCE / "Drafts" / "Open_Finance_Competition"
+OUT_DIR = paths.OPEN_FINANCE / "Drafts" / "Open_Fin" / "Open_Finance_Competition"
 FIGS = OUT_DIR / "figures"
 OUT_MD = OUT_DIR / "NETWORK_OPFIN.md"
+
+# Authorship line printed under the report title, with the build date. net_8_viz.py
+# prints the same line at the foot of net_explorer.html; change both together.
+BYLINE = "Pedro Feijó de Moraes with Claude"
 
 PHASES = ["transactional-data", "payment-initiation"]
 PHASE_LABEL = {"transactional-data": "Transactional data (TD)",
@@ -732,9 +736,11 @@ EVO_KEYS = {"Active nodes", "Directed edges (self-loops excl.)", "Density",
 # Sections
 # --------------------------------------------------------------------------- #
 def header_block() -> str:
-    today = dt.date.today().isoformat()
+    built = dt.date.today()
+    today = built.isoformat()
     return (
         "# Open Finance Brasil: The Inter-Institution Data-Transmission Network\n\n"
+        f"**{BYLINE}** · {built:%B} {built.day}, {built.year}\n\n"
         "**Abstract.** Brazil's Open Finance dashboard publishes, weekly, the number of "
         "API calls exchanged between every pair of participating institutions: which "
         "institution transmitted customer data (server) and which received it (client), "
@@ -7140,13 +7146,13 @@ def render_pdf(md_path: Path) -> bool:
 # --------------------------------------------------------------------------- #
 def main() -> None:
     ap = argparse.ArgumentParser(
-        description="Assemble Drafts/Open_Finance_Competition/NETWORK_OPFIN.md from the "
+        description="Assemble Drafts/Open_Fin/Open_Finance_Competition/NETWORK_OPFIN.md from the "
                     "net_* panels and splice the condensed summary into REPORT_OPFIN.md.")
     ap.add_argument("--pdf", action="store_true",
                     help="also render NETWORK_OPFIN.pdf via Open_Finance_Debt/render_md.py")
     ap.add_argument("--tex", action="store_true",
                     help="also write booktabs .tex fragments of the paper-relevant tables "
-                         "into Drafts/Open_Finance_Competition/tables/ for \\input{}")
+                         "into Drafts/Open_Fin/Open_Finance_Competition/tables/ for \\input{}")
     args = ap.parse_args()
 
     _setup_logging()
@@ -7181,7 +7187,7 @@ def main() -> None:
 
     body = build_summary(T, name_map)
     update_section("net_summary", body)
-    target = paths.OPEN_FINANCE / "Drafts" / "Open_Finance_Debt" / "REPORT_OPFIN.md"
+    target = paths.OPEN_FINANCE / "Drafts" / "Open_Fin" / "Open_Finance_Debt" / "REPORT_OPFIN.md"
     log.info("net_summary splice %s (target %s)",
              "applied" if target.exists() else "skipped — target missing", target)
 

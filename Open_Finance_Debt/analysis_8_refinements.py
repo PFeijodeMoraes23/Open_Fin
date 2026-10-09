@@ -16,7 +16,7 @@ cutoff; and the per-institution onboarding series (competition_org_shares) only 
 cannot date the 2021 onboarding. A CNPJ-based (vs name-matched) treatment is also infeasible because
 the legacy IF.Data panel is keyed by CodInst with no CNPJ.
 
-Outputs (Drafts/Open_Finance_Debt/analysis/): a8_refinements_results.md
+Outputs (Drafts/Open_Fin/Open_Finance_Debt/analysis/): a8_refinements_results.md
 
 Usage: python Open_Finance_Debt/analysis_8_refinements.py
 """
@@ -44,7 +44,7 @@ import analysis_3_institution_did as a3  # noqa: E402
 import analysis_7_falsification as a7  # noqa: E402 (reuse did() + _norm())
 
 PROC = paths.PROCESSED
-OUT = paths.OPEN_FINANCE / "Drafts" / "Open_Finance_Debt" / "analysis"
+OUT = paths.OPEN_FINANCE / "Drafts" / "Open_Fin" / "Open_Finance_Debt" / "analysis"
 CUT = (202109 // 100) * 4 + (202109 % 100) // 3
 log = logging.getLogger("refinements")
 

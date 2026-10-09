@@ -52,7 +52,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
 PROC = paths.PROCESSED
-OUT = paths.OPEN_FINANCE / "Drafts" / "Open_Finance_Debt" / "analysis"
+OUT = paths.OPEN_FINANCE / "Drafts" / "Open_Fin" / "Open_Finance_Debt" / "analysis"
 CW_PATH = paths.OPEN_FINANCE / "IBGE" / "muni_mca_regions_2010_2024_panel.csv"
 REF_YEAR, TREAT_YEAR = 2020, 2021         # 2020 = last pre-rollout full year; treatment 2021
 WIN = (2014, 2024)                        # 2014→ (SCR coverage stable); 2025 partial, excluded

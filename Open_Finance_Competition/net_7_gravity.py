@@ -129,7 +129,7 @@ from net_6_outcomes import (  # noqa: E402
 )
 
 PROC = paths.PROCESSED
-FIG = paths.OPEN_FINANCE / "Drafts" / "Open_Finance_Competition" / "figures"
+FIG = paths.OPEN_FINANCE / "Drafts" / "Open_Fin" / "Open_Finance_Competition" / "figures"
 
 TD = "transactional-data"
 PI = "payment-initiation"

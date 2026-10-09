@@ -17,7 +17,7 @@ genuine and the machinery is not manufacturing effects):
 Outcome throughout = credit STOCK (log carteira / log credit) = the endividamento side (comprometimento
 de renda is not available below the national/UF level; see IDENTIFICATION.md §12 clarification).
 
-Outputs (Drafts/Open_Finance_Debt/analysis/): a7_falsification_results.md
+Outputs (Drafts/Open_Fin/Open_Finance_Debt/analysis/): a7_falsification_results.md
 
 Usage: python Open_Finance_Debt/analysis_7_falsification.py
 """
@@ -47,7 +47,7 @@ import analysis_3_institution_did as a3  # noqa: E402
 import analysis_4_shiftshare as a4  # noqa: E402
 
 PROC = paths.PROCESSED
-OUT = paths.OPEN_FINANCE / "Drafts" / "Open_Finance_Debt" / "analysis"
+OUT = paths.OPEN_FINANCE / "Drafts" / "Open_Fin" / "Open_Finance_Debt" / "analysis"
 log = logging.getLogger("falsification")
 
 

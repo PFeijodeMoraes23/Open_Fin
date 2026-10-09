@@ -57,7 +57,7 @@ Outputs (processed/, dual CSV+Parquet via atomic_write_outputs):
     net_funnel_org_quarter      org_id, org_name, quarter, funnel, variant, rate_mean,
                                 n_weeks   (only if funnels_org_week is on disk)
 
-Figures (Drafts/Open_Finance_Competition/figures/):
+Figures (Drafts/Open_Fin/Open_Finance_Competition/figures/):
     n1_quality_coverage.png     cumulative realized pairs (fill curve)
     n2_quality_continuity.png   activity-ratio histogram; count/volume shares by class
     n3_quality_success.png      national success share + p10 band; failure rug marks
@@ -96,7 +96,7 @@ import matplotlib.transforms as mtransforms  # noqa: E402
 
 PROC = paths.PROCESSED
 REF = paths.DATA_ROOT / "reference"
-FIGS = paths.OPEN_FINANCE / "Drafts" / "Open_Finance_Competition" / "figures"
+FIGS = paths.OPEN_FINANCE / "Drafts" / "Open_Fin" / "Open_Finance_Competition" / "figures"
 
 plt.rcParams.update({"figure.dpi": 130, "font.size": 10, "axes.grid": True,
                      "grid.alpha": 0.3, "axes.titlesize": 12})

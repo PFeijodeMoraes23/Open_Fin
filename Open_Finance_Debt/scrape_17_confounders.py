@@ -2,7 +2,7 @@
 
 Author: Pedro Feijo de Moraes
 
-The identification designs (see Drafts/Open_Finance_Debt/IDENTIFICATION.md) must condition the
+The identification designs (see Drafts/Open_Fin/Open_Finance_Debt/IDENTIFICATION.md) must condition the
 Open-Finance-data-sharing effect on the macro/policy shocks that also span 2020–2023. This
 assembles those controls into one monthly national panel:
 

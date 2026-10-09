@@ -14,7 +14,7 @@ Model (HAC / Newey-West errors), running variable = months since cutoff c(t):
 τ = level break at the cutoff. Specs add controls cumulatively. Placebo cutoffs (2019-08, 2020-08)
 must give τ≈0.
 
-Outputs (Drafts/Open_Finance_Debt/analysis/):
+Outputs (Drafts/Open_Fin/Open_Finance_Debt/analysis/):
     a1_rdit_results.md      spec table (τ, se, p) per outcome × spec + placebos
     a1_rdit.png             the two series with cutoff + fitted pre/post
 
@@ -45,7 +45,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
 PROC = paths.PROCESSED
-OUT = paths.OPEN_FINANCE / "Drafts" / "Open_Finance_Debt" / "analysis"
+OUT = paths.OPEN_FINANCE / "Drafts" / "Open_Fin" / "Open_Finance_Debt" / "analysis"
 CUTOFF = pd.Timestamp("2021-08-01")       # Fase 2 — consent-based data sharing
 WIN = (pd.Timestamp("2016-01-01"), pd.Timestamp("2024-12-01"))
 OUTCOMES = {29034: "Comprometimento (serviço)", 29037: "Endividamento (estoque)"}

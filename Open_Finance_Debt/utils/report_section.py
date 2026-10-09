@@ -21,7 +21,7 @@ from pathlib import Path
 
 from utils import paths
 
-IDENT = paths.OPEN_FINANCE / "Drafts" / "Open_Finance_Debt" / "REPORT_OPFIN.md"
+IDENT = paths.OPEN_FINANCE / "Drafts" / "Open_Fin" / "Open_Finance_Debt" / "REPORT_OPFIN.md"
 SLOT = "<!-- AUTO-RESULTS-SLOT -->"
 
 

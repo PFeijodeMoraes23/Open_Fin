@@ -47,7 +47,7 @@ import analysis_6_synthdid as a6  # noqa: E402
 import analysis_7_falsification as a7  # noqa: E402
 
 PROC = paths.PROCESSED
-OUT = paths.OPEN_FINANCE / "Drafts" / "Open_Finance_Debt" / "analysis"
+OUT = paths.OPEN_FINANCE / "Drafts" / "Open_Fin" / "Open_Finance_Debt" / "analysis"
 log = logging.getLogger("comprometimento")
 SGS = {29034: "servico", 29033: "juros", 29036: "amortizacao", 29037: "endividamento"}
 

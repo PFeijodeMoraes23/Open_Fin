@@ -317,7 +317,7 @@ comprometimento decomposition) are **built and run** — see **§12 Results** (a
 Estimated on the assembled panels with Python (`statsmodels`). **The per-design blocks below are
 auto-generated**: each `analysis_*` script writes its own results here via
 `utils/report_section.update_section` (re-run a script to refresh its block); figures (`.png`) are in
-`Drafts/Open_Finance_Debt/analysis/`.
+`Drafts/Open_Fin/Open_Finance_Debt/analysis/`.
 
 This report keeps the designs that either identify off **time** (the RDiT) or build an explicit
 **counterfactual** (the synthetic control), plus a properly-constructed **OpFin-exposure**

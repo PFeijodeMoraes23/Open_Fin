@@ -56,8 +56,8 @@ import pandas as pd  # noqa: E402
 
 PROC = paths.PROCESSED
 SUB = Path(__file__).resolve().parent
-# Report deliverables live OUTSIDE the Code repo, in Open-Finance/Drafts/Open_Finance_Debt.
-DRAFTS = paths.OPEN_FINANCE / "Drafts" / "Open_Finance_Debt"
+# Report deliverables live OUTSIDE the Code repo, in Open-Finance/Drafts/Open_Fin/Open_Finance_Debt.
+DRAFTS = paths.OPEN_FINANCE / "Drafts" / "Open_Fin" / "Open_Finance_Debt"
 FIGS = DRAFTS / "figures"
 plt.rcParams.update({"figure.dpi": 130, "font.size": 10, "axes.grid": True,
                      "grid.alpha": 0.3, "axes.titlesize": 12})
@@ -1334,7 +1334,7 @@ PART2_BANNER = (
 REFERENCES_BLOCK = (
     '<div style="page-break-before:always;"></div>\n\n'
     "# References\n\n"
-    "All works cited in this report are maintained in BibTeX at `../References.bib` "
+    "All works cited in this report are maintained in BibTeX at `../../References.bib` "
     "(`Drafts/References.bib`). A role-grouped, annotated bibliography with links — "
     "identification / econometrics, open banking & information sharing, the plateau / diffusion "
     "mechanism, and Brazil PIX / open-finance analogs — is in **Part II, §8** and its "

@@ -15,7 +15,7 @@ directly in Python — this is NOT their `HonestDiD` package / partial-identific
 
 θ̂ = average post-period event-study coefficient; SE from the clustered coefficient covariance.
 
-Outputs (Drafts/Open_Finance_Debt/analysis/): a5_pretrend_sensitivity_results.md, a5_pretrend_sensitivity.png
+Outputs (Drafts/Open_Fin/Open_Finance_Debt/analysis/): a5_pretrend_sensitivity_results.md, a5_pretrend_sensitivity.png
 
 Usage: python Open_Finance_Debt/analysis_5_pretrend_sensitivity.py
 """
@@ -45,7 +45,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 import analysis_3_institution_did as a3  # noqa: E402
 import analysis_4_shiftshare as a4  # noqa: E402
 
-OUT = paths.OPEN_FINANCE / "Drafts" / "Open_Finance_Debt" / "analysis"
+OUT = paths.OPEN_FINANCE / "Drafts" / "Open_Fin" / "Open_Finance_Debt" / "analysis"
 log = logging.getLogger("pretrend")
 
 

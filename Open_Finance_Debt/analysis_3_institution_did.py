@@ -18,7 +18,7 @@ voluntary ones, so parallel trends is the key assumption to inspect in the leads
 overlaps the same banks; (iii) the outcome is bank credit SUPPLY, a step from household comprometimento.
 A name-matched OF-participant treatment (panel_8) is run as a robustness contrast.
 
-Outputs (Drafts/Open_Finance_Debt/analysis/): a3_institution_did_results.md, a3_institution_did.png
+Outputs (Drafts/Open_Fin/Open_Finance_Debt/analysis/): a3_institution_did_results.md, a3_institution_did.png
 
 Usage: python Open_Finance_Debt/analysis_3_institution_did.py [--floor 1e8]
 """
@@ -49,7 +49,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
 PROC = paths.PROCESSED
-OUT = paths.OPEN_FINANCE / "Drafts" / "Open_Finance_Debt" / "analysis"
+OUT = paths.OPEN_FINANCE / "Drafts" / "Open_Fin" / "Open_Finance_Debt" / "analysis"
 CUTOFF_ANOMES = 202109     # 2021Q3 quarter-end (Fase 2 = Aug-2021, first affected quarter Sep-2021)
 log = logging.getLogger("inst_did")
 

@@ -95,7 +95,7 @@ from net_8_viz import BD_COLOR, BD_NAME, GRAY  # noqa: E402
 
 PROC = paths.PROCESSED
 EGAN = paths.OPEN_FINANCE / "BCB" / "Egan_et_al_2025_Rep" / "processed"
-FIG = paths.OPEN_FINANCE / "Drafts" / "Open_Finance_Competition" / "figures"
+FIG = paths.OPEN_FINANCE / "Drafts" / "Open_Fin" / "Open_Finance_Competition" / "figures"
 
 DEPOSITS = EGAN / "deposits_panel.csv"
 BANK_CHARS = EGAN / "bank_chars_panel.csv"

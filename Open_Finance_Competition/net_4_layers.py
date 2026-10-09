@@ -69,7 +69,7 @@ Outputs (processed/, dual CSV+Parquet):
                                  receiver_id, w_adj, share_in, share_out,
                                  choke_flag (share_in > 0.5)
 
-Figures (Drafts/Open_Finance_Competition/figures/):
+Figures (Drafts/Open_Fin/Open_Finance_Competition/figures/):
     n13_layer_volume_mix.png     stacked area of adjusted volume by category
                                  per phase + all-time category shares
     n14_layer_overlap.png        category-level edge-set Jaccard heatmaps
@@ -116,7 +116,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 
 PROC = paths.PROCESSED
 REF = paths.DATA_ROOT / "reference"
-FIG = paths.OPEN_FINANCE / "Drafts" / "Open_Finance_Competition" / "figures"
+FIG = paths.OPEN_FINANCE / "Drafts" / "Open_Fin" / "Open_Finance_Competition" / "figures"
 
 OKABE = ["#0072B2", "#E69F00", "#009E73", "#D55E00", "#CC79A7", "#56B4E9", "#F0E442"]
 CAT_PALETTE = OKABE + ["#666666", "#8C564B", "#BBBBBB"]

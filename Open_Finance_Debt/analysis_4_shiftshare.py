@@ -16,7 +16,7 @@ Município + quarter FE; SE clustered by município.
 
 CAVEAT: ESTBAN credit is total (PF+PJ), a credit-supply outcome, not household comprometimento.
 
-Outputs (Drafts/Open_Finance_Debt/analysis/): a4_shiftshare_results.md, a4_shiftshare.png
+Outputs (Drafts/Open_Fin/Open_Finance_Debt/analysis/): a4_shiftshare_results.md, a4_shiftshare.png
 
 Usage: python Open_Finance_Debt/analysis_4_shiftshare.py
 """
@@ -44,7 +44,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
 PROC = paths.PROCESSED
-OUT = paths.OPEN_FINANCE / "Drafts" / "Open_Finance_Debt" / "analysis"
+OUT = paths.OPEN_FINANCE / "Drafts" / "Open_Fin" / "Open_Finance_Debt" / "analysis"
 CUT_Q = (2021, 3)          # 2021Q3 (Fase 2 = Aug-2021)
 log = logging.getLogger("shiftshare")
 

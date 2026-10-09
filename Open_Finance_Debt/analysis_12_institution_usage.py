@@ -54,7 +54,7 @@ import analysis_3_institution_did as a3  # noqa: E402
 import analysis_7_falsification as a7  # noqa: E402
 
 PROC = paths.PROCESSED
-OUT = paths.OPEN_FINANCE / "Drafts" / "Open_Finance_Debt" / "analysis"
+OUT = paths.OPEN_FINANCE / "Drafts" / "Open_Fin" / "Open_Finance_Debt" / "analysis"
 # B/D is read from this panel by utils.bank_type; constant kept for provenance.
 MARKET = paths.OPEN_FINANCE / "BCB" / "Egan_et_al_2025_Rep" / "processed" / "market_panel_with_fees.csv"
 # quarter index MUST match analysis_3.load: q = (anomes//100)*4 + (anomes%100)//3

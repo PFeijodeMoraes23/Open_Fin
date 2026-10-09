@@ -17,7 +17,7 @@ pre-periods that predict the post; τ is the ω,λ-weighted DiD. SE by leave-one
 CAVEAT: the exposure proxy shares lineage with the shift-share (same S1/S2 mapping); this checks a
 different OUTCOME and METHOD, not a fully independent treatment. Small N (≈9 vs 9 states).
 
-Outputs (Drafts/Open_Finance_Debt/analysis/): a6_synthdid_results.md, a6_synthdid.png
+Outputs (Drafts/Open_Fin/Open_Finance_Debt/analysis/): a6_synthdid_results.md, a6_synthdid.png
 
 Usage: python Open_Finance_Debt/analysis_6_synthdid.py
 """
@@ -45,7 +45,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
 PROC = paths.PROCESSED
-OUT = paths.OPEN_FINANCE / "Drafts" / "Open_Finance_Debt" / "analysis"
+OUT = paths.OPEN_FINANCE / "Drafts" / "Open_Fin" / "Open_Finance_Debt" / "analysis"
 TREAT_YEAR = 2021          # OpFin phases launch across 2021
 YEARS = list(range(2013, 2025))   # drop 2012 (SCR coverage), cap at 2024 (income coverage)
 log = logging.getLogger("synthdid")
