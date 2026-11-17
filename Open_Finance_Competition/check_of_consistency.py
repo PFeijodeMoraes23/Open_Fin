@@ -91,6 +91,7 @@ CODE = HERE.parent
 sys.path.insert(0, str(CODE / "Open_Finance_Debt"))
 
 from utils import paths  # noqa: E402
+import net_asof  # noqa: E402
 
 import pandas as pd      # noqa: E402
 
@@ -131,7 +132,7 @@ def _load(name: str) -> pd.DataFrame | None:
             df = pd.read_parquet(p) if ext == ".parquet" else pd.read_csv(p)
             if "date" in df.columns:
                 df["date"] = pd.to_datetime(df["date"], errors="coerce").dt.strftime("%Y-%m-%d")
-            return df
+            return net_asof.finish(name, df, _load)
     return None
 
 

@@ -46,6 +46,7 @@ sys.path.insert(0, str(CODE / "Open_Finance_Debt"))
 
 from utils import paths  # noqa: E402
 from utils.of_shards import atomic_write_outputs  # noqa: E402
+import net_asof  # noqa: E402
 
 import argparse           # noqa: E402
 import logging            # noqa: E402
@@ -106,7 +107,7 @@ def _load(name: str) -> pd.DataFrame:
             df = pd.read_parquet(p) if ext == ".parquet" else pd.read_csv(p)
             if "date" in df.columns:
                 df["date"] = pd.to_datetime(df["date"], errors="coerce").dt.strftime("%Y-%m-%d")
-            return df
+            return net_asof.apply(name, df, log)
     raise FileNotFoundError(f"{name} not found in {PROC}")
 
 
@@ -394,11 +395,11 @@ def export_graphml(edges: pd.DataFrame, nodes: pd.DataFrame) -> list[tuple[str, 
 def run_asserts(edges: pd.DataFrame, pair: pd.DataFrame,
                 em: pd.DataFrame, eq: pd.DataFrame) -> None:
     # VINTAGE PIN - re-pinned 2026-08-29 (sample now ends 2026-07-31; was 240,845).
-    assert len(edges) == 253_319, f"net_edges_week rows {len(edges)} != 253,319"
+    assert len(edges) == net_asof.pins()["edges"], f"net_edges_week rows {len(edges):,} != pin"
     assert int(edges["total"].sum()) == int(pair["total"].sum()), \
         "sum(total) does not reconcile exactly with of_pair_week"
-    assert int(edges["self_loop"].sum()) == 3_009, \
-        f"self-loop rows {int(edges['self_loop'].sum())} != 3,009"
+    assert int(edges["self_loop"].sum()) == net_asof.pins()["self_loop_rows"], \
+        f"self-loop rows {int(edges['self_loop'].sum())} != pin"
 
     id_of = dict(pair.drop_duplicates("transmitter")[["transmitter", "transmitter_id"]]
                  .itertuples(index=False, name=None))

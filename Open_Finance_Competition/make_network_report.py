@@ -45,6 +45,8 @@ sys.path.insert(0, str(CODE / "Open_Finance_Debt"))
 
 from utils import paths  # noqa: E402
 from utils.report_section import update_section  # noqa: E402
+import net_asof  # noqa: E402
+import net_choke_floor  # noqa: E402
 
 import argparse  # noqa: E402
 import ast  # noqa: E402
@@ -177,7 +179,7 @@ def load_table(name: str) -> pd.DataFrame | None:
             ok = d.notna()
             df["date"] = df["date"].astype(str)
             df.loc[ok, "date"] = d[ok].dt.strftime("%Y-%m-%d")
-        return df
+        return net_asof.finish(name, df, load_table, log)
     return None
 
 
@@ -299,7 +301,7 @@ def as_pct(v) -> str:
 # --tex is passed, in the booktabs style the Drafts papers already use. The markdown
 # report stays the source of truth; the .tex files are a convenience for pasting a table
 # into a paper without retyping numbers (retyping is how transcription errors get in).
-TEX_TABLES: list[tuple[str, str, pd.DataFrame, str | None]] = []
+TEX_TABLES: list[tuple[str, str, pd.DataFrame, str | None, dict | None]] = []
 
 
 def _tex_escape(s) -> str:
@@ -322,8 +324,99 @@ def _tex_escape(s) -> str:
 
 
 def register_tex(df: pd.DataFrame, name: str, caption: str,
-                 note: str | None = None) -> None:
-    TEX_TABLES.append((name, caption, df.copy(), note))
+                 note: str | None = None, layout: dict | None = None) -> None:
+    TEX_TABLES.append((name, caption, df.copy(), note, layout))
+
+
+def _tex_layout_tabular(df: pd.DataFrame, layout: dict) -> str:
+    """Paper layout for a wide fragment: full-width ``tabularx`` with panel rows.
+
+    The markdown table repeats grouping columns (window, phase, specification) on every
+    row, which is readable on screen but makes the LaTeX fragment wider than the text
+    block. Under a ``layout`` those columns become panel rows instead, the first
+    remaining column wraps (an ``X`` column), and every other column is a fixed-width,
+    right-aligned paragraph column, so long headers wrap and the table is exactly
+    ``\\linewidth`` wide and therefore centered. Keys:
+
+    - ``panels``: list of levels, outer first. Each level is a dict with ``cols``
+      (grouping columns), ``fmt`` (raw LaTeX template filled with the escaped,
+      relabeled values of ``cols``; ``{letter}`` gives A, B, ...) and optional
+      ``map`` ({col: {value: label}}). Blank cells inherit the value above, so a
+      label printed only on a block's first row still groups the block.
+    - ``width``: width of each numeric column, e.g. ``"1.55cm"``.
+    - ``header``: {column: raw LaTeX header}; unlisted columns are escaped as is.
+    - ``values``: {column: {value: label}} relabeling of body cells.
+    - ``group``: list of (raw LaTeX label, first column, last column) spanning headers.
+    - ``landscape``: True wraps the whole float in ``landscape`` (pdflscape) for the
+      few tables that stay wider than the text block at a legible size.
+
+    Only tables registered with a layout are affected; every other fragment is written
+    byte-for-byte as before.
+    """
+    levels = layout.get("panels", [])
+    pcols = [c for lv in levels for c in lv["cols"]]
+    d = df.copy().astype(object)
+    for c in pcols:
+        d[c] = d[c].replace("", np.nan).ffill()
+    cols = [c for c in df.columns if c not in pcols]
+    vmap = layout.get("values", {})
+    hdr = layout.get("header", {})
+    width = layout.get("width", "1.6cm")
+    n_num = len(cols) - 1
+    # Body labels sit one em in per panel level, and a wrapped label hangs a further
+    # em, so a long covariate name never runs back under the panel heading.
+    spec = (f"@{{}}>{{\\raggedright\\arraybackslash\\leftskip={len(levels)}em"
+            "\\hangindent=1em\\hangafter=1}X"
+            f"*{{{n_num}}}{{>{{\\raggedleft\\arraybackslash}}p{{{width}}}}}@{{}}")
+    lines = [f"\\begin{{tabularx}}{{\\linewidth}}{{{spec}}}", "    \\toprule"]
+    groups = layout.get("group", [])
+    if groups:
+        cells, rules, i = [], [], 0
+        while i < len(cols):
+            g = next((g for g in groups if g[1] == cols[i]), None)
+            if g is None:
+                cells.append("")
+                i += 1
+                continue
+            j = cols.index(g[2])
+            cells.append(f"\\multicolumn{{{j - i + 1}}}{{c}}{{{g[0]}}}")
+            rules.append(f"\\cmidrule(lr){{{i + 1}-{j + 1}}}")
+            i = j + 1
+        lines.append("    " + " & ".join(cells) + r" \\")
+        lines.append("    " + " ".join(rules))
+    heads = [hdr.get(c, _tex_escape(c)) for c in cols]
+    heads[0] = f"\\multicolumn{{1}}{{@{{}}l}}{{{heads[0]}}}"   # header not indented
+    lines.append("    " + " & ".join(heads) + r" \\")
+    lines.append("    \\midrule")
+    ncol = len(cols)
+    prev: list = [None] * len(levels)
+    letters = iter("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+    for _, row in d.iterrows():
+        for k, lv in enumerate(levels):
+            key = tuple(row[c] for c in lv["cols"])
+            if key == prev[k]:
+                continue
+            prev[k] = key
+            for kk in range(k + 1, len(levels)):
+                prev[kk] = None
+            if lv.get("strict"):
+                # strict level: every value must be mapped, and the labels are raw LaTeX
+                miss = [row[c] for c in lv["cols"] if row[c] not in lv["map"].get(c, {})]
+                if miss:
+                    raise KeyError(f"unmapped panel label(s) {miss!r} in strict layout")
+                vals = {c: lv["map"][c][row[c]] for c in lv["cols"]}
+            else:
+                vals = {c: _tex_escape(lv.get("map", {}).get(c, {}).get(row[c], row[c]))
+                        for c in lv["cols"]}
+            if k == 0 and lines[-1] != "    \\midrule":
+                lines.append("    \\addlinespace")
+            label = lv["fmt"].format(**vals, letter=next(letters) if k == 0 else "")
+            ind = "\\quad " * k
+            lines.append(f"    \\multicolumn{{{ncol}}}{{@{{}}l}}{{{ind}{label}}} \\\\")
+        cells = [_tex_escape(vmap.get(c, {}).get(row[c], row[c])) for c in cols]
+        lines.append("    " + " & ".join(cells) + r" \\")
+    lines += ["    \\bottomrule", "\\end{tabularx}"]
+    return "\n".join(lines) + "\n"
 
 
 def write_tex_tables(out_dir: Path) -> int:
@@ -332,17 +425,24 @@ def write_tex_tables(out_dir: Path) -> int:
     A table registered with a ``note`` is wrapped in ``threeparttable`` and closes on a
     ``tablenotes`` block, in the form the Drafts papers already use; the paper preamble
     then needs ``\\usepackage{threeparttable}``. A table without one is written exactly
-    as before, so adding a note to one table never moves a byte in another.
+    as before, so adding a note to one table never moves a byte in another. A table
+    registered with a ``layout`` is typeset by `_tex_layout_tabular` and needs
+    ``\\usepackage{tabularx}`` as well.
     """
     if not TEX_TABLES:
         return 0
     out_dir.mkdir(parents=True, exist_ok=True)
-    for name, caption, df, note in TEX_TABLES:
+    for name, caption, df, note, layout in TEX_TABLES:
         ncol = len(df.columns)
         align = "l" + "r" * (ncol - 1)
         head = " & ".join(rf"\textbf{{{_tex_escape(c)}}}" for c in df.columns)
         body = "\n".join("    " + " & ".join(_tex_escape(v) for v in row) + r" \\"
                          for row in df.astype(object).values)
+        tabular = (f"\\begin{{tabular}}{{{align}}}\n    \\toprule\n"
+                   f"    {head} \\\\\n    \\midrule\n{body}\n    \\bottomrule\n"
+                   "\\end{tabular}\n")
+        if layout:
+            tabular = _tex_layout_tabular(df, layout)
         tpt_open = tpt_close = ""
         if note:
             tpt_open = "\\begin{threeparttable}\n"
@@ -358,10 +458,11 @@ def write_tex_tables(out_dir: Path) -> int:
             f"{tpt_open}"
             f"\\caption{{{_tex_escape(caption)}}}\n"
             f"\\label{{tab:{name}}}\n"
-            f"\\begin{{tabular}}{{{align}}}\n    \\toprule\n"
-            f"    {head} \\\\\n    \\midrule\n{body}\n    \\bottomrule\n"
-            f"\\end{{tabular}}\n{tpt_close}\\end{{table}}\n"
+            f"{tabular}{tpt_close}\\end{{table}}\n"
         )
+        if layout and layout.get("landscape"):
+            pre, _, rest = tex.partition("\\begin{table}")
+            tex = f"{pre}\\begin{{landscape}}\n\\begin{{table}}{rest}\\end{{landscape}}\n"
         (out_dir / f"{name}.tex").write_text(tex, encoding="utf-8")
     log.info("wrote %d LaTeX table fragment(s) -> %s", len(TEX_TABLES), out_dir)
     return len(TEX_TABLES)
@@ -389,11 +490,12 @@ def _numparse_hazard(df: pd.DataFrame) -> tuple[str, str] | None:
 
 
 def md_table(df: pd.DataFrame,
-             tex: tuple[str, str] | tuple[str, str, str] | None = None) -> str:
+             tex: tuple | None = None) -> str:
     """Markdown table; with ``tex=(name, caption)`` also queue a .tex fragment.
 
-    A third element, ``tex=(name, caption, note)``, gives the fragment a table note
-    (see `write_tex_tables`); the markdown table is the same either way.
+    A third element, ``tex=(name, caption, note)``, gives the fragment a table note,
+    and a fourth, ``tex=(name, caption, note, layout)``, a paper layout (see
+    `write_tex_tables`); the markdown table is the same either way.
 
     Refuses frames whose cells are already formatted numbers: `to_markdown` re-parses
     them and the damage shows up only in the rendered document (see `md_table_fixed`),
@@ -412,7 +514,7 @@ def md_table(df: pd.DataFrame,
 
 
 def md_table_fixed(df: pd.DataFrame,
-                   tex: tuple[str, str] | tuple[str, str, str] | None = None) -> str:
+                   tex: tuple | None = None) -> str:
     """Markdown table whose cells are already formatted strings, printed verbatim.
 
     `to_markdown` hands the frame to tabulate, which re-parses anything that looks like a
@@ -1391,6 +1493,7 @@ def sec1_quality(T: dict) -> str:
                 f"{n_pairs:,} realized directed pairs, {fmt_big(d['total'].sum())} calls "
                 "(raw)."
             )
+        _register_sample_summary(ew, tcol, rcol, T.get("net_quality_pair_coverage"))
         if tcol and rcol:
             sl = ew[ew[tcol] == ew[rcol]]
             if len(sl):
@@ -1944,6 +2047,8 @@ def sec5_concentration(T: dict, name_map: dict) -> str:
                     "merely large for the transmitter:"
                 )
                 parts.append(md_table(tbl))
+                if {"phase", "w_adj", "choke_flag"} <= set(dep.columns):
+                    _register_choke_edges(dep, qlast, name_map)
 
                 cnt = (ch.groupby(["phase", tcol])[rcol].nunique()
                        .sort_values(ascending=False).head(10).reset_index())
@@ -1975,13 +2080,42 @@ STRATEGY_ORDER = ["out_strength", "total_strength", "pagerank_send", "core_first
 # a property of net_3_structure's removal curves, so change the two together).
 REMOVAL_SUMMARY_NOTE = (
     "Institutions are removed one at a time in an order computed once on the intact "
-    "graph. Removing an institution deletes every edge it sends or receives. At risk "
-    "is the share of adjusted call volume on edges that touch a removed institution. "
-    "k to halve volume is the smallest number of removals that leaves less than half "
-    "of the volume. AUC GWCC is the mean share of surviving institutions in the giant "
-    "weakly connected component (GWCC) across all removal depths. Random is the mean "
-    "over 100 seeded random orders. The curves measure exposure and do not simulate "
-    "failure, because API calls are not relayed through intermediaries.")
+    "graph. Removing an institution deletes every edge it sends or receives. Volume at "
+    "risk is the share of adjusted call volume on edges that touch a removed "
+    "institution, cumulative in k. Removals to halve volume is the smallest number of "
+    "removals that leaves less than half of the volume, and a dash marks that no depth "
+    "reaches it. AUC of GWCC share is the area under the curve, the mean share of "
+    "surviving institutions in the giant weakly connected component (GWCC) across all "
+    "removal depths. Receivers hit counts surviving receivers left with less than half "
+    "of their intact inflow. Random is the mean over 100 seeded random orders. The "
+    "curves measure exposure and do not simulate failure, because application "
+    "programming interface (API) calls are not relayed through intermediaries.")
+# Paper layout of the same fragment (`_tex_layout_tabular`): window and phase become
+# panel rows, and the ranking labels drop report-only references (`pr_send`, section 6).
+STRATEGY_PAPER_LABEL = {
+    "out_strength": "Out-strength",
+    "total_strength": "Total strength",
+    "pagerank_send": "Sending PageRank",
+    "core_first": "Core first",
+    "random": "Random, mean of 100 draws",
+}
+REMOVAL_SUMMARY_LAYOUT = {
+    "panels": [
+        {"cols": ["Window"], "fmt": "\\textit{{Panel {letter}. {Window}}}",
+         "map": {"Window": {"alltime": "All weeks"}}},
+        {"cols": ["Phase"], "fmt": "{Phase}",
+         "map": {"Phase": {"TD": "Transactional data (TD)",
+                           "PI": "Payment initiation (PI)"}}},
+    ],
+    "width": "1.55cm",
+    "header": {"At risk, k=1": "$k=1$", "k=3": "$k=3$", "k=5": "$k=5$",
+               "k to halve volume": "Removals to halve volume",
+               "AUC GWCC": "AUC of GWCC share",
+               "Receivers hit at k=3": "Receivers hit at $k=3$"},
+    "group": [("Volume at risk after $k$ removals", "At risk, k=1", "k=5")],
+    "values": {"Ranked by": {STRATEGY_LABEL[s]: STRATEGY_PAPER_LABEL[s]
+                             for s in STRATEGY_PAPER_LABEL}},
+}
 
 
 def _node_cut_split(T: dict, phase: str, quarter: str, org: str) -> tuple | None:
@@ -2184,7 +2318,7 @@ def _removal_block(T: dict, name_map: dict) -> str:
         parts.append(md_table_fixed(pd.DataFrame(rows), tex=(
             "net_removal_summary",
             f"Node-removal exposure by ranking rule, {qlast} and all-time",
-            REMOVAL_SUMMARY_NOTE)))
+            REMOVAL_SUMMARY_NOTE, REMOVAL_SUMMARY_LAYOUT)))
         # The interesting contrast is that the four targeted rules agree in TD and do
         # NOT agree in PI; both halves are read off the frame rather than asserted.
         tgt = [t for t in STRATEGY_ORDER if t != "random"]
@@ -2257,7 +2391,8 @@ def _removal_block(T: dict, name_map: dict) -> str:
         )
         parts.append(md_table_fixed(pd.DataFrame(det), tex=(
             "net_removal_detail",
-            f"First five node removals by out-strength, {qlast}")))
+            f"First five node removals by out-strength, {qlast}", None,
+            REMOVAL_DETAIL_LAYOUT)))
         sh = c[(c["k"] == 3) & c["recv_majority_hit_share"].notna()] if len(c) else c
         shr = (f" — {as_pct(sh.iloc[0]['recv_majority_hit_share'])} of the receivers "
                "carrying any inflow at all" if len(sh) else "")
@@ -2549,7 +2684,8 @@ def _core_members_block(T: dict, name_map: dict) -> str:
     )
     return lead + "\n\n" + md_table_fixed(tbl, tex=(
         "net_core_members",
-        f"Fitted core–periphery membership, transactional data, {qlast} and all-time"))
+        f"Fitted core–periphery membership, transactional data, {qlast} and all-time",
+        None, CORE_MEMBERS_LAYOUT))
 
 
 def _churn_vs_entry(T: dict) -> str:
@@ -2725,7 +2861,7 @@ def _funnel_vs_growth(T: dict) -> list[str]:
     return [lead, cap, md_table_fixed(pd.DataFrame(rows), tex=(
         "net_funnel_growth",
         "Transactional-data conversion funnel beside entry and densification, by "
-        "quarter."))]
+        "quarter.", None, FUNNEL_GROWTH_LAYOUT))]
 
 
 def sec7_dynamics(T: dict) -> str:
@@ -2996,6 +3132,136 @@ AGGREGATORS = ["KLAVI", "PLUGGY", "BELVO", "QUANTO", "FINNET", "MUEVY", "GOOGLE 
                "INICIADOR", "LINA", "DLOCAL"]
 
 
+CHOKE_EDGES_LAYOUT = {
+    "panels": [{"cols": ["Phase"], "fmt": "\\textit{{Panel {letter}. {Phase}}}"}],
+    "width": "2.0cm",
+    "header": {"Volume (adj)": "Volume, adjusted",
+               "Receiver inflow (adj)": "Receiver inflow, adjusted"},
+}
+
+
+def _register_choke_edges(dep: pd.DataFrame, quarter: str, name_map: dict) -> None:
+    """Paper table `net_choke_edges` (LaTeX only): the md choke table's columns plus the
+    receiver's inflow, restricted to edges above the volume floor of net_choke_floor."""
+    d = net_choke_floor.add_floor(dep[dep["quarter"] == quarter])
+    d = d[(d["transmitter_id"] != d["receiver_id"]) & d["choke_floored"]]
+    d = d.assign(_ph=d["phase"].map({"transactional-data": 0, "payment-initiation": 1})) \
+        .sort_values(["_ph", "w_adj"], ascending=[True, False])
+    raw = net_choke_floor.counts(dep, quarter)
+    log.info("choke edges %s, raw -> floored: %s", quarter, raw.to_dict("index"))
+    df = pd.DataFrame({
+        "Phase": [PHASE_LABEL[v] for v in d["phase"]],
+        "Transmitter": [name_map.get(v, v) for v in d["transmitter_id"]],
+        "Receiver": [name_map.get(v, v) for v in d["receiver_id"]],
+        "Share of inflow": [as_pct(v) for v in d["share_in"]],
+        "Share of outflow": [as_pct(v) for v in d["share_out"]],
+        "Volume (adj)": [fmt_big(v) for v in d["w_adj"]],
+        "Receiver inflow (adj)": [fmt_big(v) for v in d["rx_inflow"]],
+    })
+    floor = f"{net_choke_floor.CHOKE_FLOOR:,.0f}"
+    register_tex(
+        df, "net_choke_edges", f"Choke edges above a volume floor, {quarter}",
+        f"A choke edge carries more than half of its receiver's adjusted inflow in the "
+        f"quarter. Edges whose receiver takes in fewer than {floor} adjusted calls in the "
+        f"quarter are dropped, because a receiver with a handful of calls is trivially "
+        f"dependent on whoever sent them. Share of inflow is the edge's share of the "
+        f"receiver's adjusted inflow, and share of outflow is its share of the transmitter's "
+        f"adjusted outflow. Self pairs are excluded. Payment initiation (PI) volumes are "
+        f"application programming interface (API) calls "
+        f"on initiation journeys, not payments.",
+        CHOKE_EDGES_LAYOUT)
+
+
+SAMPLE_SUMMARY_LAYOUT = {"width": "3.6cm"}
+
+
+def _register_sample_summary(ew: pd.DataFrame, tcol: str | None, rcol: str | None,
+                             cov: pd.DataFrame | None) -> None:
+    """Paper table `net_sample_summary` (LaTeX only), from the same frame as the section-1
+    bullets. Transmitter and receiver counts are OBSERVED (Q8, 2026-11-16). Pair counts
+    are the bullets' realized directed pairs, which include self pairs, as do the
+    possible-pair denominators; the continuity shares come from net_quality_pair_coverage."""
+    if tcol is None or rcol is None or cov is None:
+        return
+    rows = []
+    for ph in PHASES:
+        d = ew[ew["phase"] == ph]
+        c = cov[cov["phase"] == ph]
+        if d.empty or c.empty:
+            continue
+        c = c.iloc[0]
+        wk = sorted(d["date"].unique())
+        n_pairs = d.drop_duplicates([tcol, rcol]).shape[0]
+        n_self = d.loc[d[tcol] == d[rcol], tcol].nunique()
+        assert n_pairs == int(c["realized_pairs"]), (ph, n_pairs, c["realized_pairs"])
+        rows.append({
+            "Phase": PHASE_LABEL[ph], "First week": wk[0], "Last week": wk[-1],
+            "Weeks": f"{len(wk):,}", "Transmitters": f"{d[tcol].nunique():,}",
+            "Receivers": f"{d[rcol].nunique():,}",
+            "Realized directed pairs, distinct institutions": f"{n_pairs - n_self:,}",
+            "Self pairs": f"{n_self:,}",
+            "Raw calls, billions": f"{d['total'].sum() / 1e9:,.2f}",
+            "Continuous pairs, % of count":
+                f"{100 * c['n_continuous'] / c['realized_pairs']:.1f}",
+            "Continuous pairs, % of volume":
+                f"{100 * c['volume_share_continuous']:.1f}"})
+    if not rows:
+        return
+    # Transposed for the page: eleven columns overflow the text block by 83pt, while one
+    # row per measure and one column per phase fits at a legible size.
+    t = pd.DataFrame(rows).set_index("Phase").T.reset_index().rename(columns={"index": ""})
+    register_tex(
+        t, "net_sample_summary",
+        "The Open Finance Brasil bilateral API-call panel",
+        "One observation is a transmitter, receiver and week. A pair-week without a row "
+        "has zero calls. Realized pairs count distinct institutions, and self pairs, in "
+        "which an institution calls itself, are reported in a separate row. Transmitter "
+        "and receiver counts are observed, that is, institutions in at least one "
+        "pair-week. A continuous pair is active in more than two weeks and in at least 95 "
+        "percent of the weeks between its first and last appearance. Raw calls count "
+        "successful and failed requests together.",
+        SAMPLE_SUMMARY_LAYOUT)
+
+
+BALANCE_TOP_LAYOUT = {
+    "panels": [{"cols": ["Panel"], "fmt": "\\textit{{Panel {letter}. {Panel}}}"}],
+    "width": "2.2cm",
+}
+BALANCE_TOP_NOTE = (
+    "Shares are of adjusted transactional data (TD) call volume over the four latest "
+    "complete quarters, excluding self pairs. Supplies is the share of total outflow, the "
+    "volume an institution serves as transmitter. Consumes is the share of total inflow, "
+    "the volume it pulls as receiver. Out/In divides out-strength by in-strength, so a "
+    "value above one marks a net supplier. Big five comprises Banco do Brasil, Caixa "
+    "Econômica Federal, Itaú Unibanco, Bradesco and Santander Brasil. Aggregators and "
+    "initiators comprises Klavi, Pluggy, Belvo, Quanto, Finnet, Muevy, Google Pay, "
+    "Iniciador, Lina and dLocal.")
+
+
+def _register_balance_top(pos: pd.DataFrame, b5: pd.DataFrame, agg: pd.DataFrame,
+                          window: list[str]) -> None:
+    """Paper table `net_balance_top` (LaTeX only): the md's top-supplier rule extended to
+    ten rows (Panel A), plus the three blocs (Panel B). The md table is untouched."""
+    top = pos[pos["in_adj"] > 0].assign(ratio=pos["out_adj"] / pos["in_adj"]) \
+        .nlargest(10, "out_adj")
+    other = pos[~pos.index.isin(b5.index.union(agg.index))]
+    rows = [("Largest institutions", _trunc_name(r["name"]), r["out_pct"], r["in_pct"],
+             r["ratio"]) for _, r in top.iterrows()]
+    for label, g in (("Big five", b5), ("Aggregators and initiators", agg),
+                     ("All other", other)):
+        rows.append(("Blocs", label, g["out_pct"].sum(), g["in_pct"].sum(),
+                     g["out_adj"].sum() / g["in_adj"].sum()))
+    df = pd.DataFrame(rows, columns=["Panel", "Institution or bloc",
+                                     "Supplies, % of outflow", "Consumes, % of inflow",
+                                     "Out/In"])
+    for c in df.columns[2:]:
+        df[c] = df[c].map(lambda v: f"{v:.2f}")
+    register_tex(df, "net_balance_top",
+                 "Customer-data supply and consumption by institution and bloc, "
+                 f"transactional data, {window[0]} to {window[-1]}",
+                 BALANCE_TOP_NOTE, BALANCE_TOP_LAYOUT)
+
+
 def _window_positions(T: dict, phase: str, window: list[str]) -> pd.DataFrame:
     """Per-institution out/in adjusted strength over a quarter window (self-loops out)."""
     eq = T.get("net_edges_quarter")
@@ -3085,6 +3351,7 @@ def sec9_position(T: dict, name_map: dict) -> str:
         f"consumption position by construction: these firms hold no deposit base to "
         f"share. Their share of transactional-data inflow has risen monotonically across "
         f"the sample, the cleanest single trend in this data.")
+    _register_balance_top(pos, b5, agg, window)
 
     # role specialization on RAW presence (an all-failed week is still a relationship)
     d_all = eq[(eq["phase"] == ph) & (eq["quarter"] != "alltime")]
@@ -3541,7 +3808,8 @@ def _s10_deposits(res: pd.DataFrame | None) -> list[str]:
             "statement about deposits is available here at all."
         )
     return [lead, md_table_fixed(tbl, tex=("net_outcomes_deposits",
-            "Network position and deposits: specification ladder"))]
+            "Network position and deposits: specification ladder", None,
+            OUTCOMES_LAYOUT))]
 
 
 def _s10_spreads(res: pd.DataFrame | None) -> list[str]:
@@ -3588,7 +3856,8 @@ def _s10_spreads(res: pd.DataFrame | None) -> list[str]:
             "is no."
         )
     out.append(md_table_fixed(full, tex=("net_outcomes_spreads_full",
-        "Network position and time-deposit spreads, full panel (pp per SD)")))
+        "Network position and time-deposit spreads, full panel (pp per SD)", None,
+        OUTCOMES_LAYOUT)))
     dep = _ladder(res, "spread_ann_a4", SPREAD_DEPTAKERS, pp=True)
     if dep is None:
         return out
@@ -3614,7 +3883,8 @@ def _s10_spreads(res: pd.DataFrame | None) -> list[str]:
             "actually carry the variation."
         )
     out += [lead, md_table_fixed(dep, tex=("net_outcomes_spreads_deptakers",
-        "Network position and spreads, deposit-taking subsample (descriptive)"))]
+        "Network position and spreads, deposit-taking subsample (descriptive)", None,
+        OUTCOMES_LAYOUT))]
     return out
 
 
@@ -3646,7 +3916,10 @@ def _s10_fragility(res: pd.DataFrame | None) -> list[str]:
     lead += (". The row to read is the first one; the rest are there so the reader can "
              "see how little it takes to move it.")
     return [lead, md_table_fixed(tbl, tex=("net_outcomes_fragility",
-            "Fragility of the pooled spread coefficient across samples"))]
+            "Fragility of the pooled spread coefficient across samples",
+            "CDI is the interbank deposit certificate rate, and CDB is a bank deposit "
+            "certificate.",
+            OUTCOMES_LAYOUT))]
 
 
 def _s10_horserace(res: pd.DataFrame | None) -> list[str]:
@@ -3676,7 +3949,7 @@ def _s10_horserace(res: pd.DataFrame | None) -> list[str]:
     ]
     out.append(md_table_fixed(tbl, tex=("net_outcomes_horserace",
                "Exposure versus a big-five indicator: why the gradient is not "
-               "identified as a dose")))
+               "identified as a dose", None, OUTCOMES_LAYOUT)))
     body = ""
     if None not in (b1, pb1, b2, p2, pb2, bb, pbb):
         body += (
@@ -3953,6 +4226,125 @@ GRAV_EXTENSIVE_NOTE = (
     "to one on a binary covariate. Continuous covariates are standardized. Under "
     "transmitter and receiver fixed effects (FE), node attributes are absorbed and "
     "only dyad covariates are identified.")
+# Paper layout of the extensive-margin fragment (`_tex_layout_tabular`): each
+# specification becomes a panel row carrying its N, and headers wrap.
+GRAV_EXTENSIVE_LAYOUT = {
+    "panels": [
+        {"cols": ["Spec", "N"],
+         "fmt": "\\textit{{Panel {letter}. {Spec}, $N=$ {N} dyads}}",
+         "map": {"Spec": {
+             "LPM, transmitter + receiver FE (headline)":
+                 "LPM with transmitter and receiver FE (headline)",
+             "LPM + FE, complete-case dyads":
+                 "LPM with transmitter and receiver FE, complete-case dyads",
+             "LPM, no FE (node attributes enter directly)":
+                 "LPM without FE, node attributes enter directly"}}},
+    ],
+    "width": "1.65cm",
+    "header": {"b": "Coefficient", "SE (2-way)": "SE, two-way",
+               "SE (1-way)": "SE, one-way", "p": "$p$-value",
+               "p (wild boot)": "Bootstrap $p$-value", "support": "Support"},
+}
+
+
+def _grav_layout(spec_map: dict, unit: str = "") -> dict:
+    """GRAV_EXTENSIVE_LAYOUT for another gravity fragment: its own specification labels,
+    and the unit after N only where it is a dyad (entry-hazard rows are dyad-quarters)."""
+    return {"panels": [{"cols": ["Spec", "N"],
+                        "fmt": "\\textit{{Panel {letter}. {Spec}, $N=$ {N}" + unit + "}}",
+                        "map": {"Spec": spec_map}}],
+            "width": "1.65cm", "header": GRAV_EXTENSIVE_LAYOUT["header"]}
+
+
+GRAV_VOLUME_LAYOUT = _grav_layout({
+    "PPML, adjusted volume, tx + rx FE (headline)":
+        "PPML, adjusted volume, transmitter and receiver FE (headline)",
+    "PPML, raw volume (keeps all dyads)": "PPML, raw volume, all dyads kept",
+    "PPML, endogenous raw-mix similarity": "PPML, endogenous raw-mix similarity",
+    "OLS log volume, realized ties only": "OLS on log volume, realized ties only"},
+    " dyads")
+GRAV_PANEL_LAYOUT = _grav_layout({
+    "Entry hazard, quarter FE only": "Entry hazard, quarter FE only",
+    "Entry hazard, + transmitter + receiver FE":
+        "Entry hazard, plus transmitter and receiver FE",
+    "Entry hazard, censored 2023Q1 cohort dropped":
+        "Entry hazard, censored 2023Q1 cohort dropped",
+    "PPML, transmitter x quarter + receiver x quarter FE":
+        "PPML, transmitter by quarter and receiver by quarter FE"})
+GRAV_REFLECT_LAYOUT = _grav_layout({
+    "LPM + FE, plus Louvain co-membership":
+        "LPM with transmitter and receiver FE, plus Louvain co-membership",
+    "Entry hazard, plus Louvain co-membership":
+        "Entry hazard, plus Louvain co-membership"})
+PI_GRAVITY_LAYOUT = _grav_layout({
+    "PI: link exists (LPM, two-way FE)":
+        "PI, link exists: LPM with transmitter and receiver FE",
+    "PI: volume given a link (PPML, two-way FE)":
+        "PI, volume given a link: PPML with transmitter and receiver FE",
+    "TD: link exists (LPM, two-way FE)":
+        "TD, link exists: LPM with transmitter and receiver FE",
+    "TD: volume given a link (PPML, two-way FE)":
+        "TD, volume given a link: PPML with transmitter and receiver FE"},
+    " dyads")
+# Single-level tables: no panels, only a column width so long headers wrap.
+FUNNEL_GROWTH_LAYOUT = {"width": "2.0cm"}
+CORE_MEMBERS_LAYOUT = {"width": "2.2cm",
+                       "header": {"In-strength (adj)": "In-strength, adjusted",
+                                  "Out-strength (adj)": "Out-strength, adjusted"}}
+GRAV_NODEFIT_LAYOUT = {"width": "2.0cm",
+                       "header": {"corr(actual, predicted)":
+                                      "Correlation, actual and predicted",
+                                  "Mean absolute gap (ties)":
+                                      "Mean absolute gap, partners"}}
+PI_COMPOSITION_LAYOUT = {"width": "1.9cm",
+                         "header": {"Aggregator/initiator bloc": "Aggregators and initiators",
+                                    "Big five (receiving)": "Big five, receiving",
+                                    "Big five (transmitting)": "Big five, transmitting",
+                                    "IP receivers": "Payment institution receivers"}}
+REMOVAL_DETAIL_LAYOUT = {
+    "panels": [{"cols": ["Phase"], "fmt": "\\textit{{Panel {letter}. {Phase}}}",
+                "map": {"Phase": {"TD": "Transactional data (TD)",
+                                  "PI": "Payment initiation (PI)"}}}],
+    "width": "2.3cm"}
+# Wider than the text block at a legible size (Q-L, 2026-11-16): landscape pages.
+# Raw specification text -> paper label (raw LaTeX). Strict: a new specification string
+# raises instead of printing unedited.
+OUTCOMES_SPEC_LABELS = {
+    "×post, cutoff 2021Q3 (main)": "Exposure by post, cutoff 2021Q3 (headline)",
+    "×post, cutoff 2021Q3": "Exposure by post, cutoff 2021Q3",
+    "×post, cutoff 2023Q1": "Exposure by post, cutoff 2023Q1",
+    "B/D interaction (cutoff 2021Q3)":
+        "Brick-and-mortar and digital interaction, cutoff 2021Q3",
+    "B/D interaction, cutoff 2021Q3":
+        "Brick-and-mortar and digital interaction, cutoff 2021Q3",
+    "absolute spread > 1e-6 (drops the CDI-fallback mass)":
+        "Nonzero spreads only, CDI fallback dropped",
+    "conglomerate-quarters with positive deposits":
+        "Conglomerate-quarters with positive deposits",
+    "exposure from first 4 observed quarters":
+        "Exposure from the first four observed quarters",
+    "full panel (headline)": "Full panel (headline)",
+    "full panel, excluding Banco do Brasil": "Full panel, excluding Banco do Brasil",
+    "main, excluding Banco do Brasil": "Headline, excluding Banco do Brasil",
+    "main, on the 2018Q1–2025Q4 window (unbalanced)":
+        "Headline, 2018Q1 to 2025Q4 window, unbalanced",
+    "measured CDB rate in ≥95% of quarters":
+        "Measured CDB rate in at least 95 percent of quarters",
+    "placebo cutoff 2018Q3 (pre-period sample only)":
+        "Placebo cutoff 2018Q3, pre-period sample",
+    "same window, roots complete in all 32 quarters":
+        "Same window, institutions present in all 32 quarters",
+    "the same, plus big-five × post": "Previous row plus big five by post",
+    "within-window, position at t−1": "Within window, position at $t-1$",
+}
+OUTCOMES_LAYOUT = {
+    "panels": [{"cols": ["Spec"], "fmt": "\\textit{{Panel {letter}. {Spec}}}",
+                "map": {"Spec": OUTCOMES_SPEC_LABELS}, "strict": True}],
+    "width": "1.6cm", "landscape": True,
+    "header": {"p": "$p$-value", "p (wild boot)": "Bootstrap $p$-value",
+               "exposed": "Exposed", "eff.": "With variation", "top-1": "Top-1 share",
+               "G*": "$G^{*}$"}}
+PI_STRUCTURE_LAYOUT = {"width": "1.9cm", "landscape": True}
 GRAV_VOLUME_NOTE = (
     "Poisson pseudo-maximum-likelihood (PPML) estimates over the full dyad grid, zeros "
     "included. The outcome is all-time adjusted call volume in millions, and "
@@ -4160,7 +4552,7 @@ def _grav_extensive(res: pd.DataFrame | None) -> list[str]:
         return p + [pending_note("net_7_gravity.py")]
     p.append(md_table_fixed(t, tex=("net_gravity_extensive",
                                     "Extensive margin: does a directed link exist.",
-                                    GRAV_EXTENSIVE_NOTE)))
+                                    GRAV_EXTENSIVE_NOTE, GRAV_EXTENSIVE_LAYOUT)))
     bb_p = _grav_term_scalar(res, "lpm_fe", "td", "both_bank", "pvalue")
     bb_b = _grav_term_scalar(res, "lpm_fe", "td", "both_bank", "p_boot")
     tail = ""
@@ -4193,12 +4585,22 @@ def _grav_volume(res: pd.DataFrame | None) -> list[str]:
         return p + [pending_note("net_7_gravity.py")]
     p.append(md_table_fixed(t, tex=("net_gravity_volume",
                                     "Intensive margin: volume over the dyad grid.",
-                                    GRAV_VOLUME_NOTE)))
+                                    GRAV_VOLUME_NOTE, GRAV_VOLUME_LAYOUT)))
+    # Support and p-values read from the same stored rows the table prints; the
+    # hand-typed "thousands of dyads, p near 0.02" had drifted from the table.
+    sup = [_grav_term_scalar(res, "ppml_fe", "td", t, "n_ones")
+           for t in ("same_tcb", "same_cohort")]
+    pvs = [_grav_term_scalar(res, "ppml_fe", "td", t, "pvalue")
+           for t in ("same_tcb", "same_cohort")]
+    if None in sup or None in pvs:
+        evid = "support and *p*-values as in the headline rows above"
+    else:
+        evid = (f"supported by {sup[0]:,.0f} and {sup[1]:,.0f} dyads, with analytic *p* "
+                f"of {fpv(pvs[0])} and {fpv(pvs[1])}")
     p.append(
         "Here something does survive the fixed effects. Pairs of the **same institution "
         "type** move materially more traffic once connected, and pairs from the **same "
-        "founding cohort** move less - both with support in the thousands of dyads and "
-        "analytic *p* near 0.02. PPML rows carry no bootstrap column: a score bootstrap "
+        f"founding cohort** move less - {evid}. PPML rows carry no bootstrap column: a score bootstrap "
         "for Poisson is out of scope here, so those *p*-values are analytic two-way "
         "clustered and deserve the scepticism the cluster count invites. Read together "
         "with 11.1, the pattern is that similarity does not decide **whether** two "
@@ -4230,7 +4632,8 @@ def _grav_panel(res: pd.DataFrame | None) -> list[str]:
     if t is None:
         return p + [pending_note("net_7_gravity.py")]
     p.append(md_table_fixed(t, tex=("net_gravity_panel",
-                                    "Quarterly entry hazard and densification.")))
+                                    "Quarterly entry hazard and densification.",
+                                    None, GRAV_PANEL_LAYOUT)))
     n_a = _grav_scalar(res, "entry_lpm", "td_atrisk", "nobs")
     n_b = _grav_scalar(res, "entry_lpm_nodefe", "td_atrisk", "nobs")
     same = (n_a is not None and n_b is not None and int(n_a) == int(n_b))
@@ -4288,7 +4691,8 @@ def _grav_reflect(res: pd.DataFrame | None) -> list[str]:
     if t is None:
         return p + [pending_note("net_7_gravity.py")]
     p.append(md_table_fixed(t, tex=("net_gravity_reflect",
-                                    "Louvain co-membership, reported but not a driver.")))
+                                    "Louvain co-membership, reported but not a driver.",
+                                    None, GRAV_REFLECT_LAYOUT)))
     p.append(
         "The rows are shown so the exclusion is auditable rather than merely asserted, "
         "and they also show it was a conservative call: once institution fixed effects "
@@ -4332,12 +4736,21 @@ def _grav_fit(T: dict) -> list[str]:
         # + signs and trailing zeros, and tabulate's numparse strips both.
         p.append(md_table_fixed(pd.DataFrame(rows),
                                 tex=("net_gravity_nodefit",
-                                     "Observable-attribute fit of the node margins.")))
+                                     "Observable-attribute fit of the node margins.",
+                                     None, GRAV_NODEFIT_LAYOUT)))
+        # Read the fit off the frame just printed: corr^2 is the share of variance, and
+        # the hand-typed "about half" had confused a correlation near 0.55 with R^2.
+        rs = [float(r["corr(actual, predicted)"]) for r in rows]
+        gaps = [max(abs(float(r["Largest over-prediction"])),
+                    abs(float(r["Largest under-prediction"]))) for r in rows]
+        fit = (f"Correlations of {' and '.join(f'{x:.2f}' for x in rs)} mean the "
+               f"observables account for about {min(rs) ** 2:.0%} to {max(rs) ** 2:.0%} "
+               "of the variation in who transmits and who receives")
         p.append(
-            "About half the variation in who transmits and who receives, and with heavy "
+            f"{fit}, and with heavy "
             "compression: the fit pulls high-degree institutions down and low-degree ones "
             "up, so the largest hubs and the quietest participants are both mispredicted "
-            "by twenty-odd partners. The fixed-effects specifications reproduce these "
+            f"by up to {max(gaps):.0f} partners. The fixed-effects specifications reproduce these "
             "margins exactly by construction, which is why they cannot serve this purpose "
             "and why the poorly-fitting model is the informative one here.")
     p.append(fig_block(20, "gravity_fit",
@@ -5303,7 +5716,8 @@ def _pi_usage(T: dict, name_map: dict) -> list[str]:
             "never differenced:")
         p.append(md_table_fixed(pd.DataFrame(rows), tex=(
             "net_pi_composition",
-            "Payment-initiation volume shares by institution class and quarter.")))
+            "Payment-initiation volume shares by institution class and quarter.", None,
+            PI_COMPOSITION_LAYOUT)))
 
     n_two = _pi_val(T, "n_pi_two_sided")
     n_act = _pi_val(T, "n_pi_active")
@@ -5480,7 +5894,8 @@ def _pi_structure(T: dict) -> list[str]:
         "the last three are `net_meso_summary_quarter`:")
     p.append(md_table_fixed(pd.DataFrame(rows), tex=(
         "net_pi_structure",
-        "Payment-initiation network structure by quarter (quarterly union graph).")))
+        "Payment-initiation network structure by quarter (quarterly union graph).", None,
+        PI_STRUCTURE_LAYOUT)))
     return p
 
 
@@ -5658,7 +6073,8 @@ def _pi_gravity(T: dict) -> list[str]:
         "p-value:")
     p.append(md_table_fixed(tbl, tex=(
         "net_pi_gravity",
-        "Dyadic gravity, payment initiation beside transactional data (all-time).")))
+        "Dyadic gravity, payment initiation beside transactional data (all-time).", None,
+        PI_GRAVITY_LAYOUT)))
     return p
 
 
@@ -6228,6 +6644,20 @@ def sec15_repro(T: dict) -> str:
     return "\n\n".join(parts)
 
 
+def _payments_drift(T: dict) -> str:
+    """'a in YYYY-MM to b in YYYY-MM': first and last weekly points of the national
+    payment/payments funnel in net_funnel_week, so the sentence follows NET_ASOF."""
+    fw = T.get("net_funnel_week")
+    if fw is None:
+        return "its first to its latest observed level"
+    s = fw[(fw["funnel"] == "payment") & (fw["variant"] == "payments")
+           & fw["rate"].notna()].sort_values("date")
+    if s.empty:
+        return "its first to its latest observed level"
+    a, b = s.iloc[0], s.iloc[-1]
+    return f"{a['rate']:.2f} in {a['date'][:7]} to {b['rate']:.2f} in {b['date'][:7]}"
+
+
 def sec13_methods(T: dict) -> str:
     """Definitions, formulas and implementation notes for every metric in the report.
 
@@ -6589,8 +7019,8 @@ def sec13_methods(T: dict) -> str:
         "institution*. $G^{*}$ is the **Carter–Schnepel–Steigerwald effective number of "
         "clusters**, $G^{*} = \\left(\\sum_g w_g\\right)^{2} / \\sum_g w_g^{2}$ with "
         "$w_g$ that same per-cluster sum of squares — the cluster count the asymptotics "
-        "actually see, as opposed to the nominal one. A `cut21` spread row estimated on "
-        "788 nominal clusters has $G^{*} \\approx 1.8$. Alongside them, `exposed` "
+        "actually see, as opposed to the nominal one. Section 10 opens with both counts "
+        "for the headline `cut21` spread row. Alongside them, `exposed` "
         "counts conglomerates with positive exposure in the estimation sample and "
         "`eff.` counts how many of those have within-entity variation in the term being "
         "estimated; an exposed conglomerate first observed after the cutoff has none, "
@@ -6866,9 +7296,10 @@ def sec13_methods(T: dict) -> str:
         "fits better than another, and the first-difference AR(1) coefficient sits "
         "between $-0.17$ and $+0.02$ rather than near the $-0.5$ a one-week swap would "
         "imply. What does discriminate is the level of aggregation, which is a property "
-        "of the filter and not of the calendar: no national weekly rate exceeds 1, "
-        "0.52% of institution-weeks do, and the single bilateral pair-week ever probed "
-        "came back at 1.55.",
+        "of the filter and not of the calendar: no national weekly rate exceeds 1, a "
+        "fraction of institution-weeks do (section 1 gives the live count; the 95 above "
+        "is the 2026-08-27 count), and the single bilateral pair-week ever probed came "
+        "back at 1.55.",
         "**What produces the mismatch, in three named cases.** UNICRED's 79.85 in the "
         "week of 2024-06-07 coincides with a fortyfold jump in its own API volume (152k "
         "to 5,175,130) — a bulk onboarding or consent migration, in which granted "
@@ -6895,8 +7326,8 @@ def sec13_methods(T: dict) -> str:
         "because a consent authorised in the customer's browser emits no endpoint call, "
         "so they are structurally unverifiable and are read as the dashboard's own "
         "statement rather than as a measured quantity. Nothing enforces the ceiling "
-        "either: the national `payment/payments` rate has drifted from 0.22 in 2023-06 "
-        "to 0.89 in 2026-07, so more institutions will cross 1 as it rises and the "
+        "either: the national `payment/payments` rate has drifted from "
+        f"{_payments_drift(T)}, so more institutions will cross 1 as it rises and the "
         "count of flagged rows is expected to grow at each refresh rather than to stay "
         "where section 1 currently finds it.",
         _funnel_usage_para(T),
@@ -6992,8 +7423,8 @@ def sec14_caveats(T: dict) -> str:
         "cost, vendor choice and aggregator intermediation are all invisible to the "
         "dashboard and all plausible matching margins.")
     parts.append(
-        "- **The dyad panel starts after the rollout** — it begins 2023-01, eighteen "
-        "months after phase-2 sharing opened, so entry timing is *connection* timing and "
+        "- **The dyad panel starts after the rollout** — it begins 2023-01, about seventeen "
+        "months after phase-2 sharing opened on 2021-08-13, so entry timing is *connection* timing and "
         "the first observed quarter is left-censored rather than a true cohort.")
     parts.append(
         "- **Two section-11 specifications identify off a subset** — the adjusted-volume "

@@ -79,6 +79,7 @@ sys.path.insert(0, str(CODE / "Open_Finance_Debt"))
 
 from utils import paths  # noqa: E402
 from utils.of_shards import atomic_write_outputs  # noqa: E402
+import net_asof  # noqa: E402
 
 import argparse  # noqa: E402
 import json  # noqa: E402
@@ -154,7 +155,7 @@ def _load(name: str) -> pd.DataFrame:
             for c in ("date", "first_date", "last_date"):
                 if c in df.columns:
                     df[c] = pd.to_datetime(df[c], errors="coerce").dt.strftime("%Y-%m-%d")
-            return df
+            return net_asof.apply(name, df, log)
     log.error("required panel %s missing from %s", name, PROC)
     raise SystemExit(2)
 
@@ -174,7 +175,7 @@ def _load_opt(name: str) -> pd.DataFrame | None:
             for c in ("date", "first_date", "last_date"):
                 if c in df.columns:
                     df[c] = pd.to_datetime(df[c], errors="coerce").dt.strftime("%Y-%m-%d")
-            return df
+            return net_asof.apply(name, df, log)
     log.info("optional panel %s absent - its derived outputs are not built", name)
     return None
 
@@ -298,8 +299,8 @@ def pair_coverage(pair: pd.DataFrame, pt: pd.DataFrame,
     # 2026-06-26 to 2026-07-31: TD 1,943 -> 1,964 (+21) and PI 3,105 -> 3,204 (+99)
     # new relationships in five weeks, plus a 90th active TD transmitter and a 56th
     # active PI receiver (one of the five rostered-but-silent initiators started).
-    _assert(got == {"transactional-data": 1964, "payment-initiation": 3204},
-            "realized pairs == TD 1,964 / PI 3,204")
+    _assert(got == net_asof.pins()["realized"],
+            f"realized pairs == {net_asof.pins()['realized']}")
     gotp = dict(zip(cov["phase"], cov["possible_pairs"]))
     _assert(gotp == {"transactional-data": 4094, "payment-initiation": 9000},
             "possible pairs == TD 4,094 / PI 9,000")
@@ -478,8 +479,8 @@ def self_loop_audit(pair: pd.DataFrame, pt: pd.DataFrame) -> None:
     # The two spot-check anchors below are NOT vintage pins - they assert specific
     # historical cells and must keep holding; if one fires, the dashboard restated
     # history and that is a real finding, not a number to update.
-    _assert(len(sl) == 3009, "self-loop rows == 3,009")
-    _assert(n_pairs == 60, "self-loop pairs == 60")
+    _assert(len(sl) == net_asof.pins()["self_loop_rows"], f"self-loop rows == {len(sl):,}")
+    _assert(n_pairs == net_asof.pins()["self_loop_pairs"], f"self-loop pairs == {n_pairs}")
     log.info("self-loops: %d rows, %d pairs, %.3f%% of total volume — kept+flagged in "
              "stored panels, EXCLUDED from all graph metrics/figures", len(sl), n_pairs,
              share)
@@ -502,7 +503,8 @@ def self_loop_audit(pair: pd.DataFrame, pt: pd.DataFrame) -> None:
     # VINTAGE PIN - re-pinned 2026-08-29 (was 90.66 on the 2026-06-26 sample). The
     # top-100 share FELL to 90.04 as five weeks added 120 new relationships, i.e.
     # the tail grew faster than the head: mild deconcentration, not a data error.
-    _assert(abs(top100 - 90.04) < 0.05, f"top-100 pairs = {top100:.2f}% of volume (90.04)")
+    _assert(abs(top100 - net_asof.pins()["top100"]) < 0.05,
+            f"top-100 pairs = {top100:.2f}% of volume ({net_asof.pins()['top100']})")
 
 
 # ---------------------------------------------------------------------------
@@ -888,7 +890,7 @@ def main() -> None:
     _setup_logging()
 
     pair = _load("of_pair_week")
-    pt = _load("of_pair_totals")
+    pt = (net_asof.pair_totals(pair) if net_asof.NET_ASOF else _load("of_pair_totals"))
     org = _load("of_org_week")
     status = _load("of_org_status_week")
     tensor = _load("of_org_endpoint_week")
