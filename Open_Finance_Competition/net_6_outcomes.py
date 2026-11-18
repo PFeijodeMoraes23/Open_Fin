@@ -225,7 +225,7 @@ def build_outcomes() -> pd.DataFrame:
     """Egan deposits_panel -> one row per (cnpj_root, q), 2013Q1-2025Q4."""
     cols = ["CodConglomeradoPrudencial", "CNPJ_Lider", "CODMUN_IBGE", "Year", "Quarter",
             "Source", "total_deposits", "dep_a1", "dep_a4", "rate_a1", "rate_a4",
-            "spread_ann_a1", "spread_ann_a4"]
+            "spread_ann_a1", "spread_ann_a4", "rate_a4_src", "rate_a4_carried"]
     d = pd.read_csv(DEPOSITS, usecols=cols,
                     dtype={"CodConglomeradoPrudencial": str, "CNPJ_Lider": str,
                            "CODMUN_IBGE": str})
@@ -234,7 +234,8 @@ def build_outcomes() -> pd.DataFrame:
              int(d["Year"].min()), int(d["Year"].max()))
 
     key = ["CodConglomeradoPrudencial", "Year", "Quarter"]
-    for col in ("Source", "CNPJ_Lider", "total_deposits", "rate_a4", "spread_ann_a4"):
+    for col in ("Source", "CNPJ_Lider", "total_deposits", "rate_a4", "spread_ann_a4",
+                "rate_a4_src", "rate_a4_carried"):
         nu = d.groupby(key, dropna=False)[col].nunique(dropna=False)
         n_bad = int((nu > 1).sum())
         if n_bad:
@@ -252,6 +253,8 @@ def build_outcomes() -> pd.DataFrame:
                rate_a1=("rate_a1", "first"), rate_a4=("rate_a4", "first"),
                spread_ann_a1=("spread_ann_a1", "first"),
                spread_ann_a4=("spread_ann_a4", "first"),
+               rate_a4_src=("rate_a4_src", "first"),
+               rate_a4_carried=("rate_a4_carried", "first"),
                source=("Source", "first"), cnpj_lider=("CNPJ_Lider", "first"),
                n_munis=("CODMUN_IBGE", "size")))
     ratio = (g1[["dep_a1", "dep_a4"]].sum(axis=1)
@@ -299,10 +302,15 @@ def build_outcomes() -> pd.DataFrame:
                year=("Year", "first"), quarter=("Quarter", "first"),
                total_deposits=("total_deposits", "first"),
                dep_a1=("dep_a1", "sum"), dep_a4=("dep_a4", "sum"),
-               rate_a1=("rate_a1", "first"), rate_a4=("rate_a4", "first"),
-               spread_ann_a1=("spread_ann_a1", "first"),
-               spread_ann_a4=("spread_ann_a4", "first"),
                source=("source", "first"), n_munis=("n_munis", "sum")))
+    # Rates, spreads and their source from the DOMINANT code even when they are missing:
+    # GroupBy.first() skips NaN, so a dominant code without a measured rate would
+    # silently borrow the smaller code's rate (C2, 2026-11-18). drop_duplicates keeps
+    # the first row of the deposit-sorted frame, NaN included.
+    dom = (g1.drop_duplicates(["cnpj_root", "q"], keep="first")
+           [["cnpj_root", "q", "rate_a1", "rate_a4", "spread_ann_a1", "spread_ann_a4",
+             "rate_a4_src", "rate_a4_carried"]])
+    g2 = g2.merge(dom, on=["cnpj_root", "q"], how="left", validate="one_to_one")
     g2["src_ifdata"] = (g2["source"] == "IFDATA").astype(int)
     g2 = g2.drop(columns=["source"])
 
@@ -432,9 +440,12 @@ def build_exposure(pos: pd.DataFrame) -> pd.DataFrame:
 
 # --------------------------------------------------------------------------- panel
 # Stored schema of net_outcome_panel (contract with make_network_report).
+# Measured routes of rate_a4 in the thesis deposit panel (panel_cosif_calibrate.py
+# header): statement line, benchmarked strip, imputed strip, 2025 leaf.
+MEASURED_SRC = ("statement", "benchmarked", "imputed", "leaf")
 PANEL_COLS = ["cnpj_root", "cod_conglom_prud", "year", "quarter", "q", "src_ifdata",
               "n_munis", "total_deposits", "has_deposits", "log_dep", "dep_growth",
-              "rate_a1", "rate_a4",
+              "rate_a1", "rate_a4", "rate_a4_src", "rate_a4_carried",
               "spread_ann_a1", "spread_ann_a4", "net_in_share", "net_out_share",
               "dep_hhi_in", "is_core", "pr_recv", "expo_in", "expo_in_z",
               "expo_in_first4_z", "bank_type", "has_of", "n_orgs", "log_total_assets",
@@ -739,9 +750,13 @@ def spec_ladder(p: pd.DataFrame) -> list[dict]:
     d["big5_post"] = d["cnpj_root"].isin(BIG5_ROOTS).astype(float) * d["post21"]
 
     dep = d[d["has_deposits"] == 1]
-    zero_tol = 1e-6
-    meas_share = (d.assign(_m=(d["spread_ann_a4"].abs() > zero_tol).astype(float))
-                  .groupby("cnpj_root")["_m"].mean())
+    # Screens on the SOURCE of the time-deposit rate (C2, 2026-11-18), replacing the
+    # |spread| > 1e-6 screens written for the thesis panel's old CDI fill. Measured is one
+    # of the four measured routes of panel_cosif_calibrate.py; carried rows
+    # (rate_a4_carried == 1) and missing ones (NaN spread) are not measured.
+    measured = (d["rate_a4_src"].isin(MEASURED_SRC)
+                & d["spread_ann_a4"].notna()).astype(float)
+    meas_share = measured.groupby(d["cnpj_root"]).mean()
     meas_roots = set(meas_share[meas_share > 0.95].index)
 
     for ycol, block in LADDER_OUTCOMES + SECONDARY:
@@ -785,7 +800,7 @@ def spec_ladder(p: pd.DataFrame) -> list[dict]:
                  {"tp21": "expo_in_z x post2021Q3 (B baseline)",
                   "tpD": "expo_in_z x post2021Q3 x D (extra, digital)",
                   "dpost": "D x post2021Q3 (digital level shift)"}, ["tp21", "tpD"]),
-                ("cut21", "spread_gt_1e6", d[d["spread_ann_a4"].abs() > zero_tol],
+                ("cut21", "measured_only", d[measured == 1],
                  ["tp21"], {"tp21": "expo_in_z x post2021Q3"}, ["tp21"]),
                 ("cut21", "measured_ge95", d[d["cnpj_root"].isin(meas_roots)], ["tp21"],
                  {"tp21": "expo_in_z x post2021Q3"}, ["tp21"]),
@@ -913,7 +928,20 @@ def entry_crosstab(attrs: pd.DataFrame) -> pd.DataFrame:
 
 
 # --------------------------------------------------------------------------- checks
+def _check_spread_sources(p: pd.DataFrame) -> None:
+    """No spread within 1e-6 of zero unless its rate is measured (C2 acceptance)."""
+    near0 = p["spread_ann_a4"].abs() <= 1e-6
+    bad = near0 & ~p["rate_a4_src"].isin(MEASURED_SRC)
+    assert not bad.any(), f"{int(bad.sum())} near-zero spreads with a non-measured rate"
+    log.info("spread sources: measured %d, carried %d, missing %d root-quarters; "
+             "near-zero spreads %d, all measured",
+             int((p["rate_a4_src"].isin(MEASURED_SRC) & p["spread_ann_a4"].notna()).sum()),
+             int((p["rate_a4_carried"] == 1).sum()), int(p["spread_ann_a4"].isna().sum()),
+             int(near0.sum()))
+
+
 def run_checks(p: pd.DataFrame, res: pd.DataFrame, min_exposed: int) -> None:
+    _check_spread_sources(p)
     # Quarter-index convention, pinned to a known label<->index pair. An off-by-one
     # re-derivation of _qidx (e.g. (anomes%100 - 1)//3, or a 1-based quarter) shifts
     # CUT21 and every event-study window by a quarter and fails NO other assertion here.

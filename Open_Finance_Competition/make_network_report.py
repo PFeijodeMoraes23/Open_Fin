@@ -114,6 +114,9 @@ KNOWN_TABLES: dict[str, tuple[str, str]] = {
     "net_node_attrs": ("org", "net_5_attributes.py"),
     "net_node_attrs_matchlog": ("match route", "net_5_attributes.py"),
     "net_outcome_panel": ("conglomerate × quarter", "net_6_outcomes.py"),
+    "net_dyad_overlap": ("phase × transmitter × receiver", "net_9_overlap.py"),
+    "net_gravity_overlap_results":
+        ("block × spec × sample × term", "net_7b_gravity_overlap.py"),
     "net_outcome_results":
         ("block × spec × outcome × sample × term", "net_6_outcomes.py"),
     "net_outcome_entry": ("founding cohort × OF-connection cohort", "net_6_outcomes.py"),
@@ -319,7 +322,7 @@ def _tex_escape(s) -> str:
                  ("→", r"$\rightarrow$"), ("×", r"$\times$"), ("−", "-"), ("–", "--"),
                  ("—", "---"), ("≥", r"$\geq$"), ("≤", r"$\leq$"), ("≈", r"$\approx$"),
                  ("α", r"$\alpha$"), ("β", r"$\beta$"), ("Δ", r"$\Delta$"),
-                 ("·", r"$\cdot$"), ("…", r"\ldots"), ("’", "'"), ("“", "``"),
+                 ("·", r"$\cdot$"), ("…", r"\ldots"), ("†", r"$^{\dagger}$"), ("²", r"$^{2}$"), ("’", "'"), ("“", "``"),
                  ("”", "''")):
         s = s.replace(a, b)
     return s
@@ -1042,6 +1045,8 @@ def _open_data_note(ss: pd.DataFrame | None) -> str:
         if len(od):
             n_srv = int((od["role"] == "server").sum())
             n_cli = int((od["role"] == "client").sum())
+            register_number("net.qual.success.od.server_orgweeks", n_srv, "count", "md L40")
+            register_number("net.qual.success.od.client_orgweeks", n_cli, "count", "md L40")
     s += (" It is measured here because the success adjustment is taken across the whole "
           "dashboard, and it appears nowhere else in this report for exactly the reason "
           "it has no counterparty")
@@ -1228,6 +1233,13 @@ def _funnel_para(T: dict) -> str:
     if st is None:
         return s + "\n\n" + pending_note("net_1_quality.py")
 
+    for _fk, _v in st.items():
+        _k = "net.qual.funnel." + "_".join(str(x) for x in _fk).replace("-", "_")
+        register_number(f"{_k}.weeks", int(_v["n"]), "count", "md L34")
+        register_number(f"{_k}.first_date", str(_v["d0"]), "date", "md L34")
+        for _nm in ("r0", "r1", "lo", "hi"):
+            register_number(f"{_k}.{ {'r0': 'first', 'r1': 'last', 'lo': 'min', 'hi': 'max'}[_nm] }",
+                            float(_v[_nm]), "real", "md L34")
     spans = "; ".join(
         f"{FUNNEL_NAME[k]} {v['n']} weeks from {v['d0']}, {v['r0']:.3f} → "
         f"{v['r1']:.3f} (weekly range {v['lo']:.3f}–{v['hi']:.3f})"
@@ -1250,6 +1262,12 @@ def _funnel_para(T: dict) -> str:
     qs = _funnel_quarter_span(T, "payment", "payments")
     if pk is not None and pk["r0"] > 0:
         if qs is not None and qs["r0"] > 0:
+            _k = "net.qual.funnel.payment_payments.quarterly"
+            register_number(f"{_k}.first", float(qs["r0"]), "real", "md L36")
+            register_number(f"{_k}.first_q", str(qs["q0"]), "label", "md L36")
+            register_number(f"{_k}.last", float(qs["r1"]), "real", "md L36")
+            register_number(f"{_k}.last_q", str(qs["q1"]), "label", "md L36")
+            register_number(f"{_k}.fold", float(qs["r1"]) / float(qs["r0"]), "real", "md L36")
             head = (f"The single-payments rate is best quoted on the quarterly means of "
                     f"`net_funnel_quarter`, because a weekly extreme can be one thin "
                     f"Friday. Over the **fully observed** quarters it runs from "
@@ -1384,6 +1402,11 @@ def _funnel_org_para(T: dict) -> str:
     n_empty = int(empty.sum())
     n_org_rost = int(cov["org_id"].nunique())
     n_org_live = int(cov.loc[~empty, "org_id"].nunique())
+    _k = "net.qual.funnel_org"
+    register_number(f"{_k}.slots", n_slots, "count", "md L62")
+    register_number(f"{_k}.slots_empty", n_empty, "count", "md L62")
+    register_number(f"{_k}.institutions", n_org_rost, "count", "md L62")
+    register_number(f"{_k}.institutions_live", n_org_live, "count", "md L62")
 
     s = ("**The same four funnels exist per institution, and most institutions return "
          "nothing.** The funnel request carries an organisation filter, so each series "
@@ -1418,10 +1441,22 @@ def _funnel_org_para(T: dict) -> str:
                   "of the four series")
     n_org_bad = (int(ow.loc[over, "org_id"].nunique())
                  if "org_id" in ow.columns else None)
+    _k = "net.qual.funnel_org"
+    register_number(f"{_k}.rates", n_rows, "count", "md L64")
+    register_number(f"{_k}.rates_over1", n_over, "count", "md L64")
+    register_number(f"{_k}.rates_over1_share", n_over / max(n_rows, 1), "share", "md L64")
+    register_number(f"{_k}.rate_max", mx, "real", "md L64")
+    if n_org_bad:
+        register_number(f"{_k}.institutions_over1", n_org_bad, "count", "md L64")
+    if by:
+        register_number(f"{_k}.rates_over1_top_series", n, "count", "md L64")
 
     nat = _funnel_national_bound(T)
     if nat:
         n_nat, n_nat_rows, mx_nat = nat
+        register_number("net.qual.funnel.national.rates", n_nat_rows, "count", "md L64")
+        register_number("net.qual.funnel.national.rates_over1", n_nat, "count", "md L64")
+        register_number("net.qual.funnel.national.rate_max", mx_nat, "real", "md L64")
         ladder = (
             f" The same four ratios pulled with **no** organisation filter never do "
             f"it: {n_nat} of the {n_nat_rows:,} national weekly rates in "
@@ -1551,6 +1586,12 @@ def sec1_quality(T: dict) -> str:
     c_anc = pick(rec, "anchor_pct", "anchor_coverage_pct")
     if rec is not None and (c_cov or c_anc):
         bits = []
+        if c_cov:
+            register_number("net.qual.coverage.median_pair", float(rec[c_cov].median()),
+                            "percent", "md L26")
+        if c_anc:
+            register_number("net.qual.coverage.median_anchor", float(rec[c_anc].median()),
+                            "percent", "md L26")
         if c_cov:
             bits.append(f"median pair coverage of org server marginals "
                         f"{rec[c_cov].median():.1f}%")
@@ -1807,12 +1848,19 @@ def sec3_global(T: dict) -> str:
                             label, ", ".join(cands))
                 continue
             qv = d.loc[d["quarter"] == qlast, col].mean()
+            if pd.notna(qv):
+                register_number(f"net.data.global.{net_paper_numbers.PH[ph]}.{qlast.lower()}."
+                                f"{_slug(label)}", float(qv), "real", f"net_global ({ph})")
             rows.append({"Metric": label, f"{qlast} (weekly mean)": fnum(qv, spec)})
         if rows:
             parts.append(f"**{PHASE_LABEL[ph]}** — latest full quarter {qlast}:")
             parts.append(md_table_fixed(pd.DataFrame(rows), tex=(
                 f"net_global_{ph.split(chr(45))[0]}",
-                f"Global network structure, {PHASE_LABEL[ph]}, latest full quarter")))
+                f"Global network measures, {PHASE_LABEL[ph].split(' (')[0].lower()}, "
+                f"{qlast}", GLOBAL_NOTE,
+                {"width": "2.2cm",
+                 "header": {"Metric": "Measure", f"{qlast} (weekly mean)": qlast},
+                 "values": {"Metric": GLOBAL_LABELS}})))
 
         want = [q for q in ("2024Q2", "2025Q2", "2026Q2") if q in set(d["quarter"])]
         if len(want) >= 2:
@@ -1825,13 +1873,21 @@ def sec3_global(T: dict) -> str:
                     continue
                 r = {"Metric": label}
                 for q in want:
+                    _v = d.loc[d["quarter"] == q, col].mean()
+                    if pd.notna(_v):
+                        register_number(f"net.data.global.{net_paper_numbers.PH[ph]}."
+                                        f"{q.lower()}.{_slug(label)}", float(_v), "real",
+                                        f"net_global_evolution ({ph})")
                     r[q] = fnum(d.loc[d["quarter"] == q, col].mean(), spec)
                 ev.append(r)
             if ev:
                 parts.append(f"Evolution ({PHASE_LABEL[ph]}, weekly means within quarter):")
                 parts.append(md_table_fixed(pd.DataFrame(ev), tex=(
                     f"net_global_evolution_{ph.split(chr(45))[0]}",
-                    f"Global network structure over time, {PHASE_LABEL[ph]}")))
+                    f"Global network measures over time, "
+                    f"{PHASE_LABEL[ph].split(' (')[0].lower()}", GLOBAL_EVOLUTION_NOTE,
+                    {"width": "1.8cm", "header": {"Metric": "Measure"},
+                     "values": {"Metric": GLOBAL_LABELS}})))
 
     parts.append(
         "Eigenvector centrality is not reported: the digraph is not strongly connected, "
@@ -1839,6 +1895,13 @@ def sec3_global(T: dict) -> str:
     )
     parts.append(fig_block(11, "degree_distributions", CAP[11]))
     return "\n\n".join(parts)
+
+
+def _slug(x) -> str:
+    """ASCII key segment for a label: accents folded, non-alphanumerics to '_'."""
+    import unicodedata
+    a = unicodedata.normalize("NFKD", str(x)).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", "_", a).strip("_")
 
 
 def sec4_maps() -> str:
@@ -1972,6 +2035,10 @@ def sec5_concentration(T: dict, name_map: dict) -> str:
             for lab, c in (("transmission", c_tx), ("reception", c_rx)):
                 if c:
                     bits.append(f"{lab} HHI {d[c].iloc[0]:.4f} → {d[c].iloc[-1]:.4f}")
+                    _k = (f"net.conc.hhi.{net_paper_numbers.PH[ph]}."
+                          f"{'tx' if lab == 'transmission' else 'rx'}")
+                    register_number(f"{_k}.first", d[c].iloc[0], "real", "md L224")
+                    register_number(f"{_k}.last", d[c].iloc[-1], "real", "md L224")
             parts.append(f"**{PHASE_LABEL[ph]}**, first → latest week: "
                          + "; ".join(bits) + " (adjusted weights; HHI is on the 0–1 "
                          "share scale, so 1 = single-institution monopoly and $1/n$ = "
@@ -2052,6 +2119,18 @@ def sec5_concentration(T: dict, name_map: dict) -> str:
                     top = d.nlargest(10, c_rank).reset_index(drop=True)
                     if top.empty:
                         continue
+                    _k = (f"net.pos.centrality.{net_paper_numbers.PH[ph]}.{mlast}."
+                          f"{lab_rank}")
+                    register_number(f"{_k}.month", str(mlast), "label", "md L232 to L290")
+                    for _i in range(len(top)):
+                        register_number(f"{_k}.r{_i + 1}.name", name_of(top.loc[_i]), "label",
+                                        "md L232 to L290")
+                        register_number(f"{_k}.r{_i + 1}.score", float(top.loc[_i, c_rank]),
+                                        "real", "md L232 to L290")
+                        if c_pair is not None and pd.notna(top.loc[_i, c_pair]):
+                            register_number(f"{_k}.r{_i + 1}.{lab_pair}",
+                                            float(top.loc[_i, c_pair]), "real",
+                                            "md L232 to L290")
                     cols = {
                         "#": list(range(1, len(top) + 1)),
                         "Institution": [name_of(top.loc[i]) for i in range(len(top))],
@@ -2146,12 +2225,13 @@ REMOVAL_SUMMARY_NOTE = (
     "risk is the share of adjusted call volume on edges that touch a removed "
     "institution, cumulative in k. Removals to halve volume is the smallest number of "
     "removals that leaves less than half of the volume, and a dash marks that no depth "
-    "reaches it. AUC of GWCC share is the area under the curve, the mean share of "
+    "reaches it. The area under the curve (AUC) of the GWCC share is the mean share of "
     "surviving institutions in the giant weakly connected component (GWCC) across all "
     "removal depths. Receivers hit counts surviving receivers left with less than half "
     "of their intact inflow. Random is the mean over 100 seeded random orders. The "
     "curves measure exposure and do not simulate failure, because application "
-    "programming interface (API) calls are not relayed through intermediaries.")
+    "programming interface (API) calls are not relayed through intermediaries. TD is "
+    "transactional data and PI is payment initiation.")
 # Paper layout of the same fragment (`_tex_layout_tabular`): window and phase become
 # panel rows, and the ranking labels drop report-only references (`pr_send`, section 6).
 STRATEGY_PAPER_LABEL = {
@@ -2295,6 +2375,8 @@ def _removal_block(T: dict, name_map: dict) -> str:
             "data movement stands behind one name."
         )
         if len(rnd):
+            register_number(f"{_k}.random.at_risk.k5", rnd.iloc[0]["vol_at_risk_top5"],
+                            "share", "md L319")
             beat = _beats_random(cur)
             tail = ""
             if beat:
@@ -2330,6 +2412,9 @@ def _removal_block(T: dict, name_map: dict) -> str:
         split = _node_cut_split(T, ph, qlast, org)
         if split:
             o_sh, i_sh, tot_sh = split
+            _k1 = f"net.rem.{net_paper_numbers.PH.get(ph, ph)}.{qlast.lower()}.first_removed"
+            register_number(f"{_k1}.out_share", o_sh, "share", "md L323")
+            register_number(f"{_k1}.in_share", i_sh, "share", "md L323")
             parts.append(
                 "**And read the quantity itself two-sidedly.** Removing a node cuts the "
                 "edges it receives on as well as the edges it sends on, so volume at risk "
@@ -2386,7 +2471,7 @@ def _removal_block(T: dict, name_map: dict) -> str:
         )
         parts.append(md_table_fixed(pd.DataFrame(rows), tex=(
             "net_removal_summary",
-            f"Node-removal exposure by ranking rule, {qlast} and all-time",
+            f"Node-removal exposure by ranking rule, {qlast} and all weeks",
             REMOVAL_SUMMARY_NOTE, REMOVAL_SUMMARY_LAYOUT)))
         # The interesting contrast is that the four targeted rules agree in TD and do
         # NOT agree in PI; both halves are read off the frame rather than asserted.
@@ -2401,6 +2486,12 @@ def _removal_block(T: dict, name_map: dict) -> str:
             hi = pi.loc[pi["vol_at_risk_top3"].idxmax()]
             lo = pi.loc[pi["vol_at_risk_top3"].idxmin()]
             td_sp = float(td["vol_at_risk_top3"].max() - td["vol_at_risk_top3"].min())
+            _q = qlast.lower()
+            register_number(f"net.rem.pi.{_q}.targeted_k3.min", float(lo["vol_at_risk_top3"]),
+                            "share", "md L354")
+            register_number(f"net.rem.pi.{_q}.targeted_k3.max", float(hi["vol_at_risk_top3"]),
+                            "share", "md L354")
+            register_number(f"net.rem.td.{_q}.targeted_k3.spread", td_sp, "share", "md L354")
             spread = (
                 "The agreement is a transactional-data phenomenon, though, and payment "
                 "initiation is where the rules come apart: the four targeted rows there "
@@ -2442,6 +2533,16 @@ def _removal_block(T: dict, name_map: dict) -> str:
         d = cur[(cur["quarter"].astype(str) == qlast) & (cur["phase"] == phase)
                 & (cur["strategy"] == "out_strength") & (cur["k"].between(1, 5))]
         for _, r in d.sort_values("k").iterrows():
+            _k = (f"net.rem.{net_paper_numbers.PH[phase]}.{qlast.lower()}.detail."
+                  f"k{int(r['k'])}")
+            register_number(f"{_k}.vol_left", float(r["volume_share"]), "share",
+                            "net_removal_detail")
+            register_number(f"{_k}.at_risk", 1.0 - float(r["volume_share"]), "share",
+                            "net_removal_detail")
+            register_number(f"{_k}.gwcc", float(r["gwcc_share"]), "share", "net_removal_detail")
+            if pd.notna(r["recv_majority_hit"]):
+                register_number(f"{_k}.recv_hit", int(r["recv_majority_hit"]), "count",
+                                "net_removal_detail")
             det.append({
                 "Phase": "TD" if phase == "transactional-data" else "PI",
                 "k": f"{int(r['k']):d}",
@@ -2460,9 +2561,12 @@ def _removal_block(T: dict, name_map: dict) -> str:
         )
         parts.append(md_table_fixed(pd.DataFrame(det), tex=(
             "net_removal_detail",
-            f"First five node removals by out-strength, {qlast}", None,
+            f"First five removals by out-strength, {qlast}", REMOVAL_DETAIL_NOTE,
             REMOVAL_DETAIL_LAYOUT)))
         sh = c[(c["k"] == 3) & c["recv_majority_hit_share"].notna()] if len(c) else c
+        if len(sh):
+            register_number(f"net.rem.td.{qlast.lower()}.recv_hit_share.k3",
+                            float(sh.iloc[0]["recv_majority_hit_share"]), "share", "md L373")
         shr = (f" — {as_pct(sh.iloc[0]['recv_majority_hit_share'])} of the receivers "
                "carrying any inflow at all" if len(sh) else "")
         parts.append(
@@ -2541,11 +2645,20 @@ def sec6_meso(T: dict, name_map: dict) -> str:
         if d.empty:
             continue
         rows = []
+        _mk = {"Core size": "core_size", "BE correlation": "be_corr",
+               "CvP error share": "cvp_error", "Communities": "communities",
+               "Modularity": "modularity", "NODF": "nodf"}
         for _, r in d.iterrows():
             row = {"Quarter": r["quarter"]}
             for label, cands, fspec in spec:
                 col = pick(d, *cands)
                 row[label] = fnum(r[col], fspec) if col else "—"
+                if col and pd.notna(r[col]):
+                    register_number(
+                        f"net.core.meso.{net_paper_numbers.PH[ph]}."
+                        f"{str(r['quarter']).lower()}.{_mk[label]}",
+                        int(r[col]) if fspec == "{:,.0f}" else float(r[col]),
+                        "count" if fspec == "{:,.0f}" else "real", "md L381 to L416")
             rows.append(row)
         parts.append(f"**{PHASE_LABEL[ph]}** — core–periphery (Borgatti–Everett fit + "
                      "Craig–von Peter error), Louvain communities (seed=42) and "
@@ -2617,6 +2730,19 @@ def _core_reach_block(ms: pd.DataFrame) -> str:
 
     out = []
     td, pi = v.get("transactional-data"), v.get("payment-initiation")
+    for _ph, _v in v.items():
+        for _lab, _r in (("first", _v["first"]), ("last", _v["last"]), ("all", _v["all"])):
+            if _r is None:
+                continue
+            _q = "alltime" if _lab == "all" else str(_r["quarter"]).lower()
+            _k = f"net.core.reach.{net_paper_numbers.PH[_ph]}.{_q}"
+            register_number(f"{_k}.size", int(_r[c_size]), "count", "md L420 to L424")
+            register_number(f"{_k}.node_share", float(_r[c_node]), "share", "md L420 to L424")
+            register_number(f"{_k}.vol_share", float(_r[c_vol]), "share", "md L420 to L424")
+            register_number(f"{_k}.periph_share", 1.0 - float(_r[c_touch]), "share",
+                            "md L422")
+            register_number(f"{_k}.cross_share", float(_r[c_touch]) - float(_r[c_vol]),
+                            "share", "md L424")
     if td is not None:
         r, a = td["last"], td["all"]
         seg = [
@@ -2739,6 +2865,7 @@ def _core_members_block(T: dict, name_map: dict) -> str:
     ctx = (f"in- and out-strength are adjusted call volumes for {mlast}, the latest month "
            "of `net_metrics_node_month`" if mlast else
            "strength context unavailable (`net_metrics_node_month` not computed)")
+    register_number("net.core.members.td.both", len(core_q & core_all), "count", "md L426")
     lead = (
         f"**Who is actually in the core.** The {len(core_q)} institutions fitted to the "
         f"core in {qlast}, together with the {len(core_all)} fitted on the pooled "
@@ -2753,8 +2880,8 @@ def _core_members_block(T: dict, name_map: dict) -> str:
     )
     return lead + "\n\n" + md_table_fixed(tbl, tex=(
         "net_core_members",
-        f"Fitted core–periphery membership, transactional data, {qlast} and all-time",
-        None, CORE_MEMBERS_LAYOUT))
+        f"Core members, transactional data, {qlast} and all weeks",
+        CORE_MEMBERS_NOTE, CORE_MEMBERS_LAYOUT))
 
 
 def _churn_vs_entry(T: dict) -> str:
@@ -2794,6 +2921,13 @@ def _churn_vs_entry(T: dict) -> str:
     td, pi = v.get("transactional-data"), v.get("payment-initiation")
     if td is None:
         return ""
+    _names = {"nn": "new_nodes", "en": "entry_nodes", "ne": "new_edges", "ee": "entry_edges",
+              "xn": "exit_nodes", "fn": "final_exit_nodes", "xe": "exit_edges",
+              "fe": "final_exit_edges"}
+    for _ph, _v in v.items():
+        for _c, _n in _names.items():
+            register_number(f"net.dyn.churn.{net_paper_numbers.PH[_ph]}.{_n}", _v[_c],
+                            "count", "md L467")
     out = [
         "**The gap between the two is large enough to change what the series means.** "
         "Over the quarters in which "
@@ -2891,6 +3025,18 @@ def _funnel_vs_growth(T: dict) -> list[str]:
                     r[hdr] = fnum(ent.loc[q, c], "{:,.0f}")
         if den is not None:
             r["Density"] = fnum(den.loc[q], "{:.3f}")
+        _k = f"net.dyn.funnelgrowth.td.{str(q).lower()}"
+        for va in ("receivers", "transmitters"):
+            if va in piv.columns and pd.notna(piv.loc[q, va]):
+                register_number(f"{_k}.funnel_{va}", float(piv.loc[q, va]), "real",
+                                "net_funnel_growth")
+        if ent is not None:
+            for c, nm_ in (("n_entry_nodes", "entry_nodes"), ("n_entry_edges", "entry_edges")):
+                if c in ent.columns and pd.notna(ent.loc[q, c]):
+                    register_number(f"{_k}.{nm_}", int(ent.loc[q, c]), "count",
+                                    "net_funnel_growth")
+        if den is not None and pd.notna(den.loc[q]):
+            register_number(f"{_k}.density", float(den.loc[q]), "real", "net_funnel_growth")
         rows.append(r)
 
     lead = (
@@ -2929,8 +3075,8 @@ def _funnel_vs_growth(T: dict) -> list[str]:
         "either:")
     return [lead, cap, md_table_fixed(pd.DataFrame(rows), tex=(
         "net_funnel_growth",
-        "Transactional-data conversion funnel beside entry and densification, by "
-        "quarter.", None, FUNNEL_GROWTH_LAYOUT))]
+        "Consent conversion, entry, and density by quarter, transactional data",
+        FUNNEL_GROWTH_NOTE, FUNNEL_GROWTH_LAYOUT))]
 
 
 def sec7_dynamics(T: dict) -> str:
@@ -3018,6 +3164,9 @@ def sec7_dynamics(T: dict) -> str:
                 if len(s):
                     lines.append(f"{PHASE_LABEL[ph]}: latest {s.iloc[-1]:.3f}, median "
                                  f"{s.median():.3f}")
+                    _k = f"net.dyn.jaccard.{net_paper_numbers.PH[ph]}"
+                    register_number(f"{_k}.latest", float(s.iloc[-1]), "real", "md L488")
+                    register_number(f"{_k}.median", float(s.median()), "real", "md L488")
             if lines:
                 parts.append("Quarter-on-quarter edge-set Jaccard (1 = no rewiring): "
                              + "; ".join(lines) + ".")
@@ -3034,6 +3183,8 @@ def sec7_dynamics(T: dict) -> str:
                 b = np.polyfit(np.log(dd[ncol].astype(float)),
                                np.log(dd[ecol].astype(float)), 1)[0]
                 slopes.append(f"{PHASE_LABEL[ph]}: {b:.2f}")
+                register_number(f"net.dyn.densification.{net_paper_numbers.PH[ph]}",
+                                float(b), "real", "md L490")
         if slopes:
             parts.append(
                 "Densification slope (log edges on log nodes, weekly snapshots; slope "
@@ -3090,6 +3241,11 @@ def sec8_layers(T: dict) -> str:
                .sort_values("total", ascending=False))
         agg["share"] = 100 * agg["total"] / agg["total"].sum()
         top = agg.head(10).reset_index()
+        for _, _r in top.iterrows():
+            _k = f"net.layers.{net_paper_numbers.PH[ph]}.api.{_slug(_r[c_api])}"
+            register_number(f"{_k}.share", float(_r["share"]), "percent", "md section 8")
+            register_number(f"{_k}.edges", int(_r["edges"]), "count", "md section 8")
+            register_number(f"{_k}.volume", float(_r["total"]), "real", "md section 8")
         tbl = pd.DataFrame({
             "API layer": top[c_api],
             "Volume (all-time)": [fmt_big(v) for v in top["total"]],
@@ -3110,6 +3266,10 @@ def sec8_layers(T: dict) -> str:
                 for b in top6:
                     u = len(sets[a] | sets[b])
                     row[str(b)[:12]] = f"{len(sets[a] & sets[b]) / u:.2f}" if u else "—"
+                    if u:
+                        register_number(f"net.layers.{net_paper_numbers.PH[ph]}.overlap."
+                                        f"{_slug(a)}.{_slug(b)}",
+                                        len(sets[a] & sets[b]) / u, "real", "md section 8")
                 rows.append(row)
             parts.append(f"Edge-set overlap between the top layers ({PHASE_LABEL[ph]}, "
                          "Jaccard; 1 = identical pair sets):")
@@ -3131,6 +3291,15 @@ def _layer_structure_block(T: dict) -> str:
                                                    ascending=False)
     if d.empty:
         return ""
+    for _, _r in d.iterrows():
+        _k = f"net.layers.td.category.{_slug(_r['layer_key'])}"
+        register_number(f"{_k}.vol_share", float(_r["volume_share_of_phase"]), "share",
+                        "md section 8")
+        register_number(f"{_k}.edges", int(_r["n_edges"]), "count", "md section 8")
+        register_number(f"{_k}.transmitters", int(_r["n_transmitters"]), "count",
+                        "md section 8")
+        for _c in ("density", "reciprocity", "hhi_rx"):
+            register_number(f"{_k}.{_c}", float(_r[_c]), "real", "md section 8")
     out = ["Treating each information type as its own network changes what the layers "
            "look like. Volume and reach come apart:"]
     tbl = pd.DataFrame({
@@ -3216,6 +3385,13 @@ def _register_choke_edges(dep: pd.DataFrame, quarter: str, name_map: dict) -> No
     d = d[(d["transmitter_id"] != d["receiver_id"]) & d["choke_floored"]]
     d = d.assign(_ph=d["phase"].map({"transactional-data": 0, "payment-initiation": 1})) \
         .sort_values(["_ph", "w_adj"], ascending=[True, False])
+    for _ph, _g in d.groupby("phase", sort=False):
+        for _i, (_, _r) in enumerate(_g.iterrows(), 1):
+            _k = f"net.choke.edges.{net_paper_numbers.PH.get(_ph, _ph)}.{quarter.lower()}.r{_i}"
+            register_number(f"{_k}.share_in", float(_r["share_in"]), "share", "net_choke_edges")
+            register_number(f"{_k}.share_out", float(_r["share_out"]), "share", "net_choke_edges")
+            register_number(f"{_k}.volume", float(_r["w_adj"]), "real", "net_choke_edges")
+            register_number(f"{_k}.rx_inflow", float(_r["rx_inflow"]), "real", "net_choke_edges")
     raw = net_choke_floor.counts(dep, quarter)
     log.info("choke edges %s, raw -> floored: %s", quarter, raw.to_dict("index"))
     qk = quarter.lower()
@@ -3236,13 +3412,14 @@ def _register_choke_edges(dep: pd.DataFrame, quarter: str, name_map: dict) -> No
     })
     floor = f"{net_choke_floor.CHOKE_FLOOR:,.0f}"
     register_tex(
-        df, "net_choke_edges", f"Choke edges above a volume floor, {quarter}",
+        df, "net_choke_edges", f"Choke edges above the volume floor, {quarter}",
         f"A choke edge carries more than half of its receiver's adjusted inflow in the "
         f"quarter. Edges whose receiver takes in fewer than {floor} adjusted calls in the "
         f"quarter are dropped, because a receiver with a handful of calls is trivially "
         f"dependent on whoever sent them. Share of inflow is the edge's share of the "
         f"receiver's adjusted inflow, and share of outflow is its share of the transmitter's "
-        f"adjusted outflow. Self pairs are excluded. Payment initiation (PI) volumes are "
+        f"adjusted outflow. Self pairs are excluded. TD is transactional data. Payment "
+        f"initiation (PI) volumes are "
         f"application programming interface (API) calls "
         f"on initiation journeys, not payments.",
         CHOKE_EDGES_LAYOUT)
@@ -3270,6 +3447,14 @@ def _register_sample_summary(ew: pd.DataFrame, tcol: str | None, rcol: str | Non
         n_pairs = d.drop_duplicates([tcol, rcol]).shape[0]
         n_self = d.loc[d[tcol] == d[rcol], tcol].nunique()
         assert n_pairs == int(c["realized_pairs"]), (ph, n_pairs, c["realized_pairs"])
+        # Continuity on the paper's base, distinct institutions only (R7), so the table
+        # matches net.data.cont.*.distinct; the md bullets keep the coverage panel's base.
+        _pt = (d.groupby([tcol, rcol], as_index=False)
+               .agg(total_alltime=("total", "sum"), n_weeks=("date", "nunique"),
+                    first_date=("date", "min"), last_date=("date", "max")))
+        _pt["phase"] = ph
+        dist = net_paper_numbers.continuity_distinct(
+            _pt.rename(columns={tcol: "transmitter_id", rcol: "receiver_id"}))[ph]
         rows.append({
             "Phase": PHASE_LABEL[ph], "First week": wk[0], "Last week": wk[-1],
             "Weeks": f"{len(wk):,}", "Transmitters": f"{d[tcol].nunique():,}",
@@ -3277,10 +3462,8 @@ def _register_sample_summary(ew: pd.DataFrame, tcol: str | None, rcol: str | Non
             "Realized directed pairs, distinct institutions": f"{n_pairs - n_self:,}",
             "Self pairs": f"{n_self:,}",
             "Raw calls, billions": f"{d['total'].sum() / 1e9:,.2f}",
-            "Continuous pairs, % of count":
-                f"{100 * c['n_continuous'] / c['realized_pairs']:.1f}",
-            "Continuous pairs, % of volume":
-                f"{100 * c['volume_share_continuous']:.1f}"})
+            "Continuous pairs, % of count": f"{100 * dist['continuous'][0]:.1f}",
+            "Continuous pairs, % of volume": f"{100 * dist['continuous'][1]:.1f}"})
         k, src = f"net.data.sample.{net_paper_numbers.PH[ph]}", "net_sample_summary"
         register_number(f"{k}.weeks", len(wk), "count", src)
         register_number(f"{k}.first", wk[0], "date", src)
@@ -3303,8 +3486,10 @@ def _register_sample_summary(ew: pd.DataFrame, tcol: str | None, rcol: str | Non
         "which an institution calls itself, are reported in a separate row. Transmitter "
         "and receiver counts are observed, that is, institutions in at least one "
         "pair-week. A continuous pair is active in more than two weeks and in at least 95 "
-        "percent of the weeks between its first and last appearance. Raw calls count "
-        "successful and failed requests together.",
+        "percent of the weeks between its first and last appearance, and continuity "
+        "shares are over pairs of distinct institutions. Raw calls count successful and "
+        "failed application programming interface (API) requests together. TD is "
+        "transactional data and PI is payment initiation.",
         SAMPLE_SUMMARY_LAYOUT)
 
 
@@ -3332,6 +3517,14 @@ def _register_balance_top(pos: pd.DataFrame, b5: pd.DataFrame, agg: pd.DataFrame
     other = pos[~pos.index.isin(b5.index.union(agg.index))]
     rows = [("Largest institutions", _trunc_name(r["name"]), r["out_pct"], r["in_pct"],
              r["ratio"]) for _, r in top.iterrows()]
+    for _, r in top.iterrows():
+        import unicodedata
+        ascii_ = unicodedata.normalize("NFKD", str(r["name"])).encode("ascii", "ignore")
+        slug = re.sub(r"[^a-z0-9]+", "_", ascii_.decode().lower()).strip("_")
+        k = f"net.pos.balance.top.{slug}"
+        register_number(f"{k}.supply", r["out_pct"], "percent", "net_balance_top")
+        register_number(f"{k}.consume", r["in_pct"], "percent", "net_balance_top")
+        register_number(f"{k}.ratio", r["ratio"], "real", "net_balance_top")
     for label, g in (("Big five", b5), ("Aggregators and initiators", agg),
                      ("All other", other)):
         rows.append(("Blocs", label, g["out_pct"].sum(), g["in_pct"].sum(),
@@ -3389,6 +3582,12 @@ def sec9_position(T: dict, name_map: dict) -> str:
     active = pos[(pos["out_adj"] > 0) | (pos["in_adj"] > 0)]
     both = pos[(pos["out_adj"] > 0) & (pos["in_adj"] > 0)]
     net_imb = (pos["out_adj"] - pos["in_adj"]).abs().sum() / (2 * tot_out)
+    register_number("net.pos.window.td.adj_calls_bn", tot_out / 1e9, "real", "md L590")
+    register_number("net.pos.window.td.active", len(active), "count", "md L590")
+    register_number("net.pos.twosided.td.n", len(both), "count", "md L592")
+    register_number("net.pos.twosided.td.netting", 1 - net_imb, "share", "md L592")
+    register_number("net.pos.twosided.td.bilateral", _recip_share(eq, ph, window), "share",
+                    "md L592")
 
     parts.append(
         f"Sections 3–8 describe the shape of the network. This section asks who sits "
@@ -3448,6 +3647,9 @@ def sec9_position(T: dict, name_map: dict) -> str:
     d_all = d_all[d_all["transmitter_id"] != d_all["receiver_id"]]
     txs = set(d_all.loc[d_all["total"] > 0, "transmitter_id"])
     rxs = set(d_all.loc[d_all["total"] > 0, "receiver_id"])
+    register_number("net.pos.roles.td.both", len(txs & rxs), "count", "md L607")
+    register_number("net.pos.roles.td.tx_only", len(txs - rxs), "count", "md L607")
+    register_number("net.pos.roles.td.rx_only", len(rxs - txs), "count", "md L607")
     parts.append(
         f"**One-sidedness is the modal position, but only on the supply side.** Across "
         f"the whole sample {len(txs & rxs)} institutions do both, {len(txs - rxs)} only "
@@ -3464,6 +3666,7 @@ def sec9_position(T: dict, name_map: dict) -> str:
 
     parts.append(_core_para(T, name_map, window))
 
+    et = _entrant_balance_test(T, both)
     parts.append(
         "**What this does not show.** Entry timing here means the first week an "
         "institution appears on the dashboard, not when it was founded — several of the "
@@ -3471,14 +3674,38 @@ def sec9_position(T: dict, name_map: dict) -> str:
         "incumbent/entrant split is a connection-timing split, not a vintage split. "
         "Splitting institutions "
         "that way, later entrants have a lower supply-to-consumption ratio than "
-        "week-one ones (medians 0.43 against 1.02), but with 18 and 21 two-way "
+        f"week-one ones (medians {et['med_later']:.2f} against {et['med_week1']:.2f}), "
+        f"but with {et['n_later']} and {et['n_week1']} two-way "
         "institutions per group the difference is not statistically distinguishable "
-        "(Mann–Whitney p = 0.19): the point estimates lean toward later entrants being "
+        f"(Mann–Whitney p = {et['p']:.2f}): the point estimates lean toward later entrants being "
         "net consumers, and the sample is too small to say more. By headcount the "
         "expansion has added mostly pure suppliers, yet weighted by volume the "
         "later-entrant bloc is a net *consumer* — the two framings disagree, and the "
         "volume-weighted one is the economically relevant one.")
     return "\n\n".join(parts)
+
+
+def _entrant_balance_test(T: dict, both: pd.DataFrame) -> dict:
+    """Section 9: out/in ratio of two-way institutions over the window, later entrants
+    against week-one (left_censored_td) institutions; medians and a two-sided
+    Mann-Whitney test. Replaces values that were hand-typed (A3, 2026-11-18); they
+    reproduce exactly on the 2026-06-26 cut (0.43 / 1.02, 18 / 21, p = 0.19)."""
+    from scipy.stats import mannwhitneyu
+    nodes = T.get("net_nodes")
+    lc = both["org_id"].map(nodes.set_index("org_id")["left_censored_td"]) \
+        .fillna(False).astype(bool)
+    ratio = both["out_adj"] / both["in_adj"]
+    a, b = ratio[~lc], ratio[lc]
+    r = {"n_later": int(len(a)), "n_week1": int(len(b)),
+         "med_later": float(a.median()), "med_week1": float(b.median()),
+         "p": float(mannwhitneyu(a, b, alternative="two-sided").pvalue)}
+    k = "net.pos.entrants.td"
+    register_number(f"{k}.later.n", r["n_later"], "count", "md L613")
+    register_number(f"{k}.week1.n", r["n_week1"], "count", "md L613")
+    register_number(f"{k}.later.median_ratio", r["med_later"], "real", "md L613")
+    register_number(f"{k}.week1.median_ratio", r["med_week1"], "real", "md L613")
+    register_number(f"{k}.mw_p", r["p"], "real", "md L613")
+    return r
 
 
 def _trunc_name(s, n: int = 26) -> str:
@@ -3561,6 +3788,12 @@ def _core_para(T: dict, name_map: dict, window: list[str]) -> str:
     c1 = set(d.loc[(d["quarter"].astype(str) == last) & d["is_core"].astype(bool), "org_id"])
     joined = [name_map.get(o, o) for o in (c1 - c0)]
     left = [name_map.get(o, o) for o in (c0 - c1)]
+    k = "net.core.change.td"
+    register_number(f"{k}.first_size", len(c0), "count", "md L611")
+    register_number(f"{k}.last_size", len(c1), "count", "md L611")
+    register_number(f"{k}.kept", len(c0 & c1), "count", "md L611")
+    register_number(f"{k}.joined", len(joined), "count", "md L611")
+    register_number(f"{k}.left", len(left), "count", "md L611")
     return (
         f"**The core more than doubled, and it absorbed the consumers.** The fitted "
         f"core grew from {len(c0)} institutions in {first} to {len(c1)} in {last}, "
@@ -3606,8 +3839,8 @@ FRAGILITY: list[tuple[str, str, str]] = [
     ("cut21", "full", "full panel (headline)"),
     ("cut21", "dep_takers", "conglomerate-quarters with positive deposits"),
     # No literal pipes in a row label — they would end the markdown table cell.
-    ("cut21", "spread_gt_1e6", "absolute spread > 1e-6 (drops the CDI-fallback mass)"),
-    ("cut21", "measured_ge95", "measured CDB rate in ≥95% of quarters"),
+    ("cut21", "measured_only", "measured rates only, carried rates dropped"),
+    ("cut21", "measured_ge95", "measured rate in at least 95% of quarters"),
     ("drop_root00", "full", "full panel, excluding Banco do Brasil"),
 ]
 HORSE_RACE: list[tuple[str, str, str]] = [
@@ -3731,6 +3964,17 @@ def _ladder(res: pd.DataFrame | None, outcome: str,
         if d is None:
             continue
         for i, (_, r) in enumerate(d.iterrows()):
+            _k = f"net.out.{outcome}.{spec}.{sample}.{_slug(r.get('term'))}"
+            for _c, _nm, _kind in (("beta", "b", "share" if pp else "real"),
+                                   ("se", "se", "share" if pp else "real"),
+                                   ("pvalue", "p", "real"), ("p_boot", "p_boot", "real"),
+                                   ("nobs", "nobs", "count"), ("n_exposed", "exposed", "count"),
+                                   ("n_treated_eff", "eff", "count"),
+                                   ("top1_share", "top1", "share"), ("g_star", "gstar", "real")):
+                _v = pd.to_numeric(r.get(_c), errors="coerce")
+                if pd.notna(_v):
+                    register_number(f"{_k}.{_nm}", int(_v) if _kind == "count" else float(_v),
+                                    _kind, "net_outcome_results")
             out.append({
                 "Spec": label if i == 0 else "",
                 "Term": _term_label(r.get("term")),
@@ -3838,6 +4082,13 @@ def _s10_lead(res: pd.DataFrame | None) -> list[str]:
     nobs = _cell(res, "spread_ann_a4", "cut21", "full", "nobs")
     if None in (n_exp, n_ent, n_eff, top1, gstar, nobs):
         return out
+    _k = "net.out.spread.main"
+    register_number(f"{_k}.nobs", int(nobs), "count", "md L619")
+    register_number(f"{_k}.exposed", int(n_exp), "count", "md L619")
+    register_number(f"{_k}.entities", int(n_ent), "count", "md L619")
+    register_number(f"{_k}.eff", int(n_eff), "count", "md L619")
+    register_number(f"{_k}.top1", float(top1), "share", "md L619")
+    register_number(f"{_k}.gstar", float(gstar), "real", "md L619")
     out.append(
         "**How much variation is actually behind this section.** The headline spread "
         f"panel has {nobs:,.0f} conglomerate-quarters, but the identification-relevant "
@@ -3900,16 +4151,22 @@ def _s10_deposits(res: pd.DataFrame | None) -> list[str]:
     eswin = _cell(res, "log_dep", "cut21_eswin", "es_window", "beta")
     esbal = _cell(res, "log_dep", "cut21_esbal", "es_balanced32", "beta")
     if eswin is not None and esbal is not None:
+        register_number("net.out.dep.window.unbalanced.b", eswin, "real", "md L625")
+        register_number("net.out.dep.window.balanced32.b", esbal, "real", "md L625")
         lead += (
             f" The two window rows carry the warning: on the same 2018Q1–2025Q4 window "
             f"the coefficient is {eswin:+.2f} log points on the unbalanced panel and "
             f"{esbal:+.2f} once the panel is restricted to roots present in all 32 "
-            "quarters. Both are null, but the sign is set by which conglomerates are in "
-            "the panel rather than by anything about exposure, so no directional "
-            "statement about deposits is available here at all."
+            "quarters. "
+            + ("Both are null, but the sign is set by which conglomerates are in "
+               "the panel rather than by anything about exposure, so no directional "
+               "statement about deposits is available here at all."
+               if np.sign(eswin) != np.sign(esbal) else
+               "Both are null, and neither is precise enough to support a directional "
+               "statement about deposits.")   # G1: conditional on the stored signs
         )
     return [lead, md_table_fixed(tbl, tex=("net_outcomes_deposits",
-            "Network position and deposits: specification ladder", None,
+            "Network exposure and log deposits", OUTCOMES_DEP_NOTE,
             OUTCOMES_LAYOUT))]
 
 
@@ -3940,6 +4197,9 @@ def _s10_spreads(res: pd.DataFrame | None) -> list[str]:
         # and it says so loudly if it does not, because the pooled and B/D rows are
         # estimated on different samples and nothing guarantees the ordering.
         b_dig = b_base + b_extra
+        register_number("net.out.spread.main.b", b_pool, "share", "md L640")
+        register_number("net.out.spread.bd.b_base", b_base, "share", "md L640")
+        register_number("net.out.spread.bd.b_digital", b_dig, "share", "md L640")
         lo, hi = sorted((b_base, b_dig))
         rel = (", and it falls between them"
                if lo <= b_pool <= hi else
@@ -3957,7 +4217,7 @@ def _s10_spreads(res: pd.DataFrame | None) -> list[str]:
             "is no."
         )
     out.append(md_table_fixed(full, tex=("net_outcomes_spreads_full",
-        "Network position and time-deposit spreads, full panel (pp per SD)", None,
+        "Network exposure and time-deposit spreads, full panel", OUTCOMES_SPREAD_NOTE,
         OUTCOMES_LAYOUT)))
     dep = _ladder(res, "spread_ann_a4", SPREAD_DEPTAKERS, pp=True)
     if dep is None:
@@ -3966,11 +4226,38 @@ def _s10_spreads(res: pd.DataFrame | None) -> list[str]:
     n_dep = _cell(res, "spread_ann_a4", "cut21", "dep_takers", "n_exposed")
     p_a = _cell(res, "spread_ann_a4", "cut21", "dep_takers", "pvalue")
     p_b = _cell(res, "spread_ann_a4", "cut21", "dep_takers", "p_boot")
+    if None not in (n_full, n_dep):
+        register_number("net.out.spread.dep_takers.exposed_dropped", int(n_full - n_dep),
+                        "count", "md L651")
+    if p_a is not None:
+        register_number("net.out.spread.dep_takers.p", p_a, "real", "md L651")
+    if p_b is not None:
+        register_number("net.out.spread.dep_takers.p_boot", p_b, "real", "md L651")
     drop = f"{n_full - n_dep:,.0f} of the {n_full:,.0f}" if None not in (n_full, n_dep) \
         else "several of the"
+    n_drop = (n_full - n_dep) if None not in (n_full, n_dep) else None
+    b_dep = _cell(res, "spread_ann_a4", "cut21", "dep_takers", "beta")
+    g2 = (n_drop is not None and n_drop >= 1 and p_a is not None and p_b is not None
+          and p_a < 0.05 <= p_b)
     lead = (
         "**Spreads, deposit-taker subsample — descriptive.** This table conditions on a "
-        f"co-outcome. Keeping only conglomerate-quarters with positive deposits drops "
+        "co-outcome."
+    )
+    if not g2 and None not in (n_full, b_dep, p_a, p_b) and n_drop is not None:
+        # G2: the stored results do not show a drop with an analytic-only rejection
+        lead += (
+            (" Keeping only conglomerate-quarters with positive deposits drops none of "
+             f"the {n_full:,.0f} exposed conglomerates." if n_drop == 0 else
+             f" Keeping only conglomerate-quarters with positive deposits drops "
+             f"{n_drop:,.0f} of the {n_full:,.0f} exposed conglomerates.")
+            + f" The coefficient is {b_dep * 100:+.2f} pp, and neither p-value is small "
+              f"(analytic {fpv(p_a)}, bootstrap {fpv(p_b)})."
+        )
+        return out + [lead, md_table_fixed(dep, tex=("net_outcomes_spreads_deptakers",
+            "Network exposure and time-deposit spreads, deposit-taking conglomerates",
+            OUTCOMES_SPREAD_NOTE, OUTCOMES_LAYOUT))]
+    lead += (
+        f" Keeping only conglomerate-quarters with positive deposits drops "
         f"{drop} exposed conglomerates, all of them digital, so it answers a different "
         "question from the panel above and is reported to show what the sample boundary "
         "is worth rather than as a result."
@@ -3984,43 +4271,59 @@ def _s10_spreads(res: pd.DataFrame | None) -> list[str]:
             "actually carry the variation."
         )
     out += [lead, md_table_fixed(dep, tex=("net_outcomes_spreads_deptakers",
-        "Network position and spreads, deposit-taking subsample (descriptive)", None,
-        OUTCOMES_LAYOUT))]
+        "Network exposure and time-deposit spreads, deposit-taking conglomerates",
+        OUTCOMES_SPREAD_NOTE, OUTCOMES_LAYOUT))]
     return out
 
 
-def _s10_fragility(res: pd.DataFrame | None) -> list[str]:
-    """The main spread row across sample boundaries, with the CDI-fallback mechanism."""
+def _s10_fragility(res: pd.DataFrame | None, panel: pd.DataFrame | None = None) -> list[str]:
+    """The main spread row across sample boundaries, by the source of the deposit rate
+    (C2, 2026-11-18: the thesis panel carries a missing rate or leaves it missing; it no
+    longer fills it with the CDI, so the old |spread| > 1e-6 screen is gone)."""
     tbl = _ladder(res, "spread_ann_a4", FRAGILITY, pp=True)
     if tbl is None:
         return []
-    n_full = _cell(res, "spread_ann_a4", "cut21", "full", "nobs")
-    n_gt = _cell(res, "spread_ann_a4", "cut21", "spread_gt_1e6", "nobs")
-    n_meas = _cell(res, "spread_ann_a4", "cut21", "measured_ge95", "n_exposed")
-    lead = (
-        "**How fragile the main spread row is.** `rate_a4` falls back to the CDI "
-        "benchmark whenever no CDB rate is measured for a conglomerate-quarter, which "
-        "pins the spread at essentially zero for those rows, and the fallback is not "
-        "spread evenly across exposure."
-    )
-    if n_full and n_gt:
-        lead += (f" About {100 * (1 - n_gt / n_full):.1f}% of the spread observations "
-                 "sit at |spread| ≤ 1e-6 for that reason.")
-    lead += (
-        " Moving the sample boundary therefore moves the coefficient by an order of "
-        "magnitude in either direction without anything about the network changing"
-    )
-    if n_meas:
-        lead += (f", and the subsample that looks strongest — a measured CDB rate in at "
-                 f"least 95% of quarters — retains only {n_meas:,.0f} exposed "
-                 "conglomerates, which is a fragility note and not a finding")
+    mo = {c: _cell(res, "spread_ann_a4", "cut21", "measured_only", c)
+          for c in ("beta", "pvalue", "p_boot", "nobs", "n_exposed")}
+    m95 = {c: _cell(res, "spread_ann_a4", "cut21", "measured_ge95", c)
+           for c in ("beta", "pvalue", "p_boot", "nobs", "n_exposed")}
+    for _k, _d in (("measured_only", mo), ("measured_ge95", m95)):
+        for _c, _nm, _kind in (("beta", "b", "share"), ("pvalue", "p", "real"),
+                               ("p_boot", "p_boot", "real"), ("nobs", "nobs", "count"),
+                               ("n_exposed", "exposed", "count")):
+            if _d[_c] is not None:
+                register_number(f"net.out.spread.{_k}.{_nm}",
+                                int(_d[_c]) if _kind == "count" else float(_d[_c]),
+                                _kind, "md section 10")
+    shares = None
+    if panel is not None and {"rate_a4_src", "rate_a4_carried"} <= set(panel.columns):
+        n = len(panel)
+        miss = float(panel["spread_ann_a4"].isna().mean())
+        carr = float((pd.to_numeric(panel["rate_a4_carried"], errors="coerce") == 1).mean())
+        register_number("net.out.spread.missing_share", miss, "share", "md section 10")
+        register_number("net.out.spread.carried_share", carr, "share", "md section 10")
+        register_number("net.out.spread.measured_share", 1 - miss - carr, "share",
+                        "md section 10")
+        shares = (n, 1 - miss - carr, carr, miss)
+    lead = ("**How fragile the main spread row is.** The time-deposit rate behind the "
+            "spread is measured for some conglomerate-quarters and not for others. Where "
+            "it is not measured, the thesis deposit panel carries it from the "
+            "conglomerate's own measured quarters within four quarters on either side, "
+            "as their median ratio to the CDI rate times the current CDI rate, and leaves "
+            "it missing when there is no such quarter.")
+    if shares:
+        n, sm, sc, sx = shares
+        lead += (f" Of the {n:,} conglomerate-quarters of the panel, {100 * sm:.1f}% carry "
+                 f"a measured rate, {100 * sc:.1f}% a carried one and {100 * sx:.1f}% none.")
+    lead += (" The rows below move the sample boundary on that basis")
+    if m95["n_exposed"]:
+        lead += (f", and the subsample with a measured rate in at least 95% of quarters "
+                 f"retains {m95['n_exposed']:,.0f} exposed conglomerates")
     lead += (". The row to read is the first one; the rest are there so the reader can "
              "see how little it takes to move it.")
     return [lead, md_table_fixed(tbl, tex=("net_outcomes_fragility",
-            "Fragility of the pooled spread coefficient across samples",
-            "CDI is the interbank deposit certificate rate, and CDB is a bank deposit "
-            "certificate.",
-            OUTCOMES_LAYOUT))]
+            "Sensitivity of the pooled spread coefficient to the sample",
+            OUTCOMES_FRAGILITY_NOTE, OUTCOMES_LAYOUT))]
 
 
 def _s10_horserace(res: pd.DataFrame | None) -> list[str]:
@@ -4046,12 +4349,28 @@ def _s10_horserace(res: pd.DataFrame | None) -> list[str]:
         "**The horse race, and why this section stops where it does.** The "
         "pre-registered test of the brick-and-mortar gradient was to add a big-five × "
         "post dummy to the same regression and see whether the exposure term survived "
-        "it. It does not."
+        "it. It does not"
+        + ("." if pb1 is None or pb1 < 0.05 else
+           f", and it does not survive its own wild-cluster bootstrap (p {fpv(pb1)}) "
+           "before the dummy enters either.")   # G3
     ]
     out.append(md_table_fixed(tbl, tex=("net_outcomes_horserace",
-               "Exposure versus a big-five indicator: why the gradient is not "
-               "identified as a dose", None, OUTCOMES_LAYOUT)))
+               "Network exposure and the five largest banks", OUTCOMES_SPREAD_NOTE,
+               OUTCOMES_LAYOUT)))
     body = ""
+    _k = "net.out.spread.horserace"
+    for _nm, _v, _kind in (("b_base", b1, "share"), ("b_base.p_boot", pb1, "real"),
+                           ("with_big5.b_base", b2, "share"), ("with_big5.b_base.p", p2, "real"),
+                           ("with_big5.b_base.p_boot", pb2, "real"),
+                           ("with_big5.big5", bb, "share"),
+                           ("with_big5.big5.p_boot", pbb, "real"),
+                           ("collinearity", fwl, "real"),
+                           ("dep.with_big5.b_base", d1, "real"),
+                           ("dep.with_big5.big5", d2, "real")):
+        if _v is not None:
+            register_number(f"{_k}.{_nm}", float(_v), _kind, "md L682")
+    if None not in (eff_b, eff_d):
+        register_number(f"{_k}.b_identifying", int(eff_b - eff_d), "count", "md L682")
     if None not in (b1, pb1, b2, p2, pb2, bb, pbb):
         body += (
             f"On its own the brick-and-mortar baseline is {b1 * 100:+.2f} pp with a "
@@ -4157,7 +4476,7 @@ def sec10_outcomes(T: dict, name_map: dict) -> str:
         )
         parts += _s10_deposits(res)
         parts += _s10_spreads(res)
-        parts += _s10_fragility(res)
+        parts += _s10_fragility(res, T.get("net_outcome_panel"))
         parts += _s10_horserace(res)
 
     # --- figures ------------------------------------------------------------- #
@@ -4174,12 +4493,18 @@ def sec10_outcomes(T: dict, name_map: dict) -> str:
                    & pd.to_numeric(res["p_boot"], errors="coerce").notna()]
         if len(peak):
             r = peak.iloc[0]
+            _k = "net.out.eventstudy.spread.peak"
+            register_number(f"{_k}.b", float(r["beta"]), "share", "md L686")
+            register_number(f"{_k}.p", float(r["pvalue"]), "real", "md L686")
+            register_number(f"{_k}.p_boot", float(r["p_boot"]), "real", "md L686")
+            _pa, _pb = float(r["pvalue"]), float(r["p_boot"])
             cap16 += (f" The one post coefficient that was bootstrapped — the visible "
                       f"spread peak on the headline unbalanced series — is "
                       f"{float(r['beta']) * 100:+.2f} pp with analytic p "
                       f"{fpv(r['pvalue'])} against a bootstrap p of "
-                      f"{fpv(r['p_boot'])}, which is the whole argument for reading the "
-                      f"bootstrap column rather than the bands.")
+                      f"{fpv(r['p_boot'])}"
+                      + (", which is the whole argument for reading the bootstrap "
+                         "column rather than the bands." if _pa < 0.05 <= _pb else "."))
     parts.append(fig_block(16, "event_study", cap16, "net_6_outcomes.py"))
     parts.append(fig_block(17, "position_outcomes", _cap17(res), "net_6_outcomes.py"))
 
@@ -4232,12 +4557,21 @@ def _s10_reading(res: pd.DataFrame | None) -> str:
           "spreads had already moved: nothing in this section is an effect, and no "
           "sentence elsewhere in this report should be upgraded to causal language on "
           "the strength of it.")
-    s2 = ("Deposits show no association under any specification on either p-value, and "
-          "the sign is a property of the panel rather than of the data")
-    if eswin is not None and esbal is not None:
-        s2 += (f" — {eswin:+.2f} log points on the unbalanced 2018Q1–2025Q4 window "
-               f"against {esbal:+.2f} on the balanced version of the same window")
-    s2 += "."
+    flip = (eswin is not None and esbal is not None
+            and np.sign(eswin) != np.sign(esbal))
+    if flip or eswin is None or esbal is None:
+        s2 = ("Deposits show no association under any specification on either p-value, "
+              "and the sign is a property of the panel rather than of the data")
+        if eswin is not None and esbal is not None:
+            s2 += (f" — {eswin:+.2f} log points on the unbalanced 2018Q1–2025Q4 window "
+                   f"against {esbal:+.2f} on the balanced version of the same window")
+        s2 += "."
+    else:   # G1: same sign in both windows
+        s2 = (f"Deposits show no association under any specification on either p-value "
+              f"— {eswin:+.2f} log points on the unbalanced 2018Q1–2025Q4 window and "
+              f"{esbal:+.2f} on the balanced version of the same window. Both are null, "
+              "and neither is precise enough to support a directional statement about "
+              "deposits.")
     s3 = ("The brick-and-mortar spread gradient is the one pattern large enough to "
           "notice, and it is statistically fragile")
     if None not in (pb1, b2, p2, pb2):
@@ -4246,11 +4580,17 @@ def _s10_reading(res: pd.DataFrame | None) -> str:
         # near it, and this section's whole inference convention is that at this
         # cluster count the bootstrap is the one that governs. Quoting the analytic
         # p alone would read as a near-miss finding.
-        s3 += (f": it survives its own wild-cluster bootstrap at p {fpv(pb1)}, but the "
-               f"moment a big-five × post dummy joins the regression it falls to "
-               f"{b2 * 100:+.2f} pp, at analytic p {fpv(p2)} and bootstrap p "
-               f"{fpv(pb2)} — and at this cluster count the bootstrap is the p-value "
-               "that governs")
+        if pb1 < 0.05:
+            s3 += (f": it survives its own wild-cluster bootstrap at p {fpv(pb1)}, but the "
+                   f"moment a big-five × post dummy joins the regression it falls to "
+                   f"{b2 * 100:+.2f} pp, at analytic p {fpv(p2)} and bootstrap p "
+                   f"{fpv(pb2)} — and at this cluster count the bootstrap is the p-value "
+                   "that governs")
+        else:   # G3
+            s3 += (f": it does not survive its own wild-cluster bootstrap (p {fpv(pb1)}), "
+                   f"and with a big-five × post dummy in the regression it is "
+                   f"{b2 * 100:+.2f} pp, at analytic p {fpv(p2)} and bootstrap p "
+                   f"{fpv(pb2)}")
     s3 += "."
     if None not in (eff_b, eff_d):
         s3 += (f" All five big banks sit inside the {eff_b - eff_d:,.0f} institutions "
@@ -4260,13 +4600,30 @@ def _s10_reading(res: pd.DataFrame | None) -> str:
                    "effects and the other terms are partialled out")
         s3 += (", so this design cannot tell an exposure dose apart from a big-five "
                "level shift.")
+    for _o, _pt in (("spread", pt_s), ("dep", pt_d)):
+        if _pt:
+            _k = f"net.out.pretrend.{_o}"
+            register_number(f"{_k}.slope", _pt["slope"], "share" if _o == "spread" else "real",
+                            "md L702")
+            if _o == "spread":
+                register_number(f"{_k}.slope_pp", 100 * _pt["slope"], "real", "md L702")
+            register_number(f"{_k}.t", _pt["t"], "real", "md L702")
+            register_number(f"{_k}.n_rej", _pt["n_rej"], "count", "md L702")
+            register_number(f"{_k}.n_pre", _pt["n_pre"], "count", "md L702")
+            register_number(f"{_k}.se_ratio", _pt["se_ratio"], "real", "md L702")
+    if mde_d:
+        register_number("net.out.placebo.mde_ratio.dep", mde_d, "real", "md L702")
+    if mde_s:
+        register_number("net.out.placebo.mde_ratio.spread", mde_s, "real", "md L702")
     s4 = "Neither outcome has a clean pre-period"
     if pt_s and pt_d:
         s4 += (f": a precision-weighted line through the stored pre-cutoff spread "
                f"coefficients slopes {pt_s['slope'] * 100:+.2f} pp per quarter "
                f"(t = {pt_s['t']:+.1f}, {pt_s['n_rej']} of {pt_s['n_pre']} rejecting at "
                f"5%, with pre-period standard errors {pt_s['se_ratio']:.2f}× the "
-               f"post-period ones, so imprecision does not explain it), while deposits "
+               f"post-period ones"
+               + (", so imprecision does not explain it" if pt_s["se_ratio"] <= 1 else "")
+               + "), while deposits "
                f"slope {pt_d['slope']:+.3f} log points per quarter (t = "
                f"{pt_d['t']:+.1f}) on standard errors {pt_d['se_ratio']:.1f}× the "
                "post-period ones and are therefore both trending and too imprecise to "
@@ -4320,13 +4677,13 @@ GRAV_EXTENSIVE_NOTE = (
     "transmitter and a rostered TD receiver, excluding self pairs. The outcome equals "
     "one if the pair ever appears in the bilateral panel. Rows report linear "
     "probability model (LPM) coefficients. Standard errors are two-way clustered on "
-    "transmitter and receiver, and one-way errors are shown for comparison. Wild "
-    "bootstrap p-values come from a restricted wild cluster bootstrap with Rademacher "
+    "transmitter and receiver, with SE denoting a standard error (SE), and one-way "
+    "errors are shown for comparison. Wild bootstrap p-values come from a restricted wild cluster bootstrap with Rademacher "
     "weights and 999 replications, run once clustered on the transmitter and once on "
     "the receiver, and the larger of the two is reported. Support counts dyads equal "
     "to one on a binary covariate. Continuous covariates are standardized. Under "
     "transmitter and receiver fixed effects (FE), node attributes are absorbed and "
-    "only dyad covariates are identified.")
+    "only dyad covariates are identified. SD marks a covariate measured in standard deviations.")
 # Paper layout of the extensive-margin fragment (`_tex_layout_tabular`): each
 # specification becomes a panel row carrying its N, and headers wrap.
 GRAV_EXTENSIVE_LAYOUT = {
@@ -4375,7 +4732,8 @@ GRAV_PANEL_LAYOUT = _grav_layout({
     "Entry hazard, censored 2023Q1 cohort dropped":
         "Entry hazard, censored 2023Q1 cohort dropped",
     "PPML, transmitter x quarter + receiver x quarter FE":
-        "PPML, transmitter by quarter and receiver by quarter FE"})
+        "PPML, transmitter by quarter and receiver by quarter FE"},
+    size="\\scriptsize")   # with its note, 51.6pt too tall at footnotesize
 GRAV_REFLECT_LAYOUT = _grav_layout({
     "LPM + FE, plus Louvain co-membership":
         "LPM with transmitter and receiver FE, plus Louvain co-membership",
@@ -4390,7 +4748,7 @@ PI_GRAVITY_LAYOUT = _grav_layout({
         "TD, link exists: LPM with transmitter and receiver FE",
     "TD: volume given a link (PPML, two-way FE)":
         "TD, volume given a link: PPML with transmitter and receiver FE"},
-    " dyads")
+    " dyads", size="\\scriptsize")   # with its note, 29.6pt too tall at footnotesize
 # Single-level tables: no panels, only a column width so long headers wrap.
 FUNNEL_GROWTH_LAYOUT = {"width": "2.0cm"}
 CORE_MEMBERS_LAYOUT = {"width": "2.2cm",
@@ -4422,8 +4780,10 @@ OUTCOMES_SPEC_LABELS = {
         "Brick-and-mortar and digital interaction, cutoff 2021Q3",
     "B/D interaction, cutoff 2021Q3":
         "Brick-and-mortar and digital interaction, cutoff 2021Q3",
-    "absolute spread > 1e-6 (drops the CDI-fallback mass)":
-        "Nonzero spreads only, CDI fallback dropped",
+    "measured rates only, carried rates dropped":
+        "Measured rates only, carried rates dropped",
+    "measured rate in at least 95% of quarters":
+        "Measured rate in at least 95 percent of quarters",
     "conglomerate-quarters with positive deposits":
         "Conglomerate-quarters with positive deposits",
     "exposure from first 4 observed quarters":
@@ -4449,7 +4809,9 @@ OUTCOMES_LAYOUT = {
     "header": {"p": "$p$-value", "p (wild boot)": "Bootstrap $p$-value",
                "exposed": "Exposed", "eff.": "With variation", "top-1": "Top-1 share",
                "G*": "$G^{*}$"}}
-PI_STRUCTURE_LAYOUT = {"width": "1.9cm", "landscape": True}
+PI_STRUCTURE_LAYOUT = {"width": "1.9cm", "landscape": True,
+                       "header": {"Reciprocity (binary)": "Reciprocity, by count",
+                                  "Reciprocity (weighted)": "Reciprocity, by volume"}}
 GRAV_VOLUME_NOTE = (
     "Poisson pseudo-maximum-likelihood (PPML) estimates over the full dyad grid, zeros "
     "included. The outcome is all-time adjusted call volume in millions, and "
@@ -4457,8 +4819,169 @@ GRAV_VOLUME_NOTE = (
     "adjusted volume is zero in every week are perfectly separated, so their dyad "
     "blocks leave the adjusted-volume rows. The raw-volume specification keeps every "
     "dyad. The last specification is ordinary least squares (OLS) on log volume over "
-    "realized ties only. Standard errors are two-way clustered on transmitter and "
-    "receiver. No bootstrap is reported for PPML.")
+    "realized ties only. FE denotes fixed effects. Standard errors (SE) are two-way "
+    "clustered on transmitter and receiver, and one-way errors are shown for comparison. "
+    "No bootstrap is reported for PPML. SD marks a covariate measured in standard deviations.")
+
+# --------------------------------------------------------------------------- #
+# Paper notes for the table fragments (Part B, 2026-11-18). Plain text: no semicolons,
+# no dashes joining clauses, every acronym defined in the note that uses it. Each was
+# checked against the code that builds its table; corrections are listed in
+# claude/reply_B_2026-11-18.md.
+# --------------------------------------------------------------------------- #
+REMOVAL_DETAIL_NOTE = (
+    "Institutions are removed in descending order of adjusted out-strength, an order "
+    "fixed on the intact graph. Removing an institution deletes every edge it sends or "
+    "receives. Volume left is the share of adjusted call volume on edges between "
+    "surviving institutions, and cumulative at risk is its complement. GWCC of survivors "
+    "is the share of surviving institutions in the giant weakly connected component "
+    "(GWCC). Receivers hit counts surviving receivers left with less than half of their "
+    "intact inflow. TD is transactional data and PI is payment initiation. The table "
+    "measures exposure and does not simulate failure.")
+CORE_MEMBERS_NOTE = (
+    "Core membership comes from the discrete core and periphery model of Borgatti and "
+    "Everett (2000), fitted to the symmetrized binary graph of the transactional data "
+    "(TD) layer in 2026Q2 and to the graph pooled over all weeks. In-strength and "
+    "out-strength are the adjusted call volumes an institution received and transmitted "
+    "in June 2026, the latest month of the panel. B denotes billions and M millions, and "
+    "smaller values are counts. Self pairs are excluded.")
+GRAV_PANEL_NOTE = (
+    "Panels A to C are linear discrete-time hazards on the dyad-quarters at risk of a "
+    "first link, 2023Q1 to 2026Q2. A dyad is at risk up to and including the quarter it "
+    "first appears, and a dyad that never forms is at risk in every quarter. Panel C drops "
+    "the dyads already active in 2023Q1, whose entry date is left-censored. Panel D is a "
+    "Poisson pseudo-maximum-likelihood (PPML) model of quarterly adjusted volume. FE "
+    "denotes fixed effects. Standard errors (SE) are two-way clustered on transmitter and "
+    "receiver, and one-way errors are shown for comparison. Bootstrap p-values are the "
+    "larger of the transmitter-clustered and receiver-clustered restricted wild cluster "
+    "bootstrap values, with 999 replications, and are not computed for Panel D. Support "
+    "counts dyad-quarters equal to one on a binary covariate. Continuous covariates are "
+    "standardized. SD marks a covariate measured in standard deviations.")
+GRAV_REFLECT_NOTE = (
+    "The specifications add an indicator for two institutions in the same Louvain "
+    "community. The partition is fitted to the realized links, so the indicator descends "
+    "from the outcome and its coefficient does not measure a driver of link formation. "
+    "Panel A is the linear probability model (LPM) with transmitter and receiver fixed "
+    "effects (FE) on dyads, and Panel B is the entry hazard on dyad-quarters. Standard "
+    "errors (SE) are two-way clustered on transmitter and receiver, and one-way errors are "
+    "shown for comparison. No bootstrap was run for these specifications. SD marks a covariate measured in standard deviations.")
+GRAV_NODEFIT_NOTE = (
+    "Predicted partners sum, over an institution's dyads, the fitted probabilities of the "
+    "linear probability model without fixed effects in Panel C of the extensive-margin "
+    "table. The gap is predicted minus actual partners, so a positive gap is an "
+    "over-prediction. Transactional data layer, all weeks.")
+GRAV_UNIVERSE_NOTE = (
+    "Potential dyads pair every rostered transmitter with every rostered receiver in the "
+    "transactional data layer. Self pairs are removed from estimation, since 44 "
+    "institutions hold both roles. A dyad is realized if the pair ever appears in the "
+    "bilateral panel.")
+GLOBAL_NOTE = (
+    "Each measure is computed on the weekly graph and averaged over the weeks of the "
+    "quarter. Edges are directed and exclude self pairs. Weighted measures use adjusted "
+    "call volume. GWCC and GSCC are the giant weakly and strongly connected components. "
+    "HHI is the Herfindahl-Hirschman index of volume shares on the zero to one scale. CR4 "
+    "and CR8 are the combined shares of the four and eight largest institutions, in "
+    "percent.")
+GLOBAL_EVOLUTION_NOTE = (
+    "Each measure is computed on the weekly graph and averaged over the weeks of the "
+    "quarter. Edges are directed and exclude self pairs. Weighted measures use adjusted "
+    "call volume. HHI is the Herfindahl-Hirschman index of volume shares on the zero to "
+    "one scale.")
+FUNNEL_GROWTH_NOTE = (
+    "The funnel columns are quarterly means of the dashboard's weekly national conversion "
+    "rates, consents over consent intents, at receivers and at transmitters. Institutions "
+    "entering and pairs first appearing count first-ever appearances in the transactional "
+    "data layer. Entry in 2023Q1 is left-censored, because the panel begins in that "
+    "quarter. Density is the share of possible directed links that exist in the union "
+    "graph of the quarter.")
+PI_SCALE_NOTE = (
+    "Quarterly sums of weekly adjusted calls, in millions (M) or billions (B). TD is "
+    "transactional data and PI is payment initiation. The PI panel begins on May 26, "
+    "2023, so 2023Q1 is zero by construction and 2023Q2 is partial. The last column is in "
+    "percent. PI volumes are application programming interface (API) calls on initiation "
+    "journeys, not payments.")
+PI_COMPOSITION_NOTE = (
+    "Shares of adjusted payment initiation (PI) call volume within each quarter, in "
+    "percent. Receiver columns are shares of inflow, and the last column is a share of "
+    "outflow. S1 and S2 are the two largest prudential segments of the central bank's "
+    "classification. Payment institution receivers are those in the payment institution "
+    "segment. Aggregators and initiators comprises Klavi, Pluggy, Belvo, Quanto, Finnet, "
+    "Muevy, Google Pay, Iniciador, Lina and dLocal. Big five comprises Banco do Brasil, "
+    "Caixa Econômica Federal, Itaú Unibanco, Bradesco and Santander Brasil. PI volumes "
+    "are application programming interface (API) calls on initiation journeys, not "
+    "payments.")
+PI_STRUCTURE_NOTE = (
+    "Measures are computed on the union graph of each quarter of the payment initiation "
+    "(PI) layer, so their levels are not comparable with the weekly means of the global "
+    "measures table. Reciprocity is the share of directed links that are returned, by "
+    "count and by volume. HHI reception is the Herfindahl-Hirschman index (HHI) of inflow "
+    "shares, on the zero to one scale. Core size and the core's share of volume come from "
+    "the core and periphery fit. NODF is the nestedness metric based on overlap and "
+    "decreasing fill, from 0 to 100.")
+PI_GRAVITY_NOTE = (
+    "The unit is a directed dyad. PI is payment initiation and TD is transactional data. "
+    "LPM is the linear probability model, PPML is Poisson pseudo-maximum-likelihood, and "
+    "FE denotes fixed effects. Standard errors (SE) are two-way clustered on transmitter "
+    "and receiver, and one-way errors are shown for comparison. Bootstrap p-values are "
+    "reported for the TD linear probability model only, so the column is blank for PI by "
+    "design. Support counts dyads equal to one on a binary covariate. SD marks a covariate measured in standard deviations. PI volumes are "
+    "application programming interface (API) calls on initiation journeys, not "
+    "payments.")
+_OUTCOME_COMMON = (
+    "The unit is a prudential conglomerate by quarter. Exposure is the conglomerate's mean "
+    "monthly share of transactional data inflow over 2023Q1 to 2026Q2, summed over its "
+    "institutions on the dashboard and divided by its standard deviation among exposed "
+    "conglomerates, without centering. Post indicates the quarters after the cutoff, "
+    "2021Q3 unless the row names another, and the within-window rows use the "
+    "conglomerate's own position one quarter earlier. All specifications include "
+    "conglomerate and quarter fixed effects. {outcome} Standard errors (SE) are "
+    "clustered on the conglomerate, and bootstrap p-values come from a restricted wild "
+    "cluster bootstrap with 999 replications. Exposed counts conglomerates with positive "
+    "exposure. With variation counts those that contribute a contrast before and after "
+    "the cutoff. Top-1 share is the largest conglomerate's share of the residualized "
+    "variation of the regressor. G* is the effective number of clusters of Carter, "
+    "Schnepel and Steigerwald (2017). The estimates are exploratory and are not effects.")
+_OUT_DEP = ("Coefficients are in log points of deposits per standard deviation of "
+            "exposure.")
+_OUT_SPREAD = ("Coefficients are in percentage points (pp) of the spread per standard "
+               "deviation of exposure. The spread is the Selic rate minus the rate paid on "
+               "time deposits, each compounded to an annual rate.")
+OUTCOMES_DEP_NOTE = _OUTCOME_COMMON.format(outcome=_OUT_DEP)
+OUTCOMES_SPREAD_NOTE = _OUTCOME_COMMON.format(outcome=_OUT_SPREAD)
+OUTCOMES_FRAGILITY_NOTE = _OUTCOME_COMMON.format(outcome=_OUT_SPREAD + (
+    " The time-deposit rate is measured from the conglomerate's financial statements or "
+    "regulatory accounts, or carried from its measured quarters within four quarters on "
+    "either side when it is not, or missing. The rows restrict the sample on that "
+    "basis."))
+GLOBAL_LABELS = {
+    "Active nodes": "Active institutions",
+    "Directed edges (self-loops excl.)": "Directed edges",
+    "Reciprocity (binary)": "Reciprocity, by count",
+    "Reciprocity (weighted, Squartini)": "Reciprocity, by volume (Squartini)",
+    "GWCC node share": "Share of institutions in the GWCC",
+    "GSCC node share": "Share of institutions in the GSCC",
+    "Avg clustering (weighted, Fagiolo)": "Average clustering, weighted (Fagiolo)",
+    "Degree assortativity (out→in)": "Degree assortativity, out to in",
+    "HHI transmission (adj)": "HHI, transmission",
+    "HHI reception (adj)": "HHI, reception",
+    "CR4 transmission (%)": "CR4, transmission",
+    "CR4 reception (%)": "CR4, reception",
+    "CR8 transmission (%)": "CR8, transmission",
+    "CR8 reception (%)": "CR8, reception",
+    "Gini in-strength": "Gini coefficient of in-strength",
+    "Gini out-strength": "Gini coefficient of out-strength",
+}
+UNIVERSE_LABELS = {
+    "Rostered transmitters x receivers": "Transmitters by receivers",
+    "Potential directed dyads": "Potential directed dyads",
+    "of which self-loop cells (excluded from estimation)":
+        "Self pairs, excluded from estimation",
+    "Estimation universe": "Estimation universe",
+    "Realized dyads": "Realized dyads",
+    "Realized dyads excluding self-loops": "Realized dyads, distinct institutions",
+    "Realized share of the estimation universe": "Realized share of the estimation universe",
+}
+
 # Substantive dyad covariates, in the order the tables should read.
 GRAV_TERMS = ["same_conglomerate", "same_tcb", "both_bank", "both_digital",
               "same_cohort", "mix_cos_loo_z", "mix_cos_raw_z", "size_prod_z",
@@ -4510,6 +5033,24 @@ def _grav_term_scalar(res: pd.DataFrame | None, spec: str, sample: str,
     return None if pd.isna(v) else float(v)
 
 
+def _register_grav_cell(spec: str, sample: str, term: str, r, se1: float) -> None:
+    """Every gravity-table cell as a paper number: net.grav.<spec>.<sample>.<term>.*,
+    and the specification's N as net.grav.<spec>.<sample>.nobs (A1, 2026-11-18)."""
+    k = f"net.grav.{spec}.{sample}"
+    for col, nm_, kind in (("beta", "b", "real"), ("se", "se", "real"),
+                           ("pvalue", "p", "real"), ("p_boot", "p_boot", "real"),
+                           ("n_ones", "support", "count")):
+        v = pd.to_numeric(r.get(col), errors="coerce")
+        if pd.notna(v):
+            register_number(f"{k}.{term}.{nm_}", int(v) if kind == "count" else float(v),
+                            kind, "net_gravity_results")
+    if pd.notna(se1):
+        register_number(f"{k}.{term}.se1", float(se1), "real", "net_gravity_results")
+    n = pd.to_numeric(r.get("nobs"), errors="coerce")
+    if pd.notna(n):
+        register_number(f"{k}.nobs", int(n), "count", "net_gravity_results")
+
+
 def _grav_table(res: pd.DataFrame | None,
                 rows: list[tuple[str, str, str]]) -> pd.DataFrame | None:
     """Gravity results table: a block of dyad covariates per specification.
@@ -4540,6 +5081,7 @@ def _grav_table(res: pd.DataFrame | None,
             r = d.loc[t]
             cands = [pd.to_numeric(r.get(c), errors="coerce") for c in ("se_tx", "se_rx")]
             se1 = max([v for v in cands if pd.notna(v)], default=float("nan"))
+            _register_grav_cell(spec, sample, t, r, se1)
             out.append({
                 "Spec": label if first else "",
                 "N": fnum(r.get("nobs"), "{:,.0f}") if first else "",
@@ -4553,6 +5095,155 @@ def _grav_table(res: pd.DataFrame | None,
             })
             first = False
     return pd.DataFrame(out) if out else None
+
+
+
+GRAV_OVERLAP_TERMS = [("logC_z", "Expected common customers, log (SD)"),
+                      ("O_z", "Footprint overlap (SD)"),
+                      ("size_prod_z", "size product (SD)"),
+                      ("size_absdiff_z", "size gap (SD)"),
+                      ("mix_cos_loo_z", "product-mix similarity (leave-one-out, SD)"),
+                      ("same_cohort", "same founding cohort")]
+GRAV_OVERLAP_LAYOUT = {
+    "panels": [{"cols": ["Panel"], "fmt": "\\textit{{Panel {letter}. {Panel}}}"}],
+    "width": "2.3cm", "header": {"Row": ""}, "size": "\\scriptsize",
+}
+# A PPML coefficient whose two-way and one-way errors both exceed this is separated
+# within the fixed effects, so it is not identified and prints as a dash.
+GRAV_OVERLAP_SE_CAP = 1e3
+
+
+def _grav_overlap_block(T: dict) -> None:
+    """Paper table net_gravity_overlap (LaTeX only) and its keys (Part E3, E4).
+
+    Read from net_gravity_overlap_results (net_7b_gravity_overlap.py) and
+    net_dyad_overlap (net_9_overlap.py); nothing is estimated here."""
+    res = load_table("net_gravity_overlap_results")
+    ov = load_table("net_dyad_overlap")
+    dy = T.get("net_dyads")
+    if res is None or ov is None or dy is None:
+        return
+    import json
+    diag_p = PROC / "net_gravity_overlap_diagnostics.json"
+    diag = json.loads(diag_p.read_text(encoding="utf-8")) if diag_p.exists() else {}
+
+    # coverage keys (E4)
+    k = "net.grav.overlap.coverage"
+    d = dy[(dy["phase"].astype(str) == "transactional-data") & ~dy["self_loop"].astype(bool)]
+    d = d.merge(ov[["transmitter_id", "receiver_id", "overlap_defined", "reason_missing"]],
+                on=["transmitter_id", "receiver_id"], how="left")
+    defined = d["overlap_defined"].astype(bool)
+    bank = defined & (pd.to_numeric(d["both_bank"], errors="coerce").fillna(0) == 1)
+    tie = pd.to_numeric(d["tie"], errors="coerce").fillna(0)
+    register_number(f"{k}.dyads", len(d), "count", "net_dyad_overlap")
+    register_number(f"{k}.defined", int(defined.sum()), "count", "net_dyad_overlap")
+    register_number(f"{k}.defined_share", float(defined.mean()), "share", "net_dyad_overlap")
+    register_number(f"{k}.bank_bank", int(bank.sum()), "count", "net_dyad_overlap")
+    register_number(f"{k}.bank_bank_share", float(bank.mean()), "share", "net_dyad_overlap")
+    register_number(f"{k}.realized", int(tie[bank].sum()), "count", "net_dyad_overlap")
+    register_number(f"{k}.realized_share", float(tie[bank].mean()), "share",
+                    "net_dyad_overlap")
+    for r in ("no_root", "not_in_panel", "digital", "no_geography"):
+        register_number(f"{k}.reason.{r}", int((d["reason_missing"] == r).sum()), "count",
+                        "net_dyad_overlap")
+    bb = diag.get("bank_bank", {})
+    for nm_, key in (("nobs", "dyads"), ("tx", "tx"), ("rx", "rx")):
+        if key in bb:
+            register_number(f"net.grav.overlap.sample.{nm_}", int(bb[key]), "count",
+                            "net_gravity_overlap_diagnostics")
+
+    r = res[res["sample"].astype(str) == "bank_bank"]
+    rows: list[dict] = []
+    cols = ["(1)", "(2)", "(3)", "(4)"]
+    for block, panel, boot in (("overlap_lpm", "Linear probability model (LPM)", True),
+                               ("overlap_ppml",
+                                "Poisson pseudo-maximum-likelihood (PPML)", False)):
+        b = r[r["block"].astype(str) == block]
+        kind = "lpm" if boot else "ppml"
+        for term, label in GRAV_OVERLAP_TERMS:
+            rb, rs, rp = {"Panel": panel, "Row": label}, {"Panel": panel, "Row": ""}, \
+                {"Panel": panel, "Row": ""}
+            for i, c in enumerate(cols, 1):
+                x = b[(b["spec"].astype(str) == f"overlap_c{i}")
+                      & (b["term"].astype(str) == term)]
+                if not len(x):
+                    rb[c] = rs[c] = rp[c] = ""
+                    continue
+                x = x.iloc[0]
+                se2 = pd.to_numeric(x.get("se"), errors="coerce")
+                se1 = max([v for v in (pd.to_numeric(x.get("se_tx"), errors="coerce"),
+                                       pd.to_numeric(x.get("se_rx"), errors="coerce"))
+                           if pd.notna(v)], default=float("nan"))
+                sep = (pd.notna(se1) and se1 > GRAV_OVERLAP_SE_CAP)
+                kk = f"net.grav.overlap.{kind}.c{i}.{_slug(term)}"
+                if sep:
+                    rb[c], rs[c], rp[c] = "—", "", ""
+                    continue
+                bv = float(x["beta"])
+                register_number(f"{kk}.b", bv, "real", "net_gravity_overlap_results")
+                if pd.notna(se2):
+                    register_number(f"{kk}.se", float(se2), "real",
+                                    "net_gravity_overlap_results")
+                pv = pd.to_numeric(x.get("pvalue"), errors="coerce")
+                if pd.notna(pv):
+                    register_number(f"{kk}.p", float(pv), "real", "net_gravity_overlap_results")
+                pb = pd.to_numeric(x.get("p_boot"), errors="coerce")
+                if pd.notna(pb):
+                    register_number(f"{kk}.p_boot", float(pb), "real",
+                                    "net_gravity_overlap_results")
+                se_txt = (f"({se2:.3f})" if pd.notna(se2) else
+                          (f"({se1:.3f})†" if pd.notna(se1) else ""))
+                rb[c] = f"{bv:+.3f} {se_txt}".strip()
+                rp[c] = f"[{fpv(pb)}]" if boot and pd.notna(pb) else ""
+            rows += [rb] + ([rp] if boot else [])
+        foot = {"Dyads": [], "Realized dyads": [], "Within R²": []}
+        for i, c in enumerate(cols, 1):
+            x = b[b["spec"].astype(str) == f"overlap_c{i}"]
+            n = int(pd.to_numeric(x["nobs"], errors="coerce").iloc[0]) if len(x) else 0
+            r2 = pd.to_numeric(x["r2_within"], errors="coerce").iloc[0] if len(x) else None
+            npos = pd.to_numeric(x["n_positive"], errors="coerce").iloc[0] \
+                if len(x) and "n_positive" in x.columns else None
+            register_number(f"net.grav.overlap.{kind}.c{i}.nobs", n, "count",
+                            "net_gravity_overlap_results")
+            if r2 is not None and pd.notna(r2):
+                register_number(f"net.grav.overlap.{kind}.c{i}.r2_within", float(r2), "real",
+                                "net_gravity_overlap_results")
+            foot["Dyads"].append(f"{n:,}")
+            foot["Realized dyads"].append(f"{int(npos):,}" if npos is not None
+                                          and pd.notna(npos) else "—")
+            foot["Within R²"].append(f"{r2:.3f}" if r2 is not None and pd.notna(r2) else "—")
+        for lab, vals in foot.items():
+            rows.append({"Panel": panel, "Row": lab, **dict(zip(cols, vals))})
+        rows.append({"Panel": panel, "Row": "Fixed effects",
+                     **{c: "Tx, Rx" for c in cols}})
+    dropped = bb.get("dropped_constant", [])
+    dropped_txt = ", ".join(GRAV_TERM_LABEL.get(t, t) for t in dropped
+                            if not t.endswith("_miss"))
+    note = (
+        "The sample is the dyads between brick-and-mortar commercial banks, the only "
+        "ones for which deposit geography is observed on both sides. Customer overlap is "
+        f"defined for {int(defined.sum())} of the {len(d):,} transactional data dyads "
+        f"({100 * defined.mean():.1f} percent), {int(bank.sum())} of them between banks, "
+        "and for none involving a payment institution. Expected common customers sums, "
+        "over minimum comparable areas (MCA), the population of the area times the "
+        "product of the two institutions' deposit market shares in 2022Q4. Footprint "
+        "overlap sums, over MCAs, the smaller of the two institutions' shares of own "
+        "deposits. Both are standardized on this sample, and SD marks a covariate "
+        "measured in standard deviations. Column (1) repeats the specification of the "
+        "extensive-margin table on this sample, without the covariates that do not vary "
+        f"in it ({dropped_txt}, and the missingness indicators). LPM is the linear "
+        "probability model, PPML is Poisson pseudo-maximum-likelihood, and FE denotes "
+        "fixed effects, here transmitter (Tx) and receiver (Rx) fixed effects. Standard "
+        "errors in parentheses beside each coefficient are two-way clustered on "
+        "transmitter and receiver, and a "
+        "dagger marks a one-way error shown where the two-way estimate is degenerate. "
+        "Brackets report restricted wild cluster bootstrap p-values, the larger of the "
+        "transmitter-clustered and receiver-clustered values. PPML rows carry no "
+        "bootstrap, drop the dyads of institutions with no adjusted volume in the "
+        "sample, and show a dash for a covariate that the fixed effects separate.")
+    register_tex(pd.DataFrame(rows), "net_gravity_overlap",
+                 "Customer overlap and link formation among brick-and-mortar banks",
+                 note, GRAV_OVERLAP_LAYOUT)
 
 
 def _grav_universe(T: dict) -> list[str]:
@@ -4569,6 +5260,48 @@ def _grav_universe(T: dict) -> list[str]:
     ties = int(tie.sum())
     ties_ns = int(tie[~is_self].sum())
     est_n = len(d) - self_cells
+    k = "net.grav.universe.td"
+    mq = T.get("net_meso_node_quarter")
+    if mq is not None and "community" in mq.columns:
+        _orgs = set(d["transmitter_id"]) | set(d["receiver_id"])
+        _a = mq[(mq["phase"].astype(str) == "transactional-data")
+                & (mq["quarter"].astype(str) == "alltime") & mq["org_id"].isin(_orgs)]
+        _vc = _a["community"].value_counts()
+        if len(_vc) >= 2:
+            register_number(f"{k}.community.largest", int(_vc.iloc[0]), "count",
+                            "derived: net_meso_node_quarter alltime (md L849)")
+            register_number(f"{k}.community.second", int(_vc.iloc[1]), "count",
+                            "derived: net_meso_node_quarter alltime (md L849)")
+            register_number(f"{k}.community.singletons", int((_vc == 1).sum()), "count",
+                            "derived: net_meso_node_quarter alltime (md L849)")
+    register_number(f"{k}.transmitters", d["transmitter_id"].nunique(), "count", "md L716")
+    register_number(f"{k}.receivers", d["receiver_id"].nunique(), "count", "md L716")
+    register_number(f"{k}.potential", len(d), "count", "md L716")
+    register_number(f"{k}.self_cells", self_cells, "count", "md L717")
+    register_number(f"{k}.estimation", est_n, "count", "md L718")
+    register_number(f"{k}.realized", ties, "count", "md L719")
+    register_number(f"{k}.realized_distinct", ties_ns, "count", "md L719")
+    register_number(f"{k}.realized_share", ties_ns / max(est_n, 1), "share", "md L720")
+    # A3: counts the method text (md L757, L1283, L1285) prints as words
+    orgs = set(d["transmitter_id"]) | set(d["receiver_id"])
+    register_number(f"{k}.institutions", len(orgs), "count", "derived: transmitters or receivers")
+    register_number(f"{k}.both_roles", len(set(d["transmitter_id"]) & set(d["receiver_id"])),
+                    "count", "derived: transmitters and receivers")
+    at = T.get("net_node_attrs")
+    if at is not None:
+        aa = at[at["org_id"].isin(orgs)]
+        register_number(f"{k}.no_root", int(aa["cnpj_root"].isna().sum()), "count",
+                        "derived: net_node_attrs.cnpj_root missing")
+        if "log_total_assets" in aa.columns:
+            register_number(f"{k}.no_assets", int(aa["log_total_assets"].isna().sum()),
+                            "count", "derived: net_node_attrs.log_total_assets missing")
+    ns = d[~is_self]
+    sc = ns[pd.to_numeric(ns["same_conglomerate"], errors="coerce").fillna(0) == 1]
+    register_number(f"{k}.same_conglomerate.dyads", len(sc), "count",
+                    "derived: net_dyads.same_conglomerate")
+    register_number(f"{k}.same_conglomerate.ties",
+                    int(pd.to_numeric(sc["tie"], errors="coerce").fillna(0).sum()), "count",
+                    "derived: net_dyads.same_conglomerate and tie")
     rows = pd.DataFrame([
         {"Quantity": "Rostered transmitters x receivers",
          "Count": f"{d['transmitter_id'].nunique()} x {d['receiver_id'].nunique()}"},
@@ -4581,8 +5314,13 @@ def _grav_universe(T: dict) -> list[str]:
         {"Quantity": "Realized share of the estimation universe",
          "Count": f"{100 * ties_ns / max(est_n, 1):.1f}%"},
     ])
-    return [md_table(rows, tex=("net_gravity_universe",
-                                "Transactional-data dyad universe."))]
+    _grav_overlap_block(T)
+    tx_by_rx = f"{d['transmitter_id'].nunique()} x {d['receiver_id'].nunique()}"
+    return [md_table(rows, tex=(
+        "net_gravity_universe", "Dyad universe, transactional data", GRAV_UNIVERSE_NOTE,
+        {"width": "2.4cm", "header": {"Quantity": "", "Count": "Count"},
+         "values": {"Quantity": UNIVERSE_LABELS,
+                    "Count": {tx_by_rx: tx_by_rx.replace(" x ", " × ")}}}))]
 
 
 def _grav_lead(T: dict, res: pd.DataFrame | None) -> list[str]:
@@ -4659,7 +5397,8 @@ def _grav_extensive(res: pd.DataFrame | None) -> list[str]:
     if t is None:
         return p + [pending_note("net_7_gravity.py")]
     p.append(md_table_fixed(t, tex=("net_gravity_extensive",
-                                    "Extensive margin: does a directed link exist.",
+                                    "Link formation on the extensive margin, "
+                                    "transactional data",
                                     GRAV_EXTENSIVE_NOTE, GRAV_EXTENSIVE_LAYOUT)))
     bb_p = _grav_term_scalar(res, "lpm_fe", "td", "both_bank", "pvalue")
     bb_b = _grav_term_scalar(res, "lpm_fe", "td", "both_bank", "p_boot")
@@ -4692,7 +5431,8 @@ def _grav_volume(res: pd.DataFrame | None) -> list[str]:
     if t is None:
         return p + [pending_note("net_7_gravity.py")]
     p.append(md_table_fixed(t, tex=("net_gravity_volume",
-                                    "Intensive margin: volume over the dyad grid.",
+                                    "Link formation on the intensive margin, "
+                                    "transactional data",
                                     GRAV_VOLUME_NOTE, GRAV_VOLUME_LAYOUT)))
     # Support and p-values read from the same stored rows the table prints; the
     # hand-typed "thousands of dyads, p near 0.02" had drifted from the table.
@@ -4717,6 +5457,7 @@ def _grav_volume(res: pd.DataFrame | None) -> list[str]:
     n_adj = _grav_scalar(res, "ppml_fe", "td", "nobs")
     n_raw = _grav_scalar(res, "ppml_raw", "td", "nobs")
     if n_adj and n_raw:
+        register_number("net.grav.ppml_fe.td.dropped", int(n_raw - n_adj), "count", "md L800")
         p.append(
             f"The adjusted-volume specification estimates on {n_adj:,.0f} of the "
             f"{n_raw:,.0f} dyads. The {n_raw - n_adj:,.0f} it drops are the full dyad "
@@ -4740,8 +5481,8 @@ def _grav_panel(res: pd.DataFrame | None) -> list[str]:
     if t is None:
         return p + [pending_note("net_7_gravity.py")]
     p.append(md_table_fixed(t, tex=("net_gravity_panel",
-                                    "Quarterly entry hazard and densification.",
-                                    None, GRAV_PANEL_LAYOUT)))
+                                    "Entry hazard and densification, transactional data",
+                                    GRAV_PANEL_NOTE, GRAV_PANEL_LAYOUT)))
     n_a = _grav_scalar(res, "entry_lpm", "td_atrisk", "nobs")
     n_b = _grav_scalar(res, "entry_lpm_nodefe", "td_atrisk", "nobs")
     same = (n_a is not None and n_b is not None and int(n_a) == int(n_b))
@@ -4799,8 +5540,8 @@ def _grav_reflect(res: pd.DataFrame | None) -> list[str]:
     if t is None:
         return p + [pending_note("net_7_gravity.py")]
     p.append(md_table_fixed(t, tex=("net_gravity_reflect",
-                                    "Louvain co-membership, reported but not a driver.",
-                                    None, GRAV_REFLECT_LAYOUT)))
+                                    "Specifications with community co-membership",
+                                    GRAV_REFLECT_NOTE, GRAV_REFLECT_LAYOUT)))
     p.append(
         "The rows are shown so the exclusion is auditable rather than merely asserted, "
         "and they also show it was a conservative call: once institution fixed effects "
@@ -4827,6 +5568,13 @@ def _grav_fit(T: dict) -> list[str]:
         a = pd.to_numeric(g["actual"], errors="coerce")
         f = pd.to_numeric(g["predicted"], errors="coerce")
         gap = pd.to_numeric(g["gap"], errors="coerce")
+        _k = f"net.grav.nodefit.{'out' if 'Out' in lab else 'in'}"
+        register_number(f"{_k}.n", len(g), "count", "net_gravity_nodefit")
+        register_number(f"{_k}.corr", float(a.corr(f)), "real", "net_gravity_nodefit")
+        register_number(f"{_k}.mean_abs_gap", float(gap.abs().mean()), "real",
+                        "net_gravity_nodefit")
+        register_number(f"{_k}.max_over", float(gap.max()), "real", "net_gravity_nodefit")
+        register_number(f"{_k}.max_under", float(gap.min()), "real", "net_gravity_nodefit")
         rows.append({"Margin": lab, "Institutions": f"{len(g):,}",
                      "corr(actual, predicted)": f"{a.corr(f):.2f}",
                      "Mean absolute gap (ties)": f"{gap.abs().mean():.1f}",
@@ -4844,8 +5592,8 @@ def _grav_fit(T: dict) -> list[str]:
         # + signs and trailing zeros, and tabulate's numparse strips both.
         p.append(md_table_fixed(pd.DataFrame(rows),
                                 tex=("net_gravity_nodefit",
-                                     "Observable-attribute fit of the node margins.",
-                                     None, GRAV_NODEFIT_LAYOUT)))
+                                     "Fit of observable attributes to the number of "
+                                     "partners", GRAV_NODEFIT_NOTE, GRAV_NODEFIT_LAYOUT)))
         # Read the fit off the frame just printed: corr^2 is the share of variance, and
         # the hand-typed "about half" had confused a correlation near 0.55 with R^2.
         rs = [float(r["corr(actual, predicted)"]) for r in rows]
@@ -5471,6 +6219,9 @@ def _pi_when(T: dict) -> list[str]:
 
     if fw:
         known = [(k, v) for k, v in sorted(fw.items(), key=lambda kv: kv[1])]
+        for _f, _d in known:
+            register_number(f"net.pi.apis.first_week.{str(_f).replace('-', '_')}", str(_d),
+                            "date", "md L929")
         s = ("**And the phase does not have one start date; it has several unrelated "
              "ones, because its API families arrived separately.** First observed week "
              "per family in `net_layer_edges_week`: "
@@ -5501,6 +6252,11 @@ def _pi_apis(T: dict) -> list[str]:
 
     live = lay[lay["_s"] > 0.02]
     tail = lay[lay["_s"] <= 0.02]
+    for _, _r in lay.iterrows():
+        register_number(f"net.pi.apis.share.{str(_r['layer_key']).replace('-', '_')}",
+                        float(_r["_s"]), "share", "md L933")
+    register_number("net.pi.apis.legacy.n", len(tail), "count", "md L933")
+    register_number("net.pi.apis.legacy.share", float(tail["_s"].sum()), "share", "md L933")
     names = "; ".join(f"`{r['layer_key']}` at {100 * r['_s']:.1f}% of PI adjusted volume"
                       for _, r in live.iterrows())
     p.append(
@@ -5520,6 +6276,11 @@ def _pi_apis(T: dict) -> list[str]:
         if len(odd):
             r = odd.iloc[0]
             top = pd.to_numeric(r.get("cat_share_top"), errors="coerce")
+            if pd.notna(top):
+                register_number("net.pi.apis.automatic_payments.top_category_share",
+                                float(top), "share", "md L935")
+                register_number("net.pi.apis.automatic_payments.other_share",
+                                1 - float(top), "share", "md L935")
             p.append(
                 "**The semantic-category layer is a majority vote, not a partition, and "
                 "on PI it mislabels the largest family wholesale.** `net_4_layers.py` "
@@ -5552,6 +6313,10 @@ def _pi_apis(T: dict) -> list[str]:
             old_end = d[d["api_id"].astype(str).isin(set(tail["layer_key"].astype(str)))]
             new = d[d["api_id"].astype(str) == "payments"]
             if len(old_end) and len(new):
+                register_number("net.pi.apis.legacy.last_week", str(old_end["date"].max()),
+                                "date", "md L937")
+                register_number("net.pi.apis.payments.first_week", str(new["date"].min()),
+                                "date", "md L937")
                 s += (f" The handover is one week wide: the legacy slugs stop at "
                       f"{str(old_end['date'].max())} and `payments` starts at "
                       f"{str(new['date'].min())}, consecutive weeks with no overlap — a "
@@ -5604,6 +6369,15 @@ def _pi_scale(T: dict, name_map: dict) -> list[str]:
     peak_q, peak_v = str(live.idxmax()), float(live.max())
     last_q, last_v = str(live.index[-1]), float(live.iloc[-1])
     first_q, first_v = str(live.index[0]), float(live.iloc[0])
+    _k = "net.pi.scale.share_of_td"
+    register_number(f"{_k}.alltime", float(all_sh), "share", "md L943")
+    register_number(f"{_k}.first", first_v, "share", "md L943")
+    register_number(f"{_k}.first_q", first_q, "label", "md L943")
+    register_number(f"{_k}.peak", peak_v, "share", "md L943")
+    register_number(f"{_k}.peak_q", peak_q, "label", "md L943")
+    register_number(f"{_k}.last", last_v, "share", "md L943")
+    register_number(f"{_k}.last_q", last_q, "label", "md L943")
+    register_number(f"{_k}.fold", last_v / first_v, "real", "md L943")
 
     p.append(
         f"**Payment initiation is a rounding error on transactional data that has grown "
@@ -5637,8 +6411,8 @@ def _pi_scale(T: dict, name_map: dict) -> list[str]:
         "are not comparable:")
     p.append(md_table_fixed(pd.DataFrame(rows), tex=(
         "net_pi_scale",
-        "Payment-initiation volume against transactional data, by quarter (sums of "
-        "weekly adjusted calls).")))
+        "Payment initiation volume relative to transactional data, by quarter",
+        PI_SCALE_NOTE)))
 
     em = T.get("net_edges_month")
     if em is not None and {"month", "phase", "receiver_id", "total_adj"} <= set(em.columns):
@@ -5673,6 +6447,14 @@ def _pi_scale(T: dict, name_map: dict) -> list[str]:
             n_firms = lead["org"].nunique()
             longest = max(runs, key=lambda t: t[3])
             last = runs[-1]
+            _k = "net.pi.monthly_top_rx"
+            register_number(f"{_k}.max_month", str(top["month"]), "label", "md L964")
+            register_number(f"{_k}.max_share", float(top["share"]), "share", "md L964")
+            register_number(f"{_k}.months", len(lead), "count", "md L964")
+            register_number(f"{_k}.firms", int(n_firms), "count", "md L964")
+            register_number(f"{_k}.spells", len(runs), "count", "md L964")
+            register_number(f"{_k}.longest_spell", int(longest[3]), "count", "md L964")
+            register_number(f"{_k}.current_spell", int(last[3]), "count", "md L964")
             s = (f"**Underneath that quarterly series the phase is one or two firms at a "
                  f"time, and they are not the same firms for long.** Taking the largest "
                  f"receiver of each month in `net_edges_month`, the single most "
@@ -5722,6 +6504,12 @@ def _pi_usage(T: dict, name_map: dict) -> list[str]:
 
     q0 = str(b5_tx.index[0])
     rest = b5_tx.iloc[1:]
+    _k = "net.pi.composition.b5_tx"
+    if b5_alltime is not None:
+        register_number(f"{_k}.alltime", b5_alltime, "share", "md L972")
+    register_number(f"{_k}.first", float(b5_tx.iloc[0]), "share", "md L972")
+    register_number(f"{_k}.rest_min", float(rest.min()), "share", "md L972")
+    register_number(f"{_k}.rest_max", float(rest.max()), "share", "md L972")
     p.append(
         "**The supply side is flat after its opening quarter, and the qualifier is "
         "load-bearing.** The big five carry "
@@ -5776,6 +6564,8 @@ def _pi_usage(T: dict, name_map: dict) -> list[str]:
         if cross_bloc and agg_rx is not None and ip_rx is not None:
             gap = abs(float(agg_rx.get(cross_seg, float("nan")))
                       - float(ip_rx.get(cross_seg, float("nan"))))
+            if cross_bloc == cross_seg:
+                register_number("net.pi.composition.crossover_gap", gap, "share", "md L976")
             s += (f" It is dated on two independent classifications that were not built "
                   f"to agree. `seg_type` is read off the institutions' own regulatory "
                   f"segment in `net_node_attrs` and is data-driven; the `bloc` scheme is "
@@ -5800,6 +6590,15 @@ def _pi_usage(T: dict, name_map: dict) -> list[str]:
         nu_q, _ = _pi_named(rx_q, "NUBANK")
         ratio_q = (pd.to_numeric(nu_q.get("out_in_ratio"), errors="coerce")
                    if nu_q is not None else float("nan"))
+        _k = "net.pi.nubank"
+        register_number(f"{_k}.tx_rank", int(nu_tx_rank), "count", "md L978")
+        register_number(f"{_k}.rx_rank", int(nu_rx_rank), "count", "md L978")
+        register_number(f"{_k}.tx_share", float(nu_tx["_s"]), "share", "md L978")
+        register_number(f"{_k}.rx_share", float(nu_rx["_s"]), "share", "md L978")
+        if pd.notna(ratio_q):
+            register_number(f"{_k}.ratio_2026q2", float(ratio_q), "real", "md L978")
+        if pd.notna(ratio_all):
+            register_number(f"{_k}.ratio_alltime", float(ratio_all), "real", "md L978")
         p.append(
             f"**The residual is one institution, and it is not the one the segment story "
             f"predicts.** {str(nu_tx['org_name'])} is simultaneously the **#{nu_tx_rank} "
@@ -5834,6 +6633,8 @@ def _pi_usage(T: dict, name_map: dict) -> list[str]:
     a_tx = _alltime("bloc", "aggregator_initiator", "tx")
     a_rx = _alltime("bloc", "aggregator_initiator", "rx")
     if a_tx is not None and a_rx is not None:
+        register_number("net.pi.composition.agg.tx_alltime", a_tx, "share", "md L980")
+        register_number("net.pi.composition.agg.rx_alltime", a_rx, "share", "md L980")
         p.append(
             f"The bloc cut states the same asymmetry in one line: the curated "
             f"aggregator-and-initiator bloc **supplies {100 * a_tx:.2f}% of PI outflow "
@@ -5867,8 +6668,8 @@ def _pi_usage(T: dict, name_map: dict) -> list[str]:
             "never differenced:")
         p.append(md_table_fixed(pd.DataFrame(rows), tex=(
             "net_pi_composition",
-            "Payment-initiation volume shares by institution class and quarter.", None,
-            PI_COMPOSITION_LAYOUT)))
+            "Payment initiation volume shares by institution class and quarter",
+            PI_COMPOSITION_NOTE, PI_COMPOSITION_LAYOUT)))
 
     n_two = _pi_val(T, "n_pi_two_sided")
     n_act = _pi_val(T, "n_pi_active")
@@ -5876,6 +6677,8 @@ def _pi_usage(T: dict, name_map: dict) -> list[str]:
     n_only = _pi_val(T, "n_pi_only")
     ro_share = _pi_class(T, "role", "receive_only", "rx")
     if None not in (n_two, n_act):
+        register_number("net.pi.roles.two_sided", int(n_two), "count", "md L1000")
+        register_number("net.pi.roles.active", int(n_act), "count", "md L1000")
         s = (f"**Two-sidedness is the exception in PI, unlike in transactional data.** "
              f"{int(n_two)} of {int(n_act)} PI-active institutions appear on both sides")
         if n_ro is not None and u is not None:
@@ -5885,6 +6688,8 @@ def _pi_usage(T: dict, name_map: dict) -> list[str]:
                   & (u["quarter"].astype(str) == "alltime")]
             if len(d):
                 v = float(pd.to_numeric(d["share"], errors="coerce").iloc[0])
+                register_number("net.pi.roles.receive_only", int(n_ro), "count", "md L1000")
+                register_number("net.pi.roles.receive_only_share", v, "share", "md L1000")
                 s += (f", and the {int(n_ro)} that **only ever receive** take "
                       f"**{100 * v:.2f}% of all PI inflow** — a tenth of the receivers "
                       f"holding a quarter of the demand side, none of it reciprocated")
@@ -5901,6 +6706,10 @@ def _pi_usage(T: dict, name_map: dict) -> list[str]:
             if len(d):
                 n_tx_only = int(len(d))
                 sh_tx_only = float(pd.to_numeric(d["share"], errors="coerce").sum())
+        register_number("net.pi.roles.pi_only", int(n_only), "count", "md L1002")
+        if n_tx_only is not None and sh_tx_only is not None:
+            register_number("net.pi.roles.pi_only_tx", int(n_tx_only), "count", "md L1002")
+            register_number("net.pi.roles.pi_only_tx_share", sh_tx_only, "share", "md L1002")
         s = (f"**And {int(n_only)} institutions appear in payment initiation and never in "
              f"transactional data at all** — a population invisible to every other "
              f"section of this report")
@@ -5956,6 +6765,17 @@ def _pi_structure(T: dict) -> list[str]:
     cvol = _ends(m, "core_vol_share") if m is not None else None
     nodf = _ends(m, "nodf") if m is not None else None
 
+    _k = "net.pi.structure"
+    register_number(f"{_k}.quarters", len(g.index), "count",
+                    "derived: quarters in net_metrics_global_quarter (md L1012 'thirteen')")
+    for _nm, _e, _kind in (("density", den, "real"), ("core_size", core, "count"),
+                           ("core_vol_share", cvol, "real"), ("nodf", nodf, "real"),
+                           ("reciprocity", rec, "real"), ("w_reciprocity", wrec, "real")):
+        if _e:
+            for _i, _lab in ((0, "first"), (1, "last")):
+                register_number(f"{_k}.{_nm}.{_lab}",
+                                int(_e[_i]) if _kind == "count" else float(_e[_i]), _kind,
+                                "md L1008 to L1010")
     bits = []
     if den:
         bits.append(f"density {den[0]:.3f} → {den[1]:.3f}")
@@ -5981,6 +6801,10 @@ def _pi_structure(T: dict) -> list[str]:
         wser = pd.to_numeric(g["w_reciprocity"], errors="coerce").dropna()
         wpk_q, wpk = str(wser.idxmax()), float(wser.max())
         rser = pd.to_numeric(g["reciprocity"], errors="coerce").dropna()
+        register_number("net.pi.structure.w_reciprocity.peak", wpk, "real", "md L1010")
+        register_number("net.pi.structure.w_reciprocity.peak_q", wpk_q, "label", "md L1010")
+        register_number("net.pi.structure.reciprocity.min", float(rser.min()), "real", "md L1010")
+        register_number("net.pi.structure.reciprocity.max", float(rser.max()), "real", "md L1010")
         p.append(
             f"**The clearest finding here is one the two reciprocity measures only make "
             f"visible together.** Binary reciprocity is trendless — it moves inside "
@@ -6005,6 +6829,13 @@ def _pi_structure(T: dict) -> list[str]:
             m1, m2 = float(hh[e1].mean()), float(hh[e2].mean())
             x1, x2 = float(hh[e1[-1]]), float(hh[e2[-1]])
             d_end, d_mean = x2 - x1, m2 - m1
+            _k = "net.pi.era.hhi_rx"
+            register_number(f"{_k}.end1", x1, "real", "md L1012")
+            register_number(f"{_k}.end2", x2, "real", "md L1012")
+            register_number(f"{_k}.mean1", m1, "real", "md L1012")
+            register_number(f"{_k}.mean2", m2, "real", "md L1012")
+            register_number(f"{_k}.end_change", d_end / x1, "share", "md L1012")
+            register_number(f"{_k}.mean_change", d_mean / m1, "share", "md L1012")
             p.append(
                 f"**And one caveat has to travel with every era comparison in this "
                 f"section, because the panel supports two opposite summaries of the same "
@@ -6050,7 +6881,7 @@ def _pi_structure(T: dict) -> list[str]:
         "the last three are `net_meso_summary_quarter`:")
     p.append(md_table_fixed(pd.DataFrame(rows), tex=(
         "net_pi_structure",
-        "Payment-initiation network structure by quarter (quarterly union graph).", None,
+        "Payment initiation network structure by quarter", PI_STRUCTURE_NOTE,
         PI_STRUCTURE_LAYOUT)))
     return p
 
@@ -6076,6 +6907,14 @@ def _pi_fragility(T: dict, name_map: dict) -> list[str]:
                   if len(rnd) else None)
             if len(tg) >= 2:
                 lo, hi = tg.iloc[0], tg.iloc[-1]
+                _q = qlast.lower()
+                register_number(f"net.rem.pi.{_q}.targeted_k3.min", float(lo["_v"]), "share",
+                                "md L1034")
+                register_number(f"net.rem.pi.{_q}.targeted_k3.max", float(hi["_v"]), "share",
+                                "md L1034")
+                if rv is not None:
+                    register_number(f"net.rem.pi.{_q}.random.at_risk.k3", rv, "share",
+                                    "md L1034")
                 p.append(
                     f"**In payment initiation the targeted removal rules do not agree, "
                     f"and the spread between them is larger than most of the quantities "
@@ -6149,6 +6988,17 @@ def _pi_fragility(T: dict, name_map: dict) -> list[str]:
                     break
             if gap is not None:
                 r, rp, ra = gap
+                _k = "net.pi.centrality.pr_vs_authority"
+                register_number(f"{_k}.month", str(mon), "label", "md L1038")
+                register_number(f"{_k}.rank_pagerank", rp, "count", "md L1038")
+                register_number(f"{_k}.rank_authority", ra, "count", "md L1038")
+                register_number(f"{_k}.pagerank", float(r["_p"]), "real", "md L1038")
+                register_number(f"{_k}.authority", float(r["_a"]), "real", "md L1038")
+                if pick(d, "in_degree") and pick(d, "in_strength"):
+                    register_number(f"{_k}.in_degree", int(r[pick(d, "in_degree")]), "count",
+                                    "md L1038")
+                    register_number(f"{_k}.in_strength", float(r[pick(d, "in_strength")]),
+                                    "real", "md L1038")
                 extra = ""
                 c_deg, c_str = pick(d, "in_degree"), pick(d, "in_strength")
                 if c_deg and c_str:
@@ -6229,8 +7079,8 @@ def _pi_gravity(T: dict) -> list[str]:
         "p-value:")
     p.append(md_table_fixed(tbl, tex=(
         "net_pi_gravity",
-        "Dyadic gravity, payment initiation beside transactional data (all-time).", None,
-        PI_GRAVITY_LAYOUT)))
+        "Link formation in payment initiation and in transactional data",
+        PI_GRAVITY_NOTE, PI_GRAVITY_LAYOUT)))
     return p
 
 
@@ -6396,6 +7246,11 @@ def _trap_tie_is_presence(T: dict) -> str:
          "calls all failed")
     z = _zero_adj_pairs(T)
     if z:
+        for _ph, _n in z.items():
+            register_number(f"net.qual.zero_adj_pairs.{net_paper_numbers.PH.get(_ph, _ph)}",
+                            int(_n), "count", "md L1462")
+        register_number("net.qual.zero_adj_pairs.all", int(sum(z.values())), "count",
+                        "md L1462")
         order = [p for p in PHASES if p in z] + [p for p in sorted(z) if p not in PHASES]
         named = [(PHASE_LABEL.get(p, p).split(" (")[0].lower(), z[p]) for p in order]
         s += (" — " + " and ".join(f"{n} pairs in {lab}" for lab, n in named)
@@ -6634,6 +7489,25 @@ def _timing_para(T: dict) -> str:
         "do, and the single bilateral pair-week ever probed came back at 1.55.")
 
 
+def _timing_trap_sentence(T: dict) -> str:
+    """The 15.4 summary of the 13.12 tests, from the same `_funnel_timing_tests` run
+    (A4, approved by Pedro 2026-11-17), so the two sections cannot disagree."""
+    r = _funnel_timing_tests(T)
+    if r is None:
+        return ("The tests that rule the timing story out are in section 13.12. ")
+    sm = r["smooth"]
+    worse = min(sm[w] for w in (2, 3, 4, 8)) >= sm[1]
+    return (f"The excursions are not blips: {100 * r['share_in_runs3']:.1f}% of them sit "
+            "inside a run of at least three consecutive weeks, and one series is above 1 "
+            f"in {r['top_over']} of its {r['top_weeks']} weeks, {r['top_run']} of them "
+            "consecutive — which under a one-week lag would require the denominator to "
+            f"grow by a factor of {_sci(r['top_run_prod'])} across the run. There is no "
+            "compensating dip on the other side either, and smoothing "
+            + ("raises the count instead of washing it out. " if worse else
+               f"does not wash it out ({sm[8]} of {sm[1]} points stay above 1 under an "
+               "eight-week mean). "))
+
+
 def _trap_funnel_gt_one(T: dict) -> str:
     """The 15.4 entry on the per-institution funnel panels: two silent failure modes."""
     s = ("so neither panel can be treated as a well-behaved share. Both properties are "
@@ -6651,14 +7525,9 @@ def _trap_funnel_gt_one(T: dict) -> str:
                 "reading — a numerator matched against the previous week's denominator "
                 "— is wrong, was asserted in this report and in the scripts that "
                 "build and check the panel until it was tested, and is comfortable "
-                "because a stray ratio looks like a blip. Measured on the stored panels (2026-08-27), the "
-                "excursions are not blips: 69.5% of them sit inside a run of at least "
-                "three consecutive weeks, and one series is above 1 in 40 of its 42 "
-                "weeks, 39 of them consecutive — which under a one-week lag would "
-                "require the denominator to grow by a factor of $10^{10}$ across the "
-                "run. There is no compensating dip on the other side either, and "
-                "smoothing raises the count instead of washing it out. What the "
-                "excursion actually tracks is the organisation filter: "
+                "because a stray ratio looks like a blip. "
+              + _timing_trap_sentence(T)
+              + "What the excursion actually tracks is the organisation filter: "
               + (f"{nat[0]} of {nat[1]:,} national weekly rates in `net_funnel_week` "
                  f"exceed 1, {n_over} of {n_rows:,} institution-weeks do, and the one "
                  "bilateral pair-week ever probed came back above 1 (1.55, measured "
@@ -6946,6 +7815,33 @@ def _payments_drift(T: dict) -> str:
     return f"{a['rate']:.2f} in {a['date'][:7]} to {b['rate']:.2f} in {b['date'][:7]}"
 
 
+def _register_of_contrast(T: dict) -> tuple[int, int] | None:
+    """A3: the Open Finance participants of the outcome panel (`has_of`) and how many
+    sit at zero exposure, which the method prose types ("90 of the 128")."""
+    p = T.get("net_outcome_panel")
+    if p is None or not {"cnpj_root", "has_of", "expo_in"} <= set(p.columns):
+        return None
+    g = p.groupby("cnpj_root").agg(of=("has_of", "max"), ex=("expo_in", "max"))
+    of = g[g["of"].astype(bool)]
+    register_number("net.out.panel.of_participants", len(of), "count",
+                    "derived: net_outcome_panel has_of by cnpj_root (md L1261)")
+    register_number("net.out.panel.of_zero_exposure", int((of["ex"].fillna(0) == 0).sum()),
+                    "count", "derived: net_outcome_panel expo_in == 0 (md L1261)")
+    return len(of), int((of["ex"].fillna(0) == 0).sum())
+
+
+def _register_top100(T: dict) -> None:
+    """A3: the top-100 pair share the method prose types ("over 90%"), computed with
+    net_1_quality's rule: all pairs of of_pair_totals, both phases, self pairs in."""
+    pt = T.get("of_pair_totals")
+    if pt is None or "total_alltime" not in pt.columns:
+        return
+    v = pd.to_numeric(pt["total_alltime"], errors="coerce").fillna(0)
+    register_number("net.data.top100_share", float(v.sort_values(ascending=False)
+                                                   .head(100).sum() / v.sum()),
+                    "share", "derived: net_1_quality top-100 rule (md L1205)")
+
+
 def sec13_methods(T: dict) -> str:
     """Definitions, formulas and implementation notes for every metric in the report.
 
@@ -6953,6 +7849,9 @@ def sec13_methods(T: dict) -> str:
     must not drift with the data. Math is TeX between $…$ / $$…$$, which render_md.py
     typesets with MathJax before printing the PDF.
     """
+    _register_top100(T)
+    _ofc = _register_of_contrast(T)
+    _ofc_txt = (f"{_ofc[1]} of the {_ofc[0]}" if _ofc else "most of the")
     items = [
         "## 13 Methods: definitions and formulas",
         "Every quantity in this report is defined here, with the formula actually "
@@ -7320,7 +8219,7 @@ def sec13_methods(T: dict) -> str:
         "while the stored table stays raw. Any other reader of that table must apply "
         "the same factor.",
         "**What the contrast actually compares.** Exposure is zero for a conglomerate "
-        "the transactional-data network never delivers to, and 90 of the 128 Open "
+        f"the transactional-data network never delivers to, and {_ofc_txt} Open "
         "Finance participants in the outcome panel sit at exactly zero — some of them "
         "transmit data without receiving any. The comparison is therefore "
         "*data-receivers against everyone else*, not *Open Finance participants against "
@@ -7907,7 +8806,7 @@ def main() -> None:
                     help="also render NETWORK_OPFIN.pdf via Open_Finance_Debt/render_md.py")
     ap.add_argument("--numbers", action="store_true",
                     help="also write paper_numbers_macros.tex and paper_numbers.md next to "
-                         "V_Main.tex (paper number macros, \pn{key})")
+                         "V_Main.tex (paper number macros, \\pn{key})")
     ap.add_argument("--tex", action="store_true",
                     help="also write booktabs .tex fragments of the paper-relevant tables "
                          "into Drafts/Open_Fin/Open_Finance_Competition/tables/ for \\input{}")
