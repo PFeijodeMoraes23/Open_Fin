@@ -61,6 +61,8 @@ CODE = HERE.parent
 sys.path.insert(0, str(CODE / "Open_Finance_Debt"))
 
 from utils import paths  # noqa: E402
+import net_paper  # noqa: E402
+from net_paper import txt  # noqa: E402
 
 import numpy as np       # noqa: E402
 import pandas as pd      # noqa: E402
@@ -98,6 +100,22 @@ BD_COLOR = {"B": "#1565C0", "D": "#E64A19"}
 BD_NAME = {"B": "brick-and-mortar", "D": "digital"}
 PHASES = ["transactional-data", "payment-initiation"]
 PHASE_SHORT = {"transactional-data": "TD", "payment-initiation": "PI"}
+PHASE_WORDS = {"transactional-data": "Transactional data",
+               "payment-initiation": "Payment initiation"}
+# Panels behind each figure, for the paper sidecar (net_paper.prepare).
+FIG_PANELS = {
+    "n5_network_map_td.png": ("net_edges_quarter",),
+    "n6_network_map_pi.png": ("net_edges_quarter",),
+    "n7_adjacency_heatmap.png": ("net_edges_week", "net_meso_node_quarter"),
+    "n8_flows_top.png": ("net_edges_quarter",),
+    "n9_temporal_maps.png": ("net_edges_quarter",),
+    "n10_concentration_series.png": ("net_metrics_global_week", "net_metrics_node_month"),
+    "n11_degree_distributions.png": ("net_edges_quarter",),
+    "n12_edge_survival.png": ("net_edge_survival", "net_temporal_quarter"),
+    "n21_removal_curves.png": ("net_removal_curve_quarter",),
+    "n23_payment_initiation.png": ("net_edges_month", "net_edges_quarter",
+                                   "net_pi_usage_quarter", "net_funnel_week"),
+}
 PHASE_COLOR = {"transactional-data": OKABE[0], "payment-initiation": OKABE[1]}
 ALPHA_DEFAULT = 0.05
 N9_QUARTERS = ["2023Q1", "2023Q3", "2024Q2", "2025Q1", "2025Q3", "2026Q2"]
@@ -197,8 +215,8 @@ def _pick(df: pd.DataFrame, candidates: list[str], table: str) -> str:
 
 
 def _save(fig, fname: str) -> None:
+    out = net_paper.prepare(fig, FIG, fname, FIG_PANELS.get(fname, ()))  # FIG/fname unless --paper
     fig.tight_layout()
-    out = FIG / fname
     fig.savefig(out, bbox_inches="tight")
     plt.close(fig)
     log.info("figure written: %s", out)
@@ -489,10 +507,17 @@ def fig_network_map(qe: pd.DataFrame, names: dict, phase: str, window: list[str]
     n_unlabeled = _place_labels(fig, ax, pos, top15,
                                 {v: _trunc(names.get(v, str(v)), 22) for v in top15},
                                 sizes=dict(zip(nodelist, sizes)))
-    ax.set_title(f"{PHASE_SHORT[phase]} information-transmission backbone, "
-                 f"{window[0]}–{window[-1]}\n"
-                 f"Disparity filter α={alpha:g}: {B.number_of_edges()} of "
-                 f"{G.number_of_edges()} edges, {n} of {G.number_of_nodes()} nodes")
+    ax.set_title(txt(f"{PHASE_SHORT[phase]} information-transmission backbone, "
+                     f"{window[0]}–{window[-1]}\n"
+                     f"Disparity filter α={alpha:g}: {B.number_of_edges()} of "
+                     f"{G.number_of_edges()} edges, {n} of {G.number_of_nodes()} nodes",
+                     f"{PHASE_WORDS[phase]}, backbone of the information network"))
+    k = f"net.fig.{fname.split('_')[0]}"
+    net_paper.number(fname, f"{k}.backbone_edges", f"{B.number_of_edges():,}")
+    net_paper.number(fname, f"{k}.edges", f"{G.number_of_edges():,}")
+    net_paper.number(fname, f"{k}.backbone_nodes", f"{n:,}")
+    net_paper.number(fname, f"{k}.nodes", f"{G.number_of_nodes():,}")
+    net_paper.number(fname, f"{k}.alpha", f"{alpha:g}")
     note = ("Node = org (size ∝ √strength over the window, color = Louvain community, "
             "seed 42); edge width ∝ log adjusted volume,\narrowheads on the top decile "
             "of edges; self-loops excluded.\n"
@@ -502,8 +527,9 @@ def fig_network_map(qe: pd.DataFrame, names: dict, phase: str, window: list[str]
     if dropped_c:
         note += (f"\nGiant component shown; {dropped_n} node(s) in {dropped_c} detached "
                  f"component(s) omitted.")
-    ax.text(0.01, 0.01, note, transform=ax.transAxes, fontsize=7, color="#555555",
-            va="bottom")
+    if not net_paper.is_paper():   # the paper states the encoding in the caption
+        ax.text(0.01, 0.01, note, transform=ax.transAxes, fontsize=7, color="#555555",
+                va="bottom")
     ax.set_axis_off()
     _save(fig, fname)
 
@@ -574,12 +600,18 @@ def fig_adjacency_heatmap(ew: pd.DataFrame, names: dict, meso: pd.DataFrame | No
     ax.set_yticklabels(ylabels, fontsize=4.5)
     ax.set_xticks(range(len(cols)))
     ax.set_xticklabels(xlabels, fontsize=4.5, rotation=90)
-    ax.set_xlabel("Receivers (core first, then descending strength)")
-    ax.set_ylabel("Transmitters (core first, then descending strength)")
-    ax.set_title("TD all-time adjacency, log1p(adjusted calls)\n"
-                 f"Borgatti–Everett core = {len(core)} orgs (r = {r_be:.2f}); "
-                 "red lines mark the core/periphery split")
-    fig.colorbar(im, ax=ax, shrink=0.5, label="log1p(adjusted calls, all-time)")
+    ax.set_xlabel(txt("Receivers (core first, then descending strength)",
+                      "Receivers, core first, then by volume"))
+    ax.set_ylabel(txt("Transmitters (core first, then descending strength)",
+                      "Transmitters, core first, then by volume"))
+    ax.set_title(txt("TD all-time adjacency, log1p(adjusted calls)\n"
+                     f"Borgatti–Everett core = {len(core)} orgs (r = {r_be:.2f}); "
+                     "red lines mark the core/periphery split",
+                     "Transactional data, all-time adjacency matrix"))
+    net_paper.number("n7_adjacency_heatmap.png", "net.fig.n7.core_size", f"{len(core)}")
+    net_paper.number("n7_adjacency_heatmap.png", "net.fig.n7.core_fit", f"{r_be:.2f}")
+    fig.colorbar(im, ax=ax, shrink=0.5,
+                 label=txt("log1p(adjusted calls, all-time)", "Adjusted calls, log scale"))
     _save(fig, "n7_adjacency_heatmap.png")
 
 
@@ -678,9 +710,12 @@ def fig_flows_top(qe: pd.DataFrame, names: dict, window: list[str]) -> None:
     ax.set_xlim(-0.30, 1.30)
     ax.set_ylim(0.0, 1.04)
     ax.set_axis_off()
-    ax.set_title(f"Top-15 transmitters → top-15 receivers, adjusted volume, "
-                 f"{window[0]}–{window[-1]} ({PHASE_SHORT[phase]})\n"
-                 f"Ribbons below {thr / total:.1%} of the total are omitted")
+    ax.set_title(txt(f"Top-15 transmitters → top-15 receivers, adjusted volume, "
+                     f"{window[0]}–{window[-1]} ({PHASE_SHORT[phase]})\n"
+                     f"Ribbons below {thr / total:.1%} of the total are omitted",
+                     f"{PHASE_WORDS[phase]}, fifteen largest transmitters to fifteen "
+                     "largest receivers"))
+    net_paper.number("n8_flows_top.png", "net.fig.n8.ribbon_floor", f"{thr / total:.1%}")
     _save(fig, "n8_flows_top.png")
 
 
@@ -736,8 +771,12 @@ def fig_temporal_maps(qe: pd.DataFrame, names: dict, alpha: float) -> None:
             nx.draw_networkx_nodes(B, pos, ax=ax, nodelist=nodelist, node_size=sizes,
                                    node_color=[color_of.get(v, GRAY) for v in nodelist],
                                    edgecolors="white", linewidths=0.3)
-        ax.set_title(f"{q} — {B.number_of_nodes()} nodes / "
-                     f"{B.number_of_edges()} edges", fontsize=10)
+        ax.set_title(txt(f"{q} — {B.number_of_nodes()} nodes / "
+                         f"{B.number_of_edges()} edges", f"{q}"), fontsize=10)
+        net_paper.number("n9_temporal_maps.png", f"net.fig.n9.nodes.{q.lower()}",
+                         f"{B.number_of_nodes():,}")
+        net_paper.number("n9_temporal_maps.png", f"net.fig.n9.edges.{q.lower()}",
+                         f"{B.number_of_edges():,}")
         ax.set_axis_off()
     fig.suptitle(f"TD disparity backbones (α={alpha:g}) by quarter, frozen union layout "
                  "(seed 42) — growth reads as fill-in", y=1.0, fontsize=13)
@@ -790,16 +829,20 @@ def fig_concentration(gw: pd.DataFrame, nm: pd.DataFrame) -> None:
         x = pd.to_datetime(g["month"])
         c = PHASE_COLOR[phase]
         ax_b.plot(x, g["median"], color=c, lw=1.2, label=f"{PHASE_SHORT[phase]} median")
-        ax_b.plot(x, g["p90"], color=c, lw=1.2, ls="--", label=f"{PHASE_SHORT[phase]} p90")
+        ax_b.plot(x, g["p90"], color=c, lw=1.2, ls="--",
+                  label=txt(f"{PHASE_SHORT[phase]} p90",
+                            f"{PHASE_SHORT[phase]} 90th percentile"))
     ax_b.set_title("(b) receiver dependency HHI across transmitters, monthly")
     ax_b.set_ylabel("Dependency HHI (0–1)")
     ax_b.legend(fontsize=7)
 
     td = gw[gw["phase"] == "transactional-data"].sort_values("date")
     x = pd.to_datetime(td["date"])
-    ax_c.plot(x, td[cr4_tx], color=OKABE[0], lw=1.2, label="CR4 transmission")
-    ax_c.plot(x, td[cr4_rx], color=OKABE[0], lw=1.2, ls="--", label="CR4 reception")
-    ax_c.set_title("(c) weekly CR4, TD")
+    ax_c.plot(x, td[cr4_tx], color=OKABE[0], lw=1.2,
+              label=txt("CR4 transmission", "Four largest, transmission"))
+    ax_c.plot(x, td[cr4_rx], color=OKABE[0], lw=1.2, ls="--",
+              label=txt("CR4 reception", "Four largest, reception"))
+    ax_c.set_title(txt("(c) weekly CR4, TD", "(c) Four-institution share, TD, weekly"))
     ax_c.set_ylabel("Share of volume")
     ax_c.legend(fontsize=7)
 
@@ -808,7 +851,7 @@ def fig_concentration(gw: pd.DataFrame, nm: pd.DataFrame) -> None:
         g = tdm.groupby("month")[top_in].quantile([0.25, 0.5, 0.75]).unstack()
         xm = pd.to_datetime(g.index)
         ax_d.fill_between(xm, g[0.25], g[0.75], color=OKABE[0], alpha=0.25,
-                          lw=0, label="p25–p75")
+                          lw=0, label=txt("p25–p75", "25th to 75th percentile"))
         ax_d.plot(xm, g[0.5], color=OKABE[0], lw=1.4, label="Median")
     ax_d.set_title("(d) top-counterparty share of receiver inflow, TD monthly")
     ax_d.set_ylabel("Top transmitter share")
@@ -838,13 +881,13 @@ def fig_degree_distributions(qe: pd.DataFrame, window: list[str]) -> None:
         _ccdf(ax_deg, [d for _, d in G.out_degree()], OKABE[3], "Out-degree")
         ax_deg.set_title(f"{PHASE_SHORT[phase]} degree CCDF, {window[0]}–{window[-1]}")
         ax_deg.set_xlabel("Degree (distinct counterparties)")
-        ax_deg.set_ylabel("P(X ≥ x), share of orgs")
+        ax_deg.set_ylabel(txt("P(X ≥ x), share of orgs", "Share of institutions at or above"))
         ax_deg.legend(fontsize=8)
         _ccdf(ax_str, [s for _, s in G.in_degree(weight="w")], OKABE[0], "In-strength")
         _ccdf(ax_str, [s for _, s in G.out_degree(weight="w")], OKABE[3], "Out-strength")
         ax_str.set_title(f"{PHASE_SHORT[phase]} strength CCDF, {window[0]}–{window[-1]}")
         ax_str.set_xlabel("Strength (adjusted calls over the window)")
-        ax_str.set_ylabel("P(X ≥ x), share of orgs")
+        ax_str.set_ylabel(txt("P(X ≥ x), share of orgs", "Share of institutions at or above"))
         ax_str.legend(fontsize=8)
     fig.suptitle("Complementary CDFs over organizations, self-loops excluded "
                  "(both axes log)", y=1.0, fontsize=12)
@@ -919,8 +962,13 @@ def fig_edge_survival(es: pd.DataFrame, tq: pd.DataFrame) -> None:
         p = (td[td[cohort_c].astype(str).isin(keep) & (td[age_c] <= K)]
              .groupby(age_c, as_index=False)[["n_at_risk", "n_alive", "n_active"]].sum())
         ax1.plot(p[age_c], p["n_alive"] / p["n_at_risk"], color="#222222", lw=2.2,
-                 zorder=5, label=f"Pooled survival, {len(keep)} cohorts balanced to "
-                                 f"k={K}: active every quarter since entry")
+                 zorder=5, label=txt(f"Pooled survival, {len(keep)} cohorts balanced to "
+                                     f"k={K}: active every quarter since entry",
+                                     "Pooled survival, balanced cohorts: active every "
+                                     "quarter since entry"))
+        net_paper.number("n12_edge_survival.png", "net.fig.n12.balanced_cohorts",
+                         f"{len(keep)}")
+        net_paper.number("n12_edge_survival.png", "net.fig.n12.balanced_k", f"{K}")
         ax1.plot(p[age_c], p["n_active"] / p["n_at_risk"], color="#222222", lw=1.6,
                  ls=":", zorder=5,
                  label="Pooled prevalence, same cohorts: active in that quarter "
@@ -955,7 +1003,7 @@ def fig_edge_survival(es: pd.DataFrame, tq: pd.DataFrame) -> None:
                  ms=3, label=PHASE_SHORT[phase])
     ax2.set_title("Quarter-on-quarter edge-set Jaccard similarity")
     ax2.set_xlabel("Quarter")
-    ax2.set_ylabel("|E_t ∩ E_{t-1}| / |E_t ∪ E_{t-1}|")
+    ax2.set_ylabel(txt("|E_t ∩ E_{t-1}| / |E_t ∪ E_{t-1}|", "Jaccard similarity"))
     ax2.set_ylim(0, 1.02)
     ax2.xaxis.set_major_locator(mdates.MonthLocator(bymonth=(1, 7)))
     ax2.xaxis.set_major_formatter(mdates.DateFormatter("%Y-%m"))
@@ -1180,14 +1228,18 @@ def fig_pi(em: pd.DataFrame, qe: pd.DataFrame, us: pd.DataFrame,
                       lw=1.3, ls=ls, label=lab)
         pay = f[f["variant"].astype(str) == "payments"].sort_values("x")
         if len(pay):
+            for nm_, v_ in (("first", pay["rate"].iloc[0]), ("last", pay["rate"].iloc[-1]),
+                            ("min", pay["rate"].min()), ("max", pay["rate"].max())):
+                net_paper.number("n23_payment_initiation.png",
+                                 f"net.fig.n23.payments_rate.{nm_}", f"{v_:.3f}")
             sub = (f"single-payments rate {pay['rate'].iloc[0]:.3f} → "
                    f"{pay['rate'].iloc[-1]:.3f} (weekly range "
                    f"{pay['rate'].min():.3f}–{pay['rate'].max():.3f}): a move that "
                    f"large is more likely a dashboard redefinition of the "
                    f"denominator than a change in behaviour")
         ax_d.legend(fontsize=7, loc="upper left")
-    ax_d.set_title("(d) national PI payment funnel\n" + _wrap_text(sub, 62),
-                   fontsize=9.5)
+    ax_d.set_title(txt("(d) national PI payment funnel\n" + _wrap_text(sub, 62),
+                       "(d) National payment initiation funnel"), fontsize=9.5)
     ax_d.set_ylabel("Completed / started")
     ax_d.set_ylim(0, 1.02)
     _pi_date_axis(ax_d)
@@ -5492,7 +5544,11 @@ def main() -> None:
                     choices=["n5", "n6", "n7", "n8", "n9", "n10", "n11", "n12",
                              "n21", "n23", "html"],
                     help="produce only the listed outputs (default: all)")
+    ap.add_argument("--paper", action="store_true",
+                    help="draw the paper variants into figures/paper/ (net_paper.py); "
+                         "no explorer")
     args = ap.parse_args()
+    net_paper.set_paper(args.paper, "net_8_viz.py")
     todo = set(args.only) if args.only else \
         {"n5", "n6", "n7", "n8", "n9", "n10", "n11", "n12", "n21", "n23", "html"}
 
@@ -5501,15 +5557,16 @@ def main() -> None:
     FIG.mkdir(parents=True, exist_ok=True)
     HTML_DIR.mkdir(parents=True, exist_ok=True)
 
-    ew = _read("net_edges_week")
-    em = _read("net_edges_month")           # monthly grain: n23 only
+    ew = net_paper.cut(_read("net_edges_week"), "net_edges_week")
+    em = net_paper.cut(_read("net_edges_month"), "net_edges_month")   # monthly grain: n23 only
     qe = _read("net_edges_quarter")
-    qe = qe[qe["quarter"] != "alltime"]
+    qe = net_paper.cut(qe[qe["quarter"] != "alltime"], "net_edges_quarter")
     nodes = _read("net_nodes")
-    gw = _read("net_metrics_global_week")
-    nm = _read("net_metrics_node_month")
-    es = _read("net_edge_survival")
-    tq = _read("net_temporal_quarter")
+    gw = net_paper.cut(_read("net_metrics_global_week"), "net_metrics_global_week")
+    nm = net_paper.cut(_read("net_metrics_node_month"), "net_metrics_node_month")
+    # survival is pooled over cohorts: it cannot be cut, only recorded
+    es = net_paper.seen(_read("net_edge_survival"), "net_edge_survival")
+    tq = net_paper.cut(_read("net_temporal_quarter"), "net_temporal_quarter")
     names = dict(zip(nodes["org_id"], nodes["organisation"]))
     meso = meso_sum = None                      # optional: n7 orders by the stored core
     for nm_, tgt in (("net_meso_node_quarter", "meso"),
@@ -5521,6 +5578,12 @@ def main() -> None:
             else:
                 meso_sum = pd.read_parquet(p)
 
+    if meso is not None:
+        meso = net_paper.cut(meso, "net_meso_node_quarter")
+    elif args.paper:
+        net_paper.seen(pd.DataFrame({"quarter": []}), "net_meso_node_quarter")
+    if args.paper:
+        todo.discard("html")
     window = _complete_quarters(ew["date"])[-4:]
     log.info("latest 4 complete quarters: %s", window)
     if window != ["2025Q3", "2025Q4", "2026Q1", "2026Q2"]:
@@ -5552,7 +5615,7 @@ def main() -> None:
             log.warning("n21 skipped: no net_removal_curve_quarter — run "
                         "net_3_structure.py")
         else:
-            fig_removal_curves(rc)
+            fig_removal_curves(net_paper.cut(rc, "net_removal_curve_quarter"))
     if "n23" in todo:
         # Optional stage outputs: net_5_attributes.py writes the PI panels and
         # net_1_quality.py the funnels, and both are opt-in for this script.
@@ -5561,7 +5624,10 @@ def main() -> None:
             log.warning("n23 skipped: no net_pi_usage_quarter — run "
                         "net_5_attributes.py")
         else:
-            fig_pi(em, qe, us, _load_opt("net_funnel_week"), names)
+            fw = _load_opt("net_funnel_week")
+            net_paper.seen(fw if fw is not None else pd.DataFrame({"date": []}),
+                           "net_funnel_week")
+            fig_pi(em, qe, net_paper.cut(us, "net_pi_usage_quarter"), fw, names)
     if "html" in todo:
         make_explorer(qe, names, window, args.alpha)
     log.info("done: %d outputs requested", len(todo))

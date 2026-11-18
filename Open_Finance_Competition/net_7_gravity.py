@@ -112,6 +112,8 @@ CODE = HERE.parent
 sys.path.insert(0, str(CODE / "Open_Finance_Debt"))
 
 from utils import paths  # noqa: E402
+import net_paper  # noqa: E402
+from net_paper import txt  # noqa: E402
 from utils.bank_type import normalize_bd  # noqa: E402
 from utils.of_shards import atomic_write_outputs  # noqa: E402
 
@@ -1360,8 +1362,9 @@ def fig_margins(est: pd.DataFrame) -> None:
 
     fig.suptitle("n18 — Realized-tie share across the transactional-data dyad "
                  "universe (4,050 non-self cells; descriptive)", fontsize=11)
+    out = net_paper.prepare(fig, FIG, "n18_gravity_margins.png", ("net_dyads",))
     fig.tight_layout()
-    fig.savefig(FIG / "n18_gravity_margins.png", bbox_inches="tight")
+    fig.savefig(out, bbox_inches="tight")
     plt.close(fig)
     log.info("wrote %s", FIG / "n18_gravity_margins.png")
 
@@ -1451,8 +1454,9 @@ def fig_coefplot(res: pd.DataFrame) -> None:
         sub += (f"; {n_missing} coefficient(s) drawn hollow have no usable two-way "
                 f"SE and carry NO band")
     fig.suptitle(f"n19 — Dyad covariates across specifications\n{sub}", fontsize=10.5)
+    out = net_paper.prepare(fig, FIG, "n19_gravity_coefplot.png", ("net_gravity_results",))
     fig.tight_layout()
-    fig.savefig(FIG / "n19_gravity_coefplot.png", bbox_inches="tight")
+    fig.savefig(out, bbox_inches="tight")
     plt.close(fig)
     log.info("wrote %s", FIG / "n19_gravity_coefplot.png")
 
@@ -1542,13 +1546,17 @@ def fig_fit(nodefit: pd.DataFrame) -> None:
         ax.plot([0, lim], [0, lim], color="0.4", lw=1.0, ls="--")
         ax.set_xlabel(f"Actual {lab}")
         ax.set_ylabel(f"Predicted {lab}")
-        ax.set_title(f"{lab[:1].upper()}{lab[1:]}: corr = {r:.2f} (n = {len(g)})",
-                     fontsize=10)
+        ax.set_title(txt(f"{lab[:1].upper()}{lab[1:]}: corr = {r:.2f} (n = {len(g)})",
+                         f"{lab[:1].upper()}{lab[1:]}"), fontsize=10)
+        k = "out" if "out" in lab.lower() else "in"
+        net_paper.number("n20_gravity_fit.png", f"net.fig.n20.corr.{k}", f"{r:.2f}")
+        net_paper.number("n20_gravity_fit.png", f"net.fig.n20.n.{k}", f"{len(g)}")
     fig.suptitle("n20 — Node margins predicted by observables alone (no fixed "
                  "effects; the FE model reproduces the margins exactly by "
                  "construction)", fontsize=11)
+    out = net_paper.prepare(fig, FIG, "n20_gravity_fit.png", ("net_gravity_nodefit",))
     fig.tight_layout()
-    fig.savefig(FIG / "n20_gravity_fit.png", bbox_inches="tight")
+    fig.savefig(out, bbox_inches="tight")
     plt.close(fig)
     log.info("wrote %s", FIG / "n20_gravity_fit.png")
 
@@ -1567,8 +1575,20 @@ def main() -> None:
     ap.add_argument("--skip-boot", action="store_true",
                     help="skip the wild cluster bootstrap (p_boot = NaN)")
     ap.add_argument("--boot-reps", type=int, default=BOOT_REPS)
+    ap.add_argument("--paper", action="store_true",
+                    help="draw the paper variants into figures/paper/ from the STORED "
+                         "panels (net_paper.py); estimates and writes nothing")
     args = ap.parse_args()
     _setup_logging()
+    if args.paper:
+        # n18-n20 from the STORED dyads and results: no re-estimation, no bootstrap
+        net_paper.set_paper(True, "net_7_gravity.py")
+        FIG.mkdir(parents=True, exist_ok=True)
+        dyads = net_paper.seen(_load("net_dyads"), "net_dyads", "last_date")
+        fig_margins(make_estimation_frame(dyads, TD))
+        fig_coefplot(net_paper.seen(_load("net_gravity_results"), "net_gravity_results"))
+        fig_fit(net_paper.seen(_load("net_gravity_nodefit"), "net_gravity_nodefit"))
+        return
     _guard_inputs()
 
     nodes = _load("net_nodes")

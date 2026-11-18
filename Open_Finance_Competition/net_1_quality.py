@@ -80,6 +80,9 @@ sys.path.insert(0, str(CODE / "Open_Finance_Debt"))
 from utils import paths  # noqa: E402
 from utils.of_shards import atomic_write_outputs  # noqa: E402
 import net_asof  # noqa: E402
+import net_paper  # noqa: E402
+import net_paper_numbers  # noqa: E402
+from net_paper import txt  # noqa: E402
 
 import argparse  # noqa: E402
 import json  # noqa: E402
@@ -108,6 +111,9 @@ BILATERAL = ["transactional-data", "payment-initiation"]   # open-data has no re
 PH_COLORS = {"transactional-data": OKABE[0], "payment-initiation": OKABE[1],
              "open-data": OKABE[2]}
 PH_ABBR = {"transactional-data": "TD", "payment-initiation": "PI", "open-data": "OD"}
+# Plain-word phase names for the paper variants (--paper).
+PAPER_PH = {"transactional-data": "Transactional data", "payment-initiation": "Payment initiation",
+            "open-data": "Open data"}
 CLASSES = ["continuous", "intermittent", "oneshot"]
 POLLING_CATS = ["consent-mgmt", "identity"]                # "polling-ish" categories
 
@@ -197,9 +203,9 @@ def _date_axis(ax, rotate: int = 30) -> None:
         t.set_ha("right")
 
 
-def _save(fig, fname: str) -> None:
+def _save(fig, fname: str, panels: tuple[str, ...] = ()) -> None:
     FIGS.mkdir(parents=True, exist_ok=True)
-    path = FIGS / fname
+    path = net_paper.prepare(fig, FIGS, fname, panels)   # FIGS/fname unless --paper
     fig.tight_layout()
     fig.savefig(path, bbox_inches="tight")
     plt.close(fig)
@@ -686,32 +692,43 @@ def fig_coverage(pt: pd.DataFrame) -> None:
     and stored in net_quality_recon_week; it is simply no longer drawn.
     """
     fig, ax = plt.subplots(figsize=(5.8, 4.4))
+    if net_paper.is_paper():   # the paper's pair counts exclude self pairs
+        pt = pt[pt["transmitter_id"] != pt["receiver_id"]]
 
     for ph in BILATERAL:
         tp = pt[pt["phase"] == ph]
         fills = (tp.groupby("first_date").size().sort_index().cumsum())
         x = pd.to_datetime(fills.index)
+        net_paper.number("n1_quality_coverage.png",
+                         f"net.fig.n1.pairs.{PH_ABBR[ph].lower()}", f"{fills.iloc[-1]:,}")
         ax.step(x, fills.values, where="post", color=PH_COLORS[ph], lw=2,
-                label=f"{PH_ABBR[ph]} ({fills.iloc[-1]:,} pairs)")
-    ax.set_title("Cumulative realized pairs (fill curve)")
+                label=txt(f"{PH_ABBR[ph]} ({fills.iloc[-1]:,} pairs)", PAPER_PH[ph]))
+    ax.set_title(txt("Cumulative realized pairs (fill curve)", "Cumulative realized pairs"))
     ax.set_xlabel("Week of the pair's first appearance")
-    ax.set_ylabel("Distinct transmitter→receiver pairs")
+    ax.set_ylabel(txt("Distinct transmitter→receiver pairs",
+                      "Pairs of distinct institutions"))
     ax.legend(fontsize=8, loc="upper left")
     _date_axis(ax)
-    _save(fig, "n1_quality_coverage.png")
+    _save(fig, "n1_quality_coverage.png", ("of_pair_totals",))
 
 
 def fig_continuity(pt: pd.DataFrame, cov: pd.DataFrame) -> None:
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.4))
+    if net_paper.is_paper():   # the paper's pair counts exclude self pairs
+        pt = pt[pt["transmitter_id"] != pt["receiver_id"]]
 
     ax = axes[0]
     for ph in BILATERAL:
         tp = pt[pt["phase"] == ph]
+        net_paper.number("n2_quality_continuity.png",
+                         f"net.fig.n2.pairs.{PH_ABBR[ph].lower()}", f"{len(tp):,}")
         # counts, not densities — but the two phases have different pair totals, so the
         # denominator goes in the legend or the reader compares incomparable heights.
         ax.hist(tp["activity_ratio"], bins=40, histtype="step", lw=2,
-                color=PH_COLORS[ph], label=f"{PH_ABBR[ph]} ({len(tp):,} pairs)")
-    ax.set_title("Pair activity ratio (n_weeks / span_weeks)")
+                color=PH_COLORS[ph],
+                label=txt(f"{PH_ABBR[ph]} ({len(tp):,} pairs)", PAPER_PH[ph]))
+    ax.set_title(txt("Pair activity ratio (n_weeks / span_weeks)",
+                     "(a) Share of a pair's span in which it is active"))
     ax.set_xlabel("Activity ratio (1 = active every week between first and last)")
     ax.set_ylabel("Number of pairs")
     ax.legend(fontsize=8, loc="upper left")
@@ -724,17 +741,24 @@ def fig_continuity(pt: pd.DataFrame, cov: pd.DataFrame) -> None:
         tp = pt[pt["phase"] == ph]
         cshare = [100 * (tp["activity_class"] == c).mean() for c in CLASSES]
         vshare = [100 * row[f"volume_share_{c}"] for c in CLASSES]
+        if net_paper.is_paper():   # one base for both bars: distinct institutions (R7)
+            dist = net_paper_numbers.continuity_distinct(tp)[ph]
+            cshare = [100 * dist[c][0] for c in CLASSES]
+            vshare = [100 * dist[c][1] for c in CLASSES]
         ax.bar(x + (2 * i - 1.5) * width, cshare, width * 0.92, color=PH_COLORS[ph],
-               label=f"{PH_ABBR[ph]} count share")
+               label=txt(f"{PH_ABBR[ph]} count share", f"{PH_ABBR[ph]}, share of pairs"))
         ax.bar(x + (2 * i - 0.5) * width, vshare, width * 0.92, color=PH_COLORS[ph],
-               alpha=0.55, hatch="//", label=f"{PH_ABBR[ph]} volume share")
-    ax.set_xticks(x, CLASSES)
-    ax.set_xlabel("Continuity class (continuous ≥0.95 activity ratio; one-shot ≤2 weeks)")
-    ax.set_ylabel("% of the phase's pairs / % of its volume")
+               alpha=0.55, hatch="//",
+               label=txt(f"{PH_ABBR[ph]} volume share", f"{PH_ABBR[ph]}, share of volume"))
+    ax.set_xticks(x, [txt(c, c.replace("oneshot", "one-shot")) for c in CLASSES])
+    ax.set_xlabel(txt("Continuity class (continuous ≥0.95 activity ratio; one-shot ≤2 weeks)",
+                      "Continuity class"))
+    ax.set_ylabel(txt("% of the phase's pairs / % of its volume", "Percent"))
     ax.set_ylim(0, 105)
-    ax.set_title("Continuity classes: counts vs volume")
+    ax.set_title(txt("Continuity classes: counts vs volume",
+                     "(b) Continuity classes, by count and by volume"))
     ax.legend(fontsize=7.5)
-    _save(fig, "n2_quality_continuity.png")
+    _save(fig, "n2_quality_continuity.png", ("of_pair_totals", "net_quality_pair_coverage"))
 
 
 def fig_success(succ: pd.DataFrame, flags: pd.DataFrame) -> None:
@@ -750,7 +774,7 @@ def fig_success(succ: pd.DataFrame, flags: pd.DataFrame) -> None:
         c = PH_COLORS[ph]
         ax.plot(x, nat["share"], color=c, lw=1.8, label="National (volume-weighted)")
         ax.plot(pd.to_datetime(p10.index), p10, color=c, lw=1.0, ls="--", alpha=0.8,
-                label="p10 across orgs")
+                label=txt("p10 across orgs", "10th percentile across institutions"))
         ax.fill_between(pd.to_datetime(p10.index), p10, 1.0, color=c, alpha=0.10)
         bad = flags[(flags["flag"] == "mostly_failure_orgweek")
                     & (flags["phase"] == ph) & flags["reason"].str.contains(r"\[server\]")]
@@ -758,16 +782,19 @@ def fig_success(succ: pd.DataFrame, flags: pd.DataFrame) -> None:
             trans = mtransforms.blended_transform_factory(ax.transData, ax.transAxes)
             ax.plot(pd.to_datetime(bad["date"]), np.full(len(bad), 0.03), "|",
                     color=OKABE[3], ms=9, mew=1.2, transform=trans,
-                    label="Mostly-failure org-week")
+                    label=txt("Mostly-failure org-week",
+                              "Institution-week with mostly failed calls"))
         ax.set_ylim(top=1.005)
-        ax.set_ylabel("Success share\n(200 / (200+500))")
+        ax.set_ylabel(txt("Success share\n(200 / (200+500))", "Success share"))
         name = f"{PH_ABBR[ph]} (open-data)" if ph == "open-data" else PH_ABBR[ph]
-        ax.set_title(f"{name} — weekly success share (server role)", fontsize=10)
+        letter = "abc"[phases.index(ph)]
+        ax.set_title(txt(f"{name} — weekly success share (server role)",
+                         f"({letter}) {PAPER_PH.get(ph, name)}"), fontsize=10)
         ax.legend(fontsize=7, loc="lower left", framealpha=0.9)
     axes[-1].set_xlabel("Week")
     _date_axis(axes[-1])
     fig.suptitle("HTTP success share: national line, p10 org band, failure rug", y=1.0)
-    _save(fig, "n3_quality_success.png")
+    _save(fig, "n3_quality_success.png", ("net_quality_success_share",))
 
 
 def fig_semantic(sem: pd.DataFrame, flags: pd.DataFrame) -> None:
@@ -785,13 +812,15 @@ def fig_semantic(sem: pd.DataFrame, flags: pd.DataFrame) -> None:
         # as another stack band next to the gray "misc" category.
         ax.axvspan(dd - pd.Timedelta(days=3.5), dd + pd.Timedelta(days=3.5),
                    facecolor="none", edgecolor="0.25", hatch="///", lw=0.7, zorder=5,
-                   label="Tensor incomplete" if i == 0 else None)
-    ax.set_title("TD weekly server volume by semantic category (flagged weeks hatched)")
+                   label=txt("Tensor incomplete", "Endpoint breakdown incomplete")
+                   if i == 0 else None)
+    ax.set_title(txt("TD weekly server volume by semantic category (flagged weeks hatched)",
+                     "Transactional data, weekly calls by information type"))
     ax.set_xlabel("Week")
-    ax.set_ylabel("Billions of calls / week")
+    ax.set_ylabel(txt("Billions of calls / week", "Billions of calls per week"))
     ax.legend(fontsize=7, ncol=2, loc="upper left")
     _date_axis(ax)
-    _save(fig, "n4_quality_semantic_mix.png")
+    _save(fig, "n4_quality_semantic_mix.png", ("of_org_endpoint_week",))
 
 
 def fig_funnels(fw: pd.DataFrame, pair: pd.DataFrame) -> None:
@@ -818,7 +847,7 @@ def fig_funnels(fw: pd.DataFrame, pair: pd.DataFrame) -> None:
         # Reindex onto the complete Friday grid: the NaNs ARE the visible breaks.
         s = s.reindex(pd.date_range(s.index.min(), s.index.max(), freq="W-FRI"))
         n_gap = int(s.isna().sum())
-        lab = FUNNEL_LABEL[(fn, va)] + (f" [{n_gap} wk missing]" if n_gap else "")
+        lab = FUNNEL_LABEL[(fn, va)] + (txt(f" [{n_gap} wk missing]") if n_gap else "")
         c = PH_COLORS[FUNNEL_PHASE[fn]]
         ax.plot(s.index, s.to_numpy(), color=c, ls=FUNNEL_LS[va], lw=1.7, alpha=0.95,
                 label=lab)
@@ -840,20 +869,28 @@ def fig_funnels(fw: pd.DataFrame, pair: pd.DataFrame) -> None:
     ax.set_ylim(0, 1.18)                       # headroom for the two-column legend
     ax.set_yticks(np.arange(0, 1.01, 0.2))
     ax.set_ylabel("Single-step conversion rate")
-    ax.set_title("Dashboard conversion funnels, national weekly rates - the two "
-                 "consents variants have different denominators and are not "
-                 "comparable to each other", fontsize=9.5)
+    ax.set_title(txt("Dashboard conversion funnels, national weekly rates - the two "
+                     "consents variants have different denominators and are not "
+                     "comparable to each other",
+                     "(a) Dashboard conversion funnels, national weekly rates"),
+                 fontsize=9.5)
 
     ax = axes[1]
     noloop = pair[pair["transmitter_id"] != pair["receiver_id"]]
     for ph in BILATERAL:
         g = noloop[noloop["phase"] == ph].groupby("date").size().sort_index()
         ax.plot(pd.to_datetime(g.index), g.to_numpy(), color=PH_COLORS[ph], lw=1.7,
-                label=f"{PH_ABBR[ph]} active pairs (last week {g.iloc[-1]:,})")
-    ax.set_ylabel("Active pairs / week\n(self-loops excluded)")
+                label=txt(f"{PH_ABBR[ph]} active pairs (last week {g.iloc[-1]:,})",
+                          PAPER_PH[ph]))
+        net_paper.number("n22_funnels.png",
+                         f"net.fig.n22.active_pairs_last.{PH_ABBR[ph].lower()}",
+                         f"{g.iloc[-1]:,}")
+    ax.set_ylabel(txt("Active pairs / week\n(self-loops excluded)",
+                      "Active pairs per week\n(distinct institutions)"))
     ax.set_xlabel("Week")
-    ax.set_title("Network traffic on the same axis: distinct transmitter→receiver "
-                 "pairs observed per week", fontsize=9.5)
+    ax.set_title(txt("Network traffic on the same axis: distinct transmitter→receiver "
+                     "pairs observed per week",
+                     "(b) Pairs of distinct institutions active each week"), fontsize=9.5)
     ax.legend(fontsize=7.5, loc="upper left", framealpha=0.9)
 
     # One-source spans: hatch, not fill, so the series underneath stay readable.
@@ -871,7 +908,7 @@ def fig_funnels(fw: pd.DataFrame, pair: pd.DataFrame) -> None:
     axes[0].legend(fontsize=7, loc="upper left", ncol=2, framealpha=0.92)
 
     _date_axis(axes[-1])
-    _save(fig, "n22_funnels.png")
+    _save(fig, "n22_funnels.png", ("net_funnel_week", "of_pair_week"))
 
 
 # ---------------------------------------------------------------------------
@@ -886,8 +923,14 @@ def main() -> None:
                          "deviation threshold of check D)")
     ap.add_argument("--failure-floor", type=float, default=0.5,
                     help="flag org-weeks with success_share below this")
+    ap.add_argument("--paper", action="store_true",
+                    help="draw the paper variants into figures/paper/ (net_paper.py); "
+                         "writes no panel")
     cli = ap.parse_args()
     _setup_logging()
+    net_paper.set_paper(cli.paper, "net_1_quality.py")
+    # Under --paper nothing is stored: the panels stay as the last report run left them.
+    _write = (lambda *a, **k: None) if cli.paper else atomic_write_outputs
 
     pair = _load("of_pair_week")
     pt = (net_asof.pair_totals(pair) if net_asof.NET_ASOF else _load("of_pair_totals"))
@@ -924,24 +967,32 @@ def main() -> None:
     sem, poll_share = semantic_mix(tensor, cat, flags)                  # A5
     self_loop_audit(pair, pt)                                           # A6
 
-    atomic_write_outputs(cov, PROC, "net_quality_pair_coverage",
+    _write(cov, PROC, "net_quality_pair_coverage",
                          sort_cols=["phase"], log=log)
-    atomic_write_outputs(recon, PROC, "net_quality_recon_week",
+    _write(recon, PROC, "net_quality_recon_week",
                          sort_cols=["phase", "date"], log=log)
-    atomic_write_outputs(succ, PROC, "net_quality_success_share",
+    _write(succ, PROC, "net_quality_success_share",
                          sort_cols=["phase", "date", "role", "org_id"], log=log)
-    atomic_write_outputs(flags, PROC, "net_quality_flags",
+    _write(flags, PROC, "net_quality_flags",
                          sort_cols=["flag", "phase", "date"], log=log)
     if fw is not None:
-        atomic_write_outputs(fw, PROC, "net_funnel_week",
+        _write(fw, PROC, "net_funnel_week",
                              sort_cols=["funnel", "variant", "date"], log=log)
-        atomic_write_outputs(fq, PROC, "net_funnel_quarter",
+        _write(fq, PROC, "net_funnel_quarter",
                              sort_cols=["funnel", "variant", "quarter"], log=log)
     if foq is not None:
-        atomic_write_outputs(foq, PROC, "net_funnel_org_quarter",
+        _write(foq, PROC, "net_funnel_org_quarter",
                              sort_cols=["funnel", "variant", "org_id", "quarter"], log=log)
 
     if not cli.no_figures:
+        # identity unless --paper; under it, the sidecar records how far each panel runs
+        pt = net_paper.seen(pt, "of_pair_totals", "last_date")
+        net_paper.seen(cov, "net_quality_pair_coverage")
+        net_paper.seen(succ, "net_quality_success_share")
+        net_paper.seen(tensor, "of_org_endpoint_week")
+        pair = net_paper.cut(pair, "of_pair_week")
+        if fw is not None:
+            fw = net_paper.seen(fw, "net_funnel_week")
         fig_coverage(pt)
         fig_continuity(pt, cov)
         fig_success(succ, flags)

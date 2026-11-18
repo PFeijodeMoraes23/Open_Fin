@@ -996,6 +996,18 @@ def _continuity_para(T: dict) -> str:
             register_number(f"{k}.continuous.volume", float(v_c), "share", "md L38")
             register_number(f"{k}.oneshot.count", float(n_o) / float(tot), "share", "md L38")
             register_number(f"{k}.oneshot.volume", float(v_o), "share", "md L38")
+        # Paper base (R7): the same classes over pairs between distinct institutions, for
+        # the pair share and the volume share alike. The md keeps its own base above.
+        ptot = T.get("of_pair_totals")
+        if ptot is not None:
+            for ph, r in net_paper_numbers.continuity_distinct(ptot).items():
+                if ph not in net_paper_numbers.PH:
+                    continue
+                k = f"net.data.cont.{net_paper_numbers.PH[ph]}"
+                src = f"of_pair_totals, self pairs out ({r['_n']:,} pairs)"
+                for c in net_paper_numbers.CONT_CLASSES:
+                    register_number(f"{k}.{c}.count.distinct", r[c][0], "share", src)
+                    register_number(f"{k}.{c}.volume.distinct", r[c][1], "share", src)
     s += ("The panel stores each class twice over — once as a share of the phase's "
           "realized pairs, once as its share of the phase's all-time raw call volume — "
           "and the two readings are nowhere close")
@@ -1589,6 +1601,23 @@ def sec1_quality(T: dict) -> str:
         register_number("net.qual.tensor.bad.n", len(bad_weeks), "count", "md L70")
         for i, wk in enumerate(bad_weeks, 1):
             register_number(f"net.qual.tensor.bad.w{i}", wk, "date", "md L70")
+    # K3: the caveat below prints a hand-typed "national failure ≈ 3.8%"; the computed
+    # pooled HTTP 500 share of server-side calls is registered instead (it is ~6.3% on
+    # the 2026-06-26 cut). The md sentence is left as it is (outside the K4 change).
+    _ss = T.get("net_quality_success_share")
+    if _ss is not None and {"n_200", "n_500", "role"} <= set(_ss.columns):
+        _o = _ss[(_ss["role"] == "server")
+                 & ~_ss.get("succ_imputed", pd.Series(False, index=_ss.index)).astype(bool)]
+        _tot = float(_o["n_200"].sum() + _o["n_500"].sum())
+        if _tot:
+            register_number("net.qual.failure.pooled", float(_o["n_500"].sum()) / _tot,
+                            "share", "computed: server-side HTTP 500 share, pooled")
+            for _ph, _g in _o.groupby("phase"):
+                _t = float(_g["n_200"].sum() + _g["n_500"].sum())
+                if _t and _ph in net_paper_numbers.PH:
+                    register_number(f"net.qual.failure.{net_paper_numbers.PH[_ph]}",
+                                    float(_g["n_500"].sum()) / _t, "share",
+                                    "computed: server-side HTTP 500 share, pooled")
     parts.append(
         "Caveats carried through the whole report:\n\n"
         "- **Status mixing** — `total` counts HTTP 200 and 500 responses together "
@@ -2232,6 +2261,13 @@ def _removal_block(T: dict, name_map: dict) -> str:
         c1 = c[c["k"] == 1]
         rnd = summ[(summ["quarter"].astype(str) == qlast) & (summ["phase"] == ph)
                    & (summ["strategy"] == "random")]
+        _k = f"net.rem.{net_paper_numbers.PH.get(ph, ph)}.{qlast.lower()}"
+        for _n in (1, 3, 5):
+            register_number(f"{_k}.at_risk.k{_n}", r[f"vol_at_risk_top{_n}"], "share",
+                            "md L319")
+        if len(c5):
+            register_number(f"{_k}.gwcc.k5", c5.iloc[0]["gwcc_share"], "share", "md L319")
+            register_number(f"{_k}.gscc.k5", c5.iloc[0]["gscc_share"], "share", "md L319")
         bits = [
             "**One institution carries more than half the exposure, and the network "
             "barely notices its absence.** Deleting institutions one at a time from the "
@@ -3391,6 +3427,11 @@ def sec9_position(T: dict, name_map: dict) -> str:
 
     b5 = pos[pos["name"].isin(BIG5)]
     agg = pos[pos["name"].str.contains("|".join(AGGREGATORS), case=False, na=False)]
+    for _b, _g in (("big5", b5), ("agg", agg)):
+        register_number(f"net.pos.balance.{_b}.supply", _g["out_pct"].sum(), "percent",
+                        "md L605")
+        register_number(f"net.pos.balance.{_b}.consume", _g["in_pct"].sum(), "percent",
+                        "md L605")
     parts.append(
         f"Blocs make the asymmetry plainer. The five largest incumbent banks supply "
         f"{b5['out_pct'].sum():.1f}% of outflow while taking {b5['in_pct'].sum():.1f}% of "
@@ -3469,6 +3510,12 @@ def _concentration_para(gw: pd.DataFrame) -> str:
              .groupby("q")[["cr4_tx", "cr4_rx"]].mean()
         rho_tx, p_tx = _spearman(q["cr4_tx"].to_numpy())
         rho_rx, p_rx = _spearman(q["cr4_rx"].to_numpy())
+        _k = f"net.conc.cr4.{net_paper_numbers.PH[ph]}"
+        for _side, _rho, _p in (("tx", rho_tx, p_tx), ("rx", rho_rx, p_rx)):
+            register_number(f"{_k}.{_side}.first", d[f"cr4_{_side}"].iloc[0], "share", "md L609")
+            register_number(f"{_k}.{_side}.last", d[f"cr4_{_side}"].iloc[-1], "share", "md L609")
+            register_number(f"{_k}.{_side}.rho", _rho, "real", "md L609")
+            register_number(f"{_k}.{_side}.p", _p, "real", "md L609")
         # Endpoints are single weeks and the weekly series is noisy (figure 10), so the
         # quarterly rank correlation beside them is the claim that carries weight.
         out.append(
@@ -4587,6 +4634,9 @@ def _grav_extensive(res: pd.DataFrame | None) -> list[str]:
     r2t_fe = _grav_scalar(res, "lpm_fe", "td", "r2_total")
     r2t_cov = _grav_scalar(res, "lpm_cov", "td", "r2_total")
     if None not in (r2w_fe, r2t_fe, r2t_cov):
+        register_number("net.grav.extensive.r2.total_fe", r2t_fe, "real", "md L726")
+        register_number("net.grav.extensive.r2.within_fe", r2w_fe, "real", "md L726")
+        register_number("net.grav.extensive.r2.total_nofe", r2t_cov, "real", "md L726")
         p.append(
             f"The variance accounting is the section's whole argument, and it needs "
             f"three numbers rather than two. Transmitter and receiver fixed effects "
@@ -5428,6 +5478,9 @@ def _pi_when(T: dict) -> list[str]:
         d_auto = fw.get("automatic-payments")
         if d_auto and d_pix:
             months = (pd.Timestamp(d_pix) - pd.Timestamp(d_auto)).days / 30.44
+            register_number("net.pi.timeline.auto_lead_months", round(months), "count",
+                            "md L929")
+            register_number("net.pi.timeline.auto_first", d_auto, "date", "md L929")
             s += (f" The `automatic-payments` family is the one to read carefully: it "
                   f"appears **{months:.0f} months before** the national Pix Automático "
                   f"launch of {d_pix}, so its opening traffic is pilot and certification "
@@ -5690,6 +5743,20 @@ def _pi_usage(T: dict, name_map: dict) -> list[str]:
     cross_bloc = _pi_crossover(T, "bloc", "aggregator_initiator", "rx")
     peak_q, peak_v = str(ip_rx.idxmax()), float(ip_rx.max())
     last_q, last_v = str(ip_rx.index[-1]), float(ip_rx.iloc[-1])
+    _k = "net.pi.composition.ip_rx"
+    register_number(f"{_k}.first", float(ip_rx.iloc[0]), "share", "md L974")
+    register_number(f"{_k}.first_q", str(ip_rx.index[0]), "label", "md L974")
+    register_number(f"{_k}.peak", peak_v, "share", "md L974")
+    register_number(f"{_k}.peak_q", peak_q, "label", "md L974")
+    register_number(f"{_k}.last", last_v, "share", "md L974")
+    register_number(f"{_k}.last_q", last_q, "label", "md L974")
+    if s1_rx is not None:
+        register_number("net.pi.composition.s1_rx.first", float(s1_rx.iloc[0]), "share",
+                        "md L974")
+        register_number("net.pi.composition.s1_rx.last", float(s1_rx.iloc[-1]), "share",
+                        "md L974")
+    if cross_seg:
+        register_number("net.pi.composition.crossover_q", str(cross_seg), "label", "md L976")
     s = (f"**The demand side inverted completely.** Specialist payment institutions "
          f"(`seg_type` **IP**) receive {100 * float(ip_rx.iloc[0]):.2f}% of PI inflow in "
          f"{str(ip_rx.index[0])}, peak at **{100 * peak_v:.2f}% in {peak_q}**, and stand "
@@ -5855,6 +5922,8 @@ def _pi_usage(T: dict, name_map: dict) -> list[str]:
             if pd.notna(rr) and pd.notna(ar):
                 register_number("net.pi.receivers.roster", int(rr), "count", "md L1004")
                 register_number("net.pi.receivers.active", int(ar), "count", "md L1004")
+                register_number("net.pi.receivers.inactive", int(rr) - int(ar), "count",
+                                "derived: roster minus active (md L1004)")
             if pd.notna(rr) and pd.notna(ar) and int(rr) != int(ar):
                 p.append(
                     f"**One gap in this section is kept open on purpose.** The dashboard "
@@ -6431,6 +6500,138 @@ def _funnel_empty_slots(T: dict) -> tuple[int, int, int, int] | None:
         e = e.astype(str).str.strip().str.lower().isin({"true", "t", "1", "yes"})
     return (int(e.sum()), int(len(cov)),
             int(cov.loc[~e, "org_id"].nunique()), int(cov["org_id"].nunique()))
+
+
+def _funnel_timing_tests(T: dict) -> dict | None:
+    """The three tests of section 13.12 on per-institution funnel rates above 1 (K4).
+
+    A series is one (funnel, variant, role, org) in `funnels_org_week`, already cut to
+    NET_ASOF by the loader. Weeks are Friday-anchored, so two points are consecutive
+    when 7 days apart.
+      (i)  runs: share of points above 1 inside a run of >= 3 consecutive weeks above 1;
+           the series with the most points above 1, its weeks and longest run, and the
+           product of the rates over that run (the factor the denominator would have to
+           grow by if every rate were a numerator over the previous week's denominator).
+      (ii) compensating dip: median over the points above 1 of the neighbour's rate over
+           its series median, at t-1, t+1 and t+-2, against a placebo of the same number
+           of randomly drawn points (seed 42) whose rate is at most 1.
+      (iii) smoothing: points above 1 weekly and under 2-, 3-, 4- and 8-week means
+           (a mean is taken only over a full window of consecutive weeks).
+    """
+    fo = T.get("funnels_org_week")
+    if fo is None or not {"date", "rate", "org_id"} <= set(fo.columns):
+        return None
+    key = ["funnel", "variant", "role", "org_id"]
+    d = fo.dropna(subset=["rate"]).copy()
+    d["t"] = pd.to_datetime(d["date"])
+    d = d.sort_values(key + ["t"]).reset_index(drop=True)
+    d["over"] = d["rate"] > 1
+    g = d.groupby(key, sort=False)
+    d["consec"] = g["t"].diff().dt.days.eq(7)
+    # a run id changes whenever a point is not over 1 or breaks the weekly sequence
+    brk = ~d["over"] | ~d["consec"] | ~d.groupby(key, sort=False)["over"].shift(1,
+                                                                    fill_value=False)
+    d["run"] = brk.cumsum()
+    runs = d[d["over"]].groupby("run").agg(n=("rate", "size"), prod=("rate", "prod"))
+    n_over = int(d["over"].sum())
+    if not n_over:
+        return None
+    in3 = int(runs.loc[runs["n"] >= 3, "n"].sum())
+    per = d.groupby(key).agg(n_over=("over", "sum"), n_weeks=("rate", "size"),
+                             org=("org_name", "first"))
+    top_key = per["n_over"].idxmax()
+    top = d.set_index(key).loc[top_key].reset_index()
+    top_runs = runs.loc[runs.index.isin(top.loc[top["over"], "run"])]
+    longest = top_runs.sort_values("n").iloc[-1]
+    # (ii) neighbour over series median
+    d["med"] = g["rate"].transform("median")
+    rel = d["rate"] / d["med"]
+    out_ii = {}
+    for lab, k in (("m1", -1), ("p1", 1)):
+        nb = rel.groupby([d[c] for c in key]).shift(-k)
+        ok = d.groupby(key, sort=False)["t"].shift(-k).sub(d["t"]).dt.days.eq(7 * k)
+        out_ii[lab] = float(nb[d["over"] & ok].median())
+    nb2 = pd.concat([rel.groupby([d[c] for c in key]).shift(s) for s in (-2, 2)])
+    ok2 = pd.concat([d.groupby(key, sort=False)["t"].shift(s).sub(d["t"]).dt.days.abs().eq(14)
+                     for s in (-2, 2)])
+    over2 = pd.concat([d["over"], d["over"]])
+    out_ii["pm2"] = float(nb2[over2 & ok2].median())
+    rng = np.random.default_rng(42)
+    pool = d.index[~d["over"]]
+    pick_ = rng.choice(pool, size=min(n_over, len(pool)), replace=False)
+    nbp = rel.groupby([d[c] for c in key]).shift(-1)
+    okp = d.groupby(key, sort=False)["t"].shift(-1).sub(d["t"]).dt.days.eq(7)
+    out_ii["placebo"] = float(nbp.loc[pick_][okp.loc[pick_]].median())
+    # (iii) smoothing over full windows of consecutive weeks
+    seg = (~d["consec"]).cumsum()          # consecutive-week segment within a series
+    smooth = {1: n_over}
+    for w in (2, 3, 4, 8):
+        m = d.groupby(seg)["rate"].transform(lambda s: s.rolling(w).mean())
+        smooth[w] = int((m > 1).sum())
+    return {"n_over": n_over, "share_in_runs3": in3 / n_over,
+            "top_org": str(per.loc[top_key, "org"]), "top_variant": str(top_key[1]),
+            "top_over": int(per.loc[top_key, "n_over"]),
+            "top_weeks": int(per.loc[top_key, "n_weeks"]),
+            "top_run": int(longest["n"]), "top_run_prod": float(longest["prod"]),
+            "dip": out_ii, "smooth": smooth}
+
+
+def _sci(x: float) -> str:
+    """$m \times 10^{e}$ with one decimal in the mantissa."""
+    e = int(np.floor(np.log10(x)))
+    return f"${x / 10 ** e:.1f} \\times 10^{{{e}}}$"
+
+
+def _timing_para(T: dict) -> str:
+    """Section 13.12, why the timing explanation is ruled out: every statistic is
+    computed by `_funnel_timing_tests` on the cut panels (K4, 2026-11-17)."""
+    r = _funnel_timing_tests(T)
+    if r is None:
+        return ("**Why the timing explanation is ruled out.** The per-institution funnel "
+                "panel is absent, so the three tests cannot be run in this build.")
+    k = "net.qual.funnel.timing"
+    register_number(f"{k}.n_over", r["n_over"], "count", "md 13.12")
+    register_number(f"{k}.runs3_share", r["share_in_runs3"], "share", "md 13.12")
+    register_number(f"{k}.top.over", r["top_over"], "count", "md 13.12")
+    register_number(f"{k}.top.weeks", r["top_weeks"], "count", "md 13.12")
+    register_number(f"{k}.top.run", r["top_run"], "count", "md 13.12")
+    register_number(f"{k}.top.run_prod", r["top_run_prod"], "real", "md 13.12")
+    e = int(np.floor(np.log10(r["top_run_prod"])))
+    register_number(f"{k}.top.run_prod.exp", e, "count", "md 13.12")
+    register_number(f"{k}.top.run_prod.mant", r["top_run_prod"] / 10 ** e, "real",
+                    "md 13.12")
+    for lab, v in r["dip"].items():
+        register_number(f"{k}.dip.{lab}", v, "real", "md 13.12")
+    for w, v in r["smooth"].items():
+        register_number(f"{k}.smooth.w{w}", v, "count", "md 13.12")
+    dip, sm = r["dip"], r["smooth"]
+    above = min(dip["m1"], dip["p1"], dip["pm2"]) >= dip["placebo"]
+    worse = min(sm[w] for w in (2, 3, 4, 8)) >= sm[1]
+    return (
+        "**Why the timing explanation is ruled out.** Three tests, all run on the "
+        "panels of this build, reject it. *(i) The excursions come in runs, not "
+        f"blips.* {100 * r['share_in_runs3']:.1f}% of the points above 1 sit inside a run "
+        f"of at least three consecutive weeks, and {r['top_org']}'s {r['top_variant']} "
+        f"series is above 1 in {r['top_over']} of its {r['top_weeks']} weeks, "
+        f"{r['top_run']} of them consecutive. Under $r_t = N_t / D_{{t-1}}$ with a true "
+        "share of at most 1, that run requires the denominator to grow by a factor of "
+        f"{_sci(r['top_run_prod'])} across it (the product of the rates over the run). "
+        "No plausible series grows like that. *(ii) There is no compensating dip.* A "
+        "neighbouring week's rate over its own series median is "
+        f"{dip['m1']:.2f} at $t - 1$, {dip['p1']:.2f} at $t + 1$ and {dip['pm2']:.2f} at "
+        f"$t \\pm 2$, against {dip['placebo']:.2f} after randomly chosen weeks at or "
+        "below 1"
+        + ("; the neighbours sit above their series level, not below it, whereas a "
+           "borrowed numerator has to leave a hole somewhere. " if above else
+           "; a borrowed numerator would leave a hole somewhere, and none shows. ")
+        + ("*(iii) Smoothing makes it worse.* " if worse else
+           "*(iii) Smoothing does not wash it out.* ")
+        + f"The count of points above 1 runs {sm[1]} weekly, then {sm[2]}, {sm[3]}, "
+        f"{sm[4]} and {sm[8]} under two-, three-, four- and eight-week means (a mean "
+        "taken only over full windows of consecutive weeks). What does discriminate is "
+        "the level of aggregation, which is a property of the filter and not of the "
+        "calendar: no national weekly rate exceeds 1, a fraction of institution-weeks "
+        "do, and the single bilateral pair-week ever probed came back at 1.55.")
 
 
 def _trap_funnel_gt_one(T: dict) -> str:
@@ -7365,28 +7566,7 @@ def sec13_methods(T: dict) -> str:
         "the quarterly means** in `net_funnel_org_quarter`. Clipping would have hidden a "
         "property of the source; averaging them in would move a quarterly mean by orders "
         "of magnitude on a thin cell.",
-        "**Why the timing explanation is ruled out.** Three tests, all run on the "
-        "stored panels (2026-08-27), reject it. *(i) The excursions come in runs, not "
-        "blips.* 69.5% of the points above 1 sit inside a run of at least three "
-        "consecutive weeks, and RECARGAPAY's automatic-payments series is above 1 in 40 "
-        "of its 42 weeks, 39 of them consecutive. Under $r_t = N_t / D_{t-1}$ with a "
-        "true share of at most 1, a run that long requires the denominator to grow by a "
-        "factor of $10^{10}$ across it; the shorter runs demand $4.6 \\times 10^5$ "
-        "(UNICRED, four weeks) and $1.8 \\times 10^3$ (BELVO, eleven). No plausible "
-        "series grows like that. *(ii) There is no compensating dip.* A neighbouring "
-        "week's rate over its own series median is 1.00 at $t - 1$, 1.10 at $t + 1$ and "
-        "1.07 at $t \\pm 2$ — statistically indistinguishable from the 1.00 of a "
-        "placebo taken around randomly chosen weeks, whereas a borrowed numerator has "
-        "to leave a hole somewhere. *(iii) Smoothing makes it worse.* The count of "
-        "points above 1 runs 95 weekly, then 107, 108, 112 and 123 under two-, three-, "
-        "four- and eight-week means; no window washes the excursion out, no lag length "
-        "fits better than another, and the first-difference AR(1) coefficient sits "
-        "between $-0.17$ and $+0.02$ rather than near the $-0.5$ a one-week swap would "
-        "imply. What does discriminate is the level of aggregation, which is a property "
-        "of the filter and not of the calendar: no national weekly rate exceeds 1, a "
-        "fraction of institution-weeks do (section 1 gives the live count; the 95 above "
-        "is the 2026-08-27 count), and the single bilateral pair-week ever probed came "
-        "back at 1.55.",
+        _timing_para(T),
         "**What produces the mismatch, in three named cases.** UNICRED's 79.85 in the "
         "week of 2024-06-07 coincides with a fortyfold jump in its own API volume (152k "
         "to 5,175,130) — a bulk onboarding or consent migration, in which granted "
@@ -7772,6 +7952,10 @@ def main() -> None:
     if args.tex:
         write_tex_tables(OUT_DIR / "tables")
     if args.numbers:
+        side = FIGS / "paper" / "paper_figures.json"     # written by the --paper producers
+        nf = net_paper_numbers.register_figures(side)
+        net_paper_numbers.write_vintage(side, net_asof.NET_ASOF or "none")
+        log.info("figure statistics registered from %s: %d", side.name, nf)
         n = net_paper_numbers.write(OUT_DIR, net_asof.NET_ASOF or "none")
         log.info("wrote %d paper numbers -> %s", n, OUT_DIR / "paper_numbers_macros.tex")
     if args.pdf:

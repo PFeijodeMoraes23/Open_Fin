@@ -78,6 +78,8 @@ CODE = HERE.parent
 sys.path.insert(0, str(CODE / "Open_Finance_Debt"))
 
 from utils import paths  # noqa: E402
+import net_paper  # noqa: E402
+from net_paper import txt  # noqa: E402
 from utils.bank_type import bank_type_map, normalize_bd  # noqa: E402
 from utils.of_shards import atomic_write_outputs  # noqa: E402
 
@@ -1030,9 +1032,10 @@ def fig_event_study(res: pd.DataFrame) -> None:
                     color="0.25", ha="right", xytext=(-8, 9),
                     textcoords="offset points")
         unit = " (pp)" if ycol.startswith("spread") else ""
-        ax.set_ylabel(f"beta_k, {lab}{unit}")
+        ax.set_ylabel(txt(f"beta_k, {lab}{unit}", f"Coefficient, {lab}{unit}"))
         head = f"{lab[:1].upper()}{lab[1:]} ({ycol})"
-        ax.set_title(f"{head} — coefficient on exposure x quarter (entity + quarter FE)")
+        ax.set_title(txt(f"{head} — coefficient on exposure x quarter (entity + quarter FE)",
+                         f"{lab[:1].upper()}{lab[1:]}"))
     ticks = [q for q in range(ES_Q0, ES_Q1 + 1) if (q - ES_Q0) % 4 == 0]
     axes[-1].set_xticks(ticks)
     axes[-1].set_xticklabels([_qlabel(q) for q in ticks], rotation=45, ha="right")
@@ -1041,8 +1044,9 @@ def fig_event_study(res: pd.DataFrame) -> None:
                  "quarter\nDescriptive: exposure is measured from 2023 onward; bands are "
                  "asymptotic +/-1.96 cluster SE, which over-reject at this cluster count",
                  fontsize=11)
+    out = net_paper.prepare(fig, FIG, "n16_event_study.png", ("net_outcome_results",))
     fig.tight_layout()
-    fig.savefig(FIG / "n16_event_study.png", bbox_inches="tight")
+    fig.savefig(out, bbox_inches="tight")
     plt.close(fig)
     log.info("wrote %s", FIG / "n16_event_study.png")
 
@@ -1218,8 +1222,16 @@ def main() -> None:
                          "only 46 receiver institutions network-wide — this guards "
                          "against a broken root mapping, not against low power)")
     ap.add_argument("--skip-figures", action="store_true", help="tables only")
+    ap.add_argument("--paper", action="store_true",
+                    help="draw the paper variants into figures/paper/ from the STORED "
+                         "panels (net_paper.py); estimates and writes nothing")
     args = ap.parse_args()
     _setup_logging()
+    if args.paper:
+        # n16 only (n17 is not in the paper), from the STORED results: no re-estimation
+        net_paper.set_paper(True, "net_6_outcomes.py")
+        fig_event_study(net_paper.seen(_load("net_outcome_results"), "net_outcome_results"))
+        return
     _guard_inputs()
 
     attrs = _load("net_node_attrs")

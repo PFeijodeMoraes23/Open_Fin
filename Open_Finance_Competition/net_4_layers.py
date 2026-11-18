@@ -105,6 +105,8 @@ CODE = HERE.parent
 sys.path.insert(0, str(CODE / "Open_Finance_Debt"))
 
 from utils import paths                          # noqa: E402
+import net_paper  # noqa: E402
+from net_paper import txt  # noqa: E402
 from utils.of_shards import atomic_write_outputs  # noqa: E402
 
 import networkx as nx   # noqa: E402
@@ -769,8 +771,8 @@ def build_layer_dependency(e: pd.DataFrame) -> pd.DataFrame:
 # ---------------------------------------------------------------------------
 
 def _save(fig, fname: str) -> None:
+    out = net_paper.prepare(fig, FIG, fname, PAPER_PANELS.get(fname, ()))
     fig.tight_layout()
-    out = FIG / fname
     fig.savefig(out, bbox_inches="tight")
     plt.close(fig)
     log.info("figure written: %s", out)
@@ -975,7 +977,8 @@ def fig_layer_concentration(summary: pd.DataFrame, e: pd.DataFrame, dep: pd.Data
                      color=PHASE_COLOR[phase], label=PHASE_SHORT[phase])
         ax_d.set_xticks(xs)
         ax_d.set_xticklabels(cats, rotation=45, ha="right", fontsize=7)
-        ax_d.set_ylabel("choke edges (share_in > 0.5)")
+        ax_d.set_ylabel(txt("choke edges (share_in > 0.5)",
+                            "Choke edges (more than half of receiver inflow)"))
         ax_d.set_title("(d) all-time choke edges by information type")
         ax_d.legend(fontsize=8)
         drawn += 1
@@ -1033,6 +1036,39 @@ def _sanity(summary: pd.DataFrame, ov: pd.DataFrame, nm: pd.DataFrame,
 # Main
 # ---------------------------------------------------------------------------
 
+# Panels behind each figure, for the paper sidecar (net_paper.prepare).
+PAPER_PANELS = {
+    "n13_layer_volume_mix.png": ("net_layer_edges_week",),
+    "n14_layer_overlap.png": ("net_layer_overlap",),
+    "n15_layer_concentration.png": ("net_layer_summary", "net_layer_edges_week",
+                                    "net_layer_dependency_alltime"),
+}
+
+
+def _paper_figures() -> None:
+    """--paper: n13-n15 from the STORED layer panels, cut to the paper's last week.
+
+    Nothing is rebuilt or written; the pooled panels (summary, overlap, dependency)
+    cannot be cut, only recorded, and the sidecar says how far each runs."""
+    net_paper.set_paper(True, "net_4_layers.py")
+    lw = net_paper.cut(_require("net_layer_edges_week", "net_4_layers.py"),
+                       "net_layer_edges_week")
+    e = lw[~_as_bool(lw["self_loop"])].copy()
+    e["quarter"] = pd.PeriodIndex(pd.to_datetime(e["date"]), freq="Q").astype(str)
+    summary = net_paper.seen(_require("net_layer_summary", "net_4_layers.py"),
+                             "net_layer_summary")
+    overlap = net_paper.seen(_require("net_layer_overlap", "net_4_layers.py"),
+                             "net_layer_overlap")
+    dep = net_paper.seen(_require("net_layer_dependency_alltime", "net_4_layers.py"),
+                         "net_layer_dependency_alltime")
+    order = _cat_order(e["semantic_category"])
+    colors = _cat_colors(order)
+    _guarded("n13_layer_volume_mix.png", fig_layer_volume_mix, e, order, colors)
+    _guarded("n14_layer_overlap.png", fig_layer_overlap, overlap, order)
+    _guarded("n15_layer_concentration.png", fig_layer_concentration, summary, e, dep,
+             order, colors)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(
         description="Information-type layer analysis of the OF transmission network "
@@ -1048,9 +1084,15 @@ def main() -> None:
                          "(scrape_23 tier 1) without of_pair_api_week (tier 2). Gives "
                          "per-layer structure and dependency but no weekly series; "
                          "skips net_layer_edges_week and net_layer_node_month.")
+    ap.add_argument("--paper", action="store_true",
+                    help="draw the paper variants into figures/paper/ from the STORED "
+                         "panels (net_paper.py); estimates and writes nothing")
     args = ap.parse_args()
     _setup_logging()
     t0 = time.perf_counter()
+    if args.paper:
+        _paper_figures()
+        return
 
     mix = _require("of_pair_api_mix", "scrape_23_of_pair_api.py (stage 11)")
     if args.from_mix:
