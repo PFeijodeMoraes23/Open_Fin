@@ -70,6 +70,17 @@ def set_paper(on: bool, producer: str = "") -> None:
     _PRODUCER = producer
 
 
+# The paper studies the transactional-data layer only (Pedro, 2026-11-19, Part I);
+# payment initiation stays in the report. Paper outputs (the --paper figures and the
+# paper table fragments) draw these phases; the report draws every phase.
+PAPER_PHASES: tuple[str, ...] = ("transactional-data",)
+
+
+def phases(all_phases) -> list[str]:
+    """`all_phases` in the report; under --paper, only those in PAPER_PHASES."""
+    return [p for p in all_phases if not _ON or p in PAPER_PHASES]
+
+
 def is_paper() -> bool:
     return _ON
 

@@ -806,9 +806,10 @@ def fig_concentration(gw: pd.DataFrame, nm: pd.DataFrame) -> None:
     top_in = _pick(nm, ["top_in_share"], "net_metrics_node_month")
 
     fig, axes = plt.subplots(2, 2, figsize=(13, 9))
+    phs = net_paper.phases(PHASES)          # TD only under --paper (Part I)
     (ax_a, ax_b), (ax_c, ax_d) = axes
 
-    for phase in PHASES:
+    for phase in phs:
         sub = gw[gw["phase"] == phase].sort_values("date")
         x = pd.to_datetime(sub["date"])
         c = PHASE_COLOR[phase]
@@ -820,7 +821,7 @@ def fig_concentration(gw: pd.DataFrame, nm: pd.DataFrame) -> None:
     ax_a.set_ylabel("HHI (0–1)")
     ax_a.legend(fontsize=7)
 
-    for phase in PHASES:
+    for phase in phs:
         sub = nm[(nm["phase"] == phase)].dropna(subset=[dep_in])
         if sub.empty:
             continue
@@ -872,8 +873,9 @@ def _ccdf(ax, vals: list[float], color: str, label: str) -> None:
 
 
 def fig_degree_distributions(qe: pd.DataFrame, window: list[str]) -> None:
-    fig, axes = plt.subplots(2, 2, figsize=(11, 8.5))
-    for row, phase in enumerate(PHASES):
+    phs = net_paper.phases(PHASES)          # TD only under --paper (Part I)
+    fig, axes = plt.subplots(len(phs), 2, figsize=(11, 4.25 * len(phs)), squeeze=False)
+    for row, phase in enumerate(phs):
         win = qe[(qe["phase"] == phase) & (qe["quarter"].isin(window))]
         G = build_graph(win)
         ax_deg, ax_str = axes[row]
@@ -994,7 +996,7 @@ def fig_edge_survival(es: pd.DataFrame, tq: pd.DataFrame) -> None:
     tq = tq[tq["quarter"] != "alltime"].copy()
     jac_c = _pick(tq, ["jaccard_prev", "edge_jaccard_prev", "jaccard_edges_prev",
                        "jaccard"], "net_temporal_quarter")
-    for phase in PHASES:
+    for phase in net_paper.phases(PHASES):   # TD only under --paper (Part I)
         sub = tq[tq["phase"] == phase].dropna(subset=[jac_c]).sort_values("quarter")
         if sub.empty:
             continue
@@ -1038,10 +1040,12 @@ def fig_removal_curves(rc: pd.DataFrame) -> None:
         log.warning("n21: removal panel has no dated quarter — figure skipped")
         return
     d = rc[rc["quarter"].astype(str) == q]
-    fig, axes = plt.subplots(2, 2, figsize=(12.5, 8.5), sharex=True)
+    phs = net_paper.phases(PHASES)          # TD only under --paper (Part I)
+    fig, axes = plt.subplots(len(phs), 2, figsize=(12.5, 4.25 * len(phs)), sharex=True,
+                             squeeze=False)
     panels = (("volume_share", "Share of the quarter's adjusted volume still served"),
               ("gwcc_share", "Share of nodes in the largest weak component"))
-    for row, phase in enumerate(PHASES):
+    for row, phase in enumerate(phs):
         dp = d[d["phase"] == phase]
         for col, (metric, ylab) in enumerate(panels):
             ax = axes[row][col]
@@ -1067,7 +1071,7 @@ def fig_removal_curves(rc: pd.DataFrame) -> None:
             ax.set_ylabel(ylab, fontsize=8)
             ax.set_title(f"({'abcd'[row * 2 + col]}) {PHASE_SHORT[phase]} — "
                          f"{'volume at risk' if col == 0 else 'fragmentation'}, {q}")
-            if row == 1:
+            if row == len(phs) - 1:
                 ax.set_xlabel("k institutions removed (whole node, both directions)")
             if row == 0 and col == 0:
                 ax.legend(fontsize=7, loc="upper right")

@@ -718,10 +718,15 @@ def fig_continuity(pt: pd.DataFrame, cov: pd.DataFrame) -> None:
         pt = pt[pt["transmitter_id"] != pt["receiver_id"]]
 
     ax = axes[0]
+    phs = net_paper.phases(BILATERAL)     # TD only under --paper (Part I)
+    # The pair counts stay registered for both layers, so no existing key disappears
+    # when the paper variant stops drawing PI.
     for ph in BILATERAL:
-        tp = pt[pt["phase"] == ph]
         net_paper.number("n2_quality_continuity.png",
-                         f"net.fig.n2.pairs.{PH_ABBR[ph].lower()}", f"{len(tp):,}")
+                         f"net.fig.n2.pairs.{PH_ABBR[ph].lower()}",
+                         f"{int((pt['phase'] == ph).sum()):,}")
+    for ph in phs:
+        tp = pt[pt["phase"] == ph]
         # counts, not densities — but the two phases have different pair totals, so the
         # denominator goes in the legend or the reader compares incomparable heights.
         ax.hist(tp["activity_ratio"], bins=40, histtype="step", lw=2,
@@ -736,7 +741,7 @@ def fig_continuity(pt: pd.DataFrame, cov: pd.DataFrame) -> None:
     ax = axes[1]
     x = np.arange(len(CLASSES))
     width = 0.19
-    for i, ph in enumerate(BILATERAL):
+    for i, ph in enumerate(phs):
         row = cov[cov["phase"] == ph].iloc[0]
         tp = pt[pt["phase"] == ph]
         cshare = [100 * (tp["activity_class"] == c).mean() for c in CLASSES]
@@ -745,9 +750,9 @@ def fig_continuity(pt: pd.DataFrame, cov: pd.DataFrame) -> None:
             dist = net_paper_numbers.continuity_distinct(tp)[ph]
             cshare = [100 * dist[c][0] for c in CLASSES]
             vshare = [100 * dist[c][1] for c in CLASSES]
-        ax.bar(x + (2 * i - 1.5) * width, cshare, width * 0.92, color=PH_COLORS[ph],
+        ax.bar(x + (2 * i - (2 * len(phs) - 1) / 2) * width, cshare, width * 0.92, color=PH_COLORS[ph],
                label=txt(f"{PH_ABBR[ph]} count share", f"{PH_ABBR[ph]}, share of pairs"))
-        ax.bar(x + (2 * i - 0.5) * width, vshare, width * 0.92, color=PH_COLORS[ph],
+        ax.bar(x + (2 * i - (2 * len(phs) - 1) / 2 + 1) * width, vshare, width * 0.92, color=PH_COLORS[ph],
                alpha=0.55, hatch="//",
                label=txt(f"{PH_ABBR[ph]} volume share", f"{PH_ABBR[ph]}, share of volume"))
     ax.set_xticks(x, [txt(c, c.replace("oneshot", "one-shot")) for c in CLASSES])

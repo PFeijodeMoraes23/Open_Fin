@@ -803,8 +803,10 @@ def fig_layer_volume_mix(e: pd.DataFrame, order: list[str], colors: dict) -> Non
         return
     g = e.copy()
     g["month"] = g["date"].str[:7]
-    fig, axes = plt.subplots(2, 2, figsize=(13.5, 9))
-    for j, phase in enumerate(PHASES):
+    phs = net_paper.phases(PHASES)          # TD only under --paper (Part I)
+    top, bot = ("ab", "cd") if len(phs) == 2 else ("a" * len(phs), "b" * len(phs))
+    fig, axes = plt.subplots(2, len(phs), figsize=(13.5 * len(phs) / 2, 9), squeeze=False)
+    for j, phase in enumerate(phs):
         ax, ax2 = axes[0, j], axes[1, j]
         sub = g[g["phase"] == phase]
         if sub.empty:
@@ -819,7 +821,7 @@ def fig_layer_volume_mix(e: pd.DataFrame, order: list[str], colors: dict) -> Non
         x = pd.to_datetime(pd.Series(piv.index.astype(str)) + "-01")
         ax.stackplot(x, [piv[c].to_numpy(dtype=float) for c in cats], labels=cats,
                      colors=[colors[c] for c in cats])
-        ax.set_title(f"({'ab'[j]}) {PHASE_SHORT[phase]} adjusted volume by information type")
+        ax.set_title(f"({top[j]}) {PHASE_SHORT[phase]} adjusted volume by information type")
         ax.set_ylabel("adjusted calls per month")
         ax.tick_params(axis="x", labelsize=7)
         ax.legend(fontsize=6, ncol=2, loc="upper left", framealpha=0.85)
@@ -832,7 +834,7 @@ def fig_layer_volume_mix(e: pd.DataFrame, order: list[str], colors: dict) -> Non
         ax2.set_yticklabels(list(sh.index), fontsize=8)
         ax2.set_xlim(0, 1)
         ax2.set_xlabel("share of all-time adjusted volume")
-        ax2.set_title(f"({'cd'[j]}) {PHASE_SHORT[phase]} all-time category shares")
+        ax2.set_title(f"({bot[j]}) {PHASE_SHORT[phase]} all-time category shares")
         for i, v in enumerate(sh.to_numpy(dtype=float)):
             ax2.text(min(v + 0.015, 0.97), i, f"{100 * v:.1f}%", va="center", fontsize=7)
     fig.suptitle("Information-type composition of bilateral transmission "
@@ -846,9 +848,10 @@ def fig_layer_overlap(ov: pd.DataFrame, order: list[str]) -> None:
     if d.empty:
         log.warning("n14: no category-level overlap rows, skipping")
         return
-    fig, axes = plt.subplots(1, 2, figsize=(14, 6.5))
-    for j, phase in enumerate(PHASES):
-        ax = axes[j]
+    phs = net_paper.phases(PHASES)          # TD only under --paper (Part I)
+    fig, axes = plt.subplots(1, len(phs), figsize=(7 * len(phs), 6.5), squeeze=False)
+    for j, phase in enumerate(phs):
+        ax = axes[0][j]
         ax.grid(False)
         sub = d[d["phase"] == phase]
         if sub.empty:
@@ -967,13 +970,14 @@ def fig_layer_concentration(summary: pd.DataFrame, e: pd.DataFrame, dep: pd.Data
         log.warning("n15: no choke edges to plot")
     else:
         cnt = (ch.groupby(["semantic_category", "phase"]).size().unstack(fill_value=0)
-               .reindex(columns=PHASES, fill_value=0))
+               .reindex(columns=net_paper.phases(PHASES), fill_value=0))
         cats = [c for c in order if c in cnt.index]
         cnt = cnt.reindex(index=cats, fill_value=0)
         xs = np.arange(len(cats))
         w = 0.38
-        for k, phase in enumerate(PHASES):
-            ax_d.bar(xs + (k - 0.5) * w, cnt[phase].to_numpy(dtype=float), width=w,
+        _phs = net_paper.phases(PHASES)    # TD only under --paper (Part I)
+        for k, phase in enumerate(_phs):
+            ax_d.bar(xs + (k - (len(_phs) - 1) / 2) * w, cnt[phase].to_numpy(dtype=float), width=w,
                      color=PHASE_COLOR[phase], label=PHASE_SHORT[phase])
         ax_d.set_xticks(xs)
         ax_d.set_xticklabels(cats, rotation=45, ha="right", fontsize=7)

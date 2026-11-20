@@ -47,6 +47,7 @@ from utils import paths  # noqa: E402
 from utils.report_section import update_section  # noqa: E402
 import net_asof  # noqa: E402
 import net_choke_floor  # noqa: E402
+import net_paper  # noqa: E402
 import net_paper_numbers  # noqa: E402
 from net_paper_numbers import register as register_number  # noqa: E402
 
@@ -2230,8 +2231,7 @@ REMOVAL_SUMMARY_NOTE = (
     "removal depths. Receivers hit counts surviving receivers left with less than half "
     "of their intact inflow. Random is the mean over 100 seeded random orders. The "
     "curves measure exposure and do not simulate failure, because application "
-    "programming interface (API) calls are not relayed through intermediaries. TD is "
-    "transactional data and PI is payment initiation.")
+    "programming interface (API) calls are not relayed through intermediaries.")
 # Paper layout of the same fragment (`_tex_layout_tabular`): window and phase become
 # panel rows, and the ranking labels drop report-only references (`pr_send`, section 6).
 STRATEGY_PAPER_LABEL = {
@@ -2469,10 +2469,15 @@ def _removal_block(T: dict, name_map: dict) -> str:
             "*receivers hit* counts institutions left with under half their intact "
             "inflow, and for the random row is a mean over draws:"
         )
-        parts.append(md_table_fixed(pd.DataFrame(rows), tex=(
-            "net_removal_summary",
-            f"Node-removal exposure by ranking rule, {qlast} and all weeks",
-            REMOVAL_SUMMARY_NOTE, REMOVAL_SUMMARY_LAYOUT)))
+        parts.append(md_table_fixed(pd.DataFrame(rows)))
+        _short = {"transactional-data": "TD", "payment-initiation": "PI"}
+        _keep = {_short[ph] for ph in net_paper.PAPER_PHASES}
+        _td = pd.DataFrame([r for r in rows if r["Phase"] in _keep]).drop(columns="Phase")
+        register_tex(_td, "net_removal_summary",       # paper: TD only (Part I)
+                     f"Node-removal exposure by ranking rule, {qlast} and all weeks",
+                     REMOVAL_SUMMARY_NOTE,
+                     {**REMOVAL_SUMMARY_LAYOUT,
+                      "panels": REMOVAL_SUMMARY_LAYOUT["panels"][:1]})
         # The interesting contrast is that the four targeted rules agree in TD and do
         # NOT agree in PI; both halves are read off the frame rather than asserted.
         tgt = [t for t in STRATEGY_ORDER if t != "random"]
@@ -2559,10 +2564,13 @@ def _removal_block(T: dict, name_map: dict) -> str:
             "is the state of the graph after that institution and every institution "
             "above it has been removed:"
         )
-        parts.append(md_table_fixed(pd.DataFrame(det), tex=(
-            "net_removal_detail",
-            f"First five removals by out-strength, {qlast}", REMOVAL_DETAIL_NOTE,
-            REMOVAL_DETAIL_LAYOUT)))
+        parts.append(md_table_fixed(pd.DataFrame(det)))
+        _short = {"transactional-data": "TD", "payment-initiation": "PI"}
+        _keep = {_short[ph] for ph in net_paper.PAPER_PHASES}
+        _td = pd.DataFrame([r for r in det if r["Phase"] in _keep]).drop(columns="Phase")
+        register_tex(_td, "net_removal_detail",        # paper: TD only (Part I)
+                     f"First five removals by out-strength, {qlast}", REMOVAL_DETAIL_NOTE,
+                     {k: v for k, v in REMOVAL_DETAIL_LAYOUT.items() if k != "panels"})
         sh = c[(c["k"] == 3) & c["recv_majority_hit_share"].notna()] if len(c) else c
         if len(sh):
             register_number(f"net.rem.td.{qlast.lower()}.recv_hit_share.k3",
@@ -3401,8 +3409,8 @@ def _register_choke_edges(dep: pd.DataFrame, quarter: str, name_map: dict) -> No
         register_number(f"{k}.floored", int(r["floored"]), "count", "net_choke_edges")
     register_number("net.choke.edges.floor", int(net_choke_floor.CHOKE_FLOOR), "count",
                     "net_choke_floor.CHOKE_FLOOR")
+    d = d[d["phase"].isin(net_paper.PAPER_PHASES)]   # paper: TD only (Part I)
     df = pd.DataFrame({
-        "Phase": [PHASE_LABEL[v] for v in d["phase"]],
         "Transmitter": [name_map.get(v, v) for v in d["transmitter_id"]],
         "Receiver": [name_map.get(v, v) for v in d["receiver_id"]],
         "Share of inflow": [as_pct(v) for v in d["share_in"]],
@@ -3418,11 +3426,8 @@ def _register_choke_edges(dep: pd.DataFrame, quarter: str, name_map: dict) -> No
         f"quarter are dropped, because a receiver with a handful of calls is trivially "
         f"dependent on whoever sent them. Share of inflow is the edge's share of the "
         f"receiver's adjusted inflow, and share of outflow is its share of the transmitter's "
-        f"adjusted outflow. Self pairs are excluded. TD is transactional data. Payment "
-        f"initiation (PI) volumes are "
-        f"application programming interface (API) calls "
-        f"on initiation journeys, not payments.",
-        CHOKE_EDGES_LAYOUT)
+        f"adjusted outflow. Self pairs are excluded.",
+        {k: v for k, v in CHOKE_EDGES_LAYOUT.items() if k != "panels"})
 
 
 SAMPLE_SUMMARY_LAYOUT = {"width": "3.6cm"}
@@ -3477,7 +3482,10 @@ def _register_sample_summary(ew: pd.DataFrame, tcol: str | None, rcol: str | Non
         return
     # Transposed for the page: eleven columns overflow the text block by 83pt, while one
     # row per measure and one column per phase fits at a legible size.
-    t = pd.DataFrame(rows).set_index("Phase").T.reset_index().rename(columns={"index": ""})
+    paper_rows = [r for r in rows                 # paper: TD only (Part I)
+                  if r["Phase"] in {PHASE_LABEL[ph] for ph in net_paper.PAPER_PHASES}]
+    t = (pd.DataFrame(paper_rows).set_index("Phase").T.reset_index()
+         .rename(columns={"index": ""}))
     register_tex(
         t, "net_sample_summary",
         "The Open Finance Brasil bilateral API-call panel",
@@ -3488,9 +3496,9 @@ def _register_sample_summary(ew: pd.DataFrame, tcol: str | None, rcol: str | Non
         "pair-week. A continuous pair is active in more than two weeks and in at least 95 "
         "percent of the weeks between its first and last appearance, and continuity "
         "shares are over pairs of distinct institutions. Raw calls count successful and "
-        "failed application programming interface (API) requests together. TD is "
-        "transactional data and PI is payment initiation.",
-        SAMPLE_SUMMARY_LAYOUT)
+        "failed application programming interface (API) requests together.",
+        {**SAMPLE_SUMMARY_LAYOUT,
+         "header": {PHASE_LABEL[ph]: "" for ph in net_paper.PAPER_PHASES}})
 
 
 BALANCE_TOP_LAYOUT = {
@@ -4836,8 +4844,7 @@ REMOVAL_DETAIL_NOTE = (
     "surviving institutions, and cumulative at risk is its complement. GWCC of survivors "
     "is the share of surviving institutions in the giant weakly connected component "
     "(GWCC). Receivers hit counts surviving receivers left with less than half of their "
-    "intact inflow. TD is transactional data and PI is payment initiation. The table "
-    "measures exposure and does not simulate failure.")
+    "intact inflow. The table measures exposure and does not simulate failure.")
 CORE_MEMBERS_NOTE = (
     "Core membership comes from the discrete core and periphery model of Borgatti and "
     "Everett (2000), fitted to the symmetrized binary graph of the transactional data "
@@ -5850,11 +5857,17 @@ def _pi_first_weeks(T: dict) -> dict[str, str] | None:
 
 def _pi_week_one(T: dict) -> tuple[str, int, int, int, str] | None:
     """(first week, edges, transmitters, receivers, last week) for PI, self-loops excluded."""
+    return _week_one(T, PI)
+
+
+def _week_one(T: dict, phase: str) -> tuple[str, int, int, int, str] | None:
+    """(first week, edges, transmitters, receivers, last week) of one phase, self-loops
+    excluded. Shared by the PI section and the TD left-censoring keys (Part H)."""
     ew = T.get("net_edges_week")
     need = {"date", "phase", "transmitter_id", "receiver_id"}
     if ew is None or not need <= set(ew.columns):
         return None
-    d = ew[ew["phase"].astype(str) == PI]
+    d = ew[ew["phase"].astype(str) == phase]
     if "self_loop" in d.columns:
         sl = d["self_loop"]
         if sl.dtype != bool:
@@ -5870,8 +5883,15 @@ def _pi_week_one(T: dict) -> tuple[str, int, int, int, str] | None:
 
 def _pi_censored(T: dict) -> tuple[int, int] | None:
     """(PI-active institutions carrying a left-censoring flag, PI-active institutions)."""
+    return _censored(T, "pi")
+
+
+def _censored(T: dict, layer: str) -> tuple[int, int] | None:
+    """(institutions active in `layer` ('td' or 'pi') that carry its left-censoring flag,
+    institutions active in it). Active means flagged as a transmitter or a receiver of the
+    layer in net_nodes (is_tx_<layer> or is_rx_<layer>). Shared by PI and TD (Part H)."""
     nn = T.get("net_nodes")
-    if nn is None or "left_censored_pi" not in nn.columns:
+    if nn is None or f"left_censored_{layer}" not in nn.columns:
         return None
 
     def _b(col):
@@ -5880,12 +5900,12 @@ def _pi_censored(T: dict) -> tuple[int, int] | None:
             return s.fillna(False) if hasattr(s, "fillna") else s
         return s.astype("boolean").fillna(False)
 
-    if not {"is_tx_pi", "is_rx_pi"} <= set(nn.columns):
+    if not {f"is_tx_{layer}", f"is_rx_{layer}"} <= set(nn.columns):
         return None
-    act = _b("is_tx_pi") | _b("is_rx_pi")
+    act = _b(f"is_tx_{layer}") | _b(f"is_rx_{layer}")
     if not int(act.sum()):
         return None
-    return int((act & _b("left_censored_pi")).sum()), int(act.sum())
+    return int((act & _b(f"left_censored_{layer}")).sum()), int(act.sum())
 
 
 def _pi_layers(T: dict) -> pd.DataFrame | None:
@@ -7830,6 +7850,80 @@ def _register_of_contrast(T: dict) -> tuple[int, int] | None:
     return len(of), int((of["ex"].fillna(0) == 0).sum())
 
 
+def _register_td_keys(T: dict) -> None:
+    """Part H: TD left-censoring keys, computed as the PI ones are. Part I4: TD-only
+    counterparts of keys that pool the layers (the pooled keys are left unchanged)."""
+    TDp = "transactional-data"
+    w = _week_one(T, TDp)
+    if w:
+        register_number("net.td.week1.pairs", w[1], "count", "derived: net_edges_week")
+        register_number("net.td.week1.tx", w[2], "count", "derived: net_edges_week")
+        register_number("net.td.week1.rx", w[3], "count", "derived: net_edges_week")
+    c = _censored(T, "td")
+    if c:
+        register_number("net.td.censored.n", c[0], "count", "derived: net_nodes")
+        register_number("net.td.censored.active", c[1], "count", "derived: net_nodes")
+    ew = T.get("net_edges_week")
+    if ew is not None:
+        e = ew[ew["phase"] == TDp]
+        sl = e[e["transmitter_id"] == e["receiver_id"]]
+        register_number("net.data.selfloop.td.volume",
+                        100 * sl["total"].sum() / max(e["total"].sum(), 1), "percent",
+                        "derived: net_edges_week, TD")
+    pt = T.get("of_pair_totals")
+    if pt is not None:
+        v = pd.to_numeric(pt.loc[pt["phase"] == TDp, "total_alltime"], errors="coerce").fillna(0)
+        register_number("net.data.top100_share.td",
+                        float(v.sort_values(ascending=False).head(100).sum() / v.sum()),
+                        "share", "derived: of_pair_totals, TD")
+    rec = T.get("net_quality_recon_week")
+    c_cov = pick(rec, "pair_coverage_pct", "coverage_pct")
+    c_anc = pick(rec, "anchor_pct", "anchor_coverage_pct")
+    if rec is not None and c_cov:
+        r = rec[rec["phase"] == TDp]
+        sv = pd.to_numeric(r[c_cov], errors="coerce")
+        if sv.notna().any():
+            k = "net.qual.coverage.td"
+            register_number(f"{k}.worst.value", float(sv.min()), "percent", "derived, TD")
+            register_number(f"{k}.worst.shortfall", 100 - float(sv.min()), "real", "derived, TD")
+            register_number(f"{k}.worst.date", str(r.loc[sv.idxmin(), "date"]), "date",
+                            "derived, TD")
+            register_number(f"{k}.median_pair", float(sv.median()), "percent", "derived, TD")
+            if c_anc:
+                register_number(f"{k}.median_anchor",
+                                float(pd.to_numeric(r[c_anc], errors="coerce").median()),
+                                "percent", "derived, TD")
+    ss = T.get("net_quality_success_share")
+    c_ss = pick(ss, "success_share", "succ_share", "share_200")
+    if ss is not None and c_ss:
+        d = ss[(ss["phase"] == TDp) & (ss["role"] == "server")] if "role" in ss.columns \
+            else ss[ss["phase"] == TDp]
+        k = "net.qual.success.td"
+        register_number(f"{k}.median", float(d[c_ss].median()), "real", "derived, TD")
+        register_number(f"{k}.p10", float(d[c_ss].quantile(0.10)), "real", "derived, TD")
+        register_number(f"{k}.mostly_failure", float((d[c_ss] < 0.5).mean()), "share",
+                        "derived, TD")
+    nn, at = T.get("net_nodes"), T.get("net_node_attrs")
+    if nn is not None and {"is_tx_td", "is_rx_td"} <= set(nn.columns):
+        act = (nn["is_tx_td"].astype("boolean").fillna(False)
+               | nn["is_rx_td"].astype("boolean").fillna(False))
+        ids = set(nn.loc[act, "org_id"])
+        k = "net.data.roots.td"
+        register_number(f"{k}.orgs", int(act.sum()), "count", "derived: TD-active institutions")
+        register_number(f"{k}.edge_flag", int(nn.loc[act, "cnpj_root"].notna().sum()),
+                        "count", "derived: net_nodes, TD-active")
+        if at is not None:
+            a = at[at["org_id"].isin(ids)]
+            register_number(f"{k}.attribute", int(a["cnpj_root"].notna().sum()), "count",
+                            "derived: net_node_attrs, TD-active")
+            register_number(f"{k}.tcb", int(_nonnull_count(a, "tcb") or 0), "count",
+                            "derived: net_node_attrs, TD-active")
+            register_number(f"{k}.deposits", int(_truthy_count(a, "in_deposits_panel") or 0),
+                            "count", "derived: net_node_attrs, TD-active")
+            register_number(f"{k}.bd_class", int(_nonnull_count(a, "is_digital_D") or 0),
+                            "count", "derived: net_node_attrs, TD-active")
+
+
 def _register_top100(T: dict) -> None:
     """A3: the top-100 pair share the method prose types ("over 90%"), computed with
     net_1_quality's rule: all pairs of of_pair_totals, both phases, self pairs in."""
@@ -7850,6 +7944,7 @@ def sec13_methods(T: dict) -> str:
     typesets with MathJax before printing the PDF.
     """
     _register_top100(T)
+    _register_td_keys(T)
     _ofc = _register_of_contrast(T)
     _ofc_txt = (f"{_ofc[1]} of the {_ofc[0]}" if _ofc else "most of the")
     items = [
