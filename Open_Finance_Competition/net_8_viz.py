@@ -61,7 +61,9 @@ CODE = HERE.parent
 sys.path.insert(0, str(CODE / "Open_Finance_Debt"))
 
 from utils import paths  # noqa: E402
+import net_names  # noqa: E402
 import net_paper  # noqa: E402
+import net_paper_text  # noqa: E402
 from net_paper import txt  # noqa: E402
 
 import numpy as np       # noqa: E402
@@ -104,11 +106,11 @@ PHASE_WORDS = {"transactional-data": "Transactional data",
                "payment-initiation": "Payment initiation"}
 # Panels behind each figure, for the paper sidecar (net_paper.prepare).
 FIG_PANELS = {
-    "n5_network_map_td.png": ("net_edges_quarter",),
+    "n5_network_map_td.png": ("net_edges_quarter", "net_meso_node_quarter"),
     "n6_network_map_pi.png": ("net_edges_quarter",),
     "n7_adjacency_heatmap.png": ("net_edges_week", "net_meso_node_quarter"),
     "n8_flows_top.png": ("net_edges_quarter",),
-    "n9_temporal_maps.png": ("net_edges_quarter",),
+    "n9_temporal_maps.png": ("net_edges_quarter", "net_meso_node_quarter"),
     "n10_concentration_series.png": ("net_metrics_global_week", "net_metrics_node_month"),
     "n11_degree_distributions.png": ("net_edges_quarter",),
     "n12_edge_survival.png": ("net_edge_survival", "net_temporal_quarter"),
@@ -215,6 +217,7 @@ def _pick(df: pd.DataFrame, candidates: list[str], table: str) -> str:
 
 
 def _save(fig, fname: str) -> None:
+    net_paper_text.apply(fig, fname)                     # Part S: paper only
     out = net_paper.prepare(fig, FIG, fname, FIG_PANELS.get(fname, ()))  # FIG/fname unless --paper
     fig.tight_layout()
     fig.savefig(out, bbox_inches="tight")
@@ -224,6 +227,8 @@ def _save(fig, fname: str) -> None:
 
 def _trunc(s: str, n: int = 18) -> str:
     s = str(s)
+    if net_paper.is_paper():    # paper names are short already; never an ellipsis (Part R)
+        return s
     return s if len(s) <= n else s[: n - 1] + "…"
 
 
@@ -319,6 +324,29 @@ def louvain_color_map(G: nx.DiGraph) -> dict:
         for v in comm:
             color_of[v] = col
     return color_of
+
+
+CORE_COLOR, PERIPHERY_COLOR = OKABE[3], GRAY
+
+
+def paper_core(meso: pd.DataFrame | None) -> set | None:
+    """The pooled (all-time) TD core of net_3's core-periphery fit — the partition of
+    Table net_core_members — or None when the stored panel is missing. Paper maps color
+    nodes by it instead of by Louvain community (Part M2: the communities are weak and
+    enter no result, so the paper does not display them)."""
+    if meso is None or not {"quarter", "phase", "org_id", "is_core"} <= set(meso.columns):
+        return None
+    sel = meso[(meso["quarter"].astype(str) == "alltime")
+               & (meso["phase"] == "transactional-data")]
+    return set(sel.loc[sel["is_core"].astype(bool), "org_id"]) if len(sel) else None
+
+
+def core_legend(ax, core_shown: int, periphery_shown: int, loc: str = "lower left") -> None:
+    """Two-entry legend for the core/periphery coloring of the paper maps."""
+    h = [plt.Line2D([], [], marker="o", ls="", ms=7, mfc=c, mec="white")
+         for c in (CORE_COLOR, PERIPHERY_COLOR)]
+    ax.legend(h, [f"Core ({core_shown})", f"Periphery ({periphery_shown})"],
+              loc=loc, fontsize=8, frameon=True, framealpha=0.9)
 
 
 def borgatti_everett_core(G: nx.DiGraph) -> tuple[set, float]:
@@ -453,7 +481,7 @@ def _layout(H: nx.DiGraph) -> dict:
 
 # ------------------------------------------------------------------- n5 / n6 maps
 def fig_network_map(qe: pd.DataFrame, names: dict, phase: str, window: list[str],
-                    fname: str, alpha: float) -> None:
+                    fname: str, alpha: float, meso: pd.DataFrame | None = None) -> None:
     win = qe[(qe["phase"] == phase) & (qe["quarter"].isin(window))]
     G = build_graph(win)
     if G.number_of_edges() == 0:
@@ -473,8 +501,18 @@ def fig_network_map(qe: pd.DataFrame, names: dict, phase: str, window: list[str]
     n = B.number_of_nodes()
     pos = _layout(B)
     strength = dict(G.degree(weight="w"))          # full window graph, not backbone
-    color_of = louvain_color_map(G)                # membership on the window graph
     nodelist = list(B.nodes())
+    # Paper TD map: core/periphery of the stored pooled fit (Part M2); report: Louvain.
+    core = paper_core(meso) if net_paper.is_paper() and phase == "transactional-data" \
+        else None
+    if core is not None:
+        color_of = {v: CORE_COLOR if v in core else PERIPHERY_COLOR for v in nodelist}
+        n_core = sum(v in core for v in nodelist)
+        log.info("%s paper map: %d core / %d periphery nodes drawn", fname, n_core,
+                 len(nodelist) - n_core)
+        net_paper.number(fname, f"net.fig.{fname.split('_')[0]}.core_nodes", f"{n_core:,}")
+    else:
+        color_of = louvain_color_map(G)            # membership on the window graph
     root = np.sqrt([strength.get(v, 0.0) for v in nodelist])
     sizes = np.maximum(20.0, 600.0 * root / max(root.max(), 1e-12))
     node_colors = [color_of.get(v, GRAY) for v in nodelist]
@@ -530,6 +568,8 @@ def fig_network_map(qe: pd.DataFrame, names: dict, phase: str, window: list[str]
     if not net_paper.is_paper():   # the paper states the encoding in the caption
         ax.text(0.01, 0.01, note, transform=ax.transAxes, fontsize=7, color="#555555",
                 va="bottom")
+    if core is not None:
+        core_legend(ax, n_core, len(nodelist) - n_core)
     ax.set_axis_off()
     _save(fig, fname)
 
@@ -633,6 +673,33 @@ def _bezier_ribbon(y0a: float, y0b: float, y1a: float, y1b: float,
     return np.concatenate([x, x[::-1]]), np.concatenate([top, bot[::-1]])
 
 
+# Part N: 11 hues for the two-sided institutions of the paper's n8 — Okabe-Ito without
+# its yellow (too faint at ribbon alpha 0.5), plus Paul Tol "muted" hues chosen to stay
+# apart from it. One-sided institutions are drawn in ONE_SIDED_GRAY.
+N8_HUES = [OKABE[0], OKABE[1], OKABE[2], OKABE[3], OKABE[4], OKABE[5],
+           "#882255", "#999933", "#332288", "#44AA99", "#AA4499"]
+ONE_SIDED_GRAY = "#B0B0B0"
+N8_PAPER_RULE = "two_sided"     # "two_sided": every two-sided institution its own hue;
+                                # "top7": the 7 largest two-sided get OKABE, rest gray
+
+
+def _n8_paper_colors(tx_order: list, rx_order: list, tx_sum, rx_sum) -> dict:
+    """institution -> color for the paper's n8. Two-sided institutions, ranked by their
+    volume on both sides together, take hues in order; the rest are gray."""
+    vol = {}
+    for ids, sums in ((tx_order, tx_sum), (rx_order, rx_sum)):
+        for v, s in zip(ids, sums):
+            vol[v] = vol.get(v, 0.0) + float(s)
+    both = sorted(set(tx_order) & set(rx_order), key=lambda v: -vol[v])
+    hues = N8_HUES if N8_PAPER_RULE == "two_sided" else OKABE
+    col = {v: ONE_SIDED_GRAY for v in vol}
+    for k, v in enumerate(both):
+        col[v] = hues[k] if k < len(hues) else ONE_SIDED_GRAY
+    log.info("n8 paper colors (%s): %d two-sided, %d colored, %d gray", N8_PAPER_RULE,
+             len(both), min(len(both), len(hues)), len(col) - min(len(both), len(hues)))
+    return col
+
+
 def fig_flows_top(qe: pd.DataFrame, names: dict, window: list[str]) -> None:
     phase = "transactional-data"  # headline phase; PI is an order of magnitude smaller
     win = _no_self(qe[(qe["phase"] == phase) & (qe["quarter"].isin(window))])
@@ -670,6 +737,17 @@ def fig_flows_top(qe: pd.DataFrame, names: dict, window: list[str]) -> None:
     rx_sum = F.sum(axis=0).to_numpy()
     tx_top, rx_top = _tops(tx_sum), _tops(rx_sum)
 
+    # Colors. Report: transmitter bars by rank (OKABE cycled), receivers dark gray.
+    # Paper (Part N): one color per INSTITUTION, so an institution on both sides has the
+    # same color left and right; see _n8_paper_colors for the rule.
+    if net_paper.is_paper():
+        inst_col = _n8_paper_colors(tx_order, rx_order, tx_sum, rx_sum)
+        tx_col = [inst_col[t] for t in tx_order]
+        rx_col = [inst_col[r] for r in rx_order]
+    else:
+        tx_col = [OKABE[i % len(OKABE)] for i in range(len(tx_order))]
+        rx_col = ["#555555"] * len(rx_order)
+
     fig, ax = plt.subplots(figsize=(12, 9))
     ax.grid(False)
     # ribbons: slot offsets are cumulative flows in display order on both sides
@@ -689,19 +767,19 @@ def fig_flows_top(qe: pd.DataFrame, names: dict, window: list[str]) -> None:
             if f < thr:
                 continue  # slot consumed, ribbon not drawn (declutter)
             px, py = _bezier_ribbon(y0a, y0b, y1a, y1b, xl, xr)
-            ax.fill(px, py, color=OKABE[i % len(OKABE)], alpha=0.5, lw=0)
+            ax.fill(px, py, color=tx_col[i], alpha=0.5, lw=0)   # ribbon = transmitter
     # bars + labels
     for i, t in enumerate(tx_order):
         h = span * tx_sum[i] / total
         ax.add_patch(Rectangle((xl_bar, tx_top[i] - h), bar_w, h,
-                               color=OKABE[i % len(OKABE)], lw=0))
+                               color=tx_col[i], lw=0))
         ax.text(xl_bar - 0.008, tx_top[i] - h / 2,
                 f"{_trunc(names.get(t, str(t)))} ({_human(tx_sum[i])})",
                 ha="right", va="center", fontsize=7)
     for j, r in enumerate(rx_order):
         h = span * rx_sum[j] / total
         ax.add_patch(Rectangle((xr_bar, rx_top[j] - h), bar_w, h,
-                               color="#555555", lw=0))
+                               color=rx_col[j], lw=0))
         ax.text(xr_bar + bar_w + 0.008, rx_top[j] - h / 2,
                 f"{_trunc(names.get(r, str(r)))} ({_human(rx_sum[j])})",
                 ha="left", va="center", fontsize=7)
@@ -720,7 +798,8 @@ def fig_flows_top(qe: pd.DataFrame, names: dict, window: list[str]) -> None:
 
 
 # ---------------------------------------------------------------- n9 temporal maps
-def fig_temporal_maps(qe: pd.DataFrame, names: dict, alpha: float) -> None:
+def fig_temporal_maps(qe: pd.DataFrame, names: dict, alpha: float,
+                      meso: pd.DataFrame | None = None) -> None:
     phase = "transactional-data"
     backbones: dict[str, nx.DiGraph] = {}
     strengths: dict[str, dict] = {}
@@ -750,7 +829,12 @@ def fig_temporal_maps(qe: pd.DataFrame, names: dict, alpha: float) -> None:
         log.warning("n9: union graph empty, skipping")
         return
     pos = _layout(U)
-    color_of = louvain_color_map(U)  # one partition -> colors comparable across panels
+    # Paper: core/periphery of the stored pooled fit (Part M2); report: Louvain on U.
+    core = paper_core(meso) if net_paper.is_paper() else None
+    if core is not None:
+        color_of = {v: CORE_COLOR if v in core else PERIPHERY_COLOR for v in U}
+    else:
+        color_of = louvain_color_map(U)  # one partition -> colors comparable across panels
 
     smax = max((max(s.values()) for s in strengths.values() if s), default=1.0)
     lwmax = max((np.log1p(d["w"]) for _, _, d in U.edges(data=True)), default=1.0)
@@ -777,6 +861,13 @@ def fig_temporal_maps(qe: pd.DataFrame, names: dict, alpha: float) -> None:
                          f"{B.number_of_nodes():,}")
         net_paper.number("n9_temporal_maps.png", f"net.fig.n9.edges.{q.lower()}",
                          f"{B.number_of_edges():,}")
+        if core is not None:
+            n_core = sum(v in core for v in nodelist)
+            log.info("n9 paper %s: %d core / %d periphery nodes drawn", q, n_core,
+                     len(nodelist) - n_core)
+            net_paper.number("n9_temporal_maps.png", f"net.fig.n9.core_nodes.{q.lower()}",
+                             f"{n_core:,}")
+            core_legend(ax, n_core, len(nodelist) - n_core, loc="lower right")
         ax.set_axis_off()
     fig.suptitle(f"TD disparity backbones (α={alpha:g}) by quarter, frozen union layout "
                  "(seed 42) — growth reads as fill-in", y=1.0, fontsize=13)
@@ -5572,6 +5663,8 @@ def main() -> None:
     es = net_paper.seen(_read("net_edge_survival"), "net_edge_survival")
     tq = net_paper.cut(_read("net_temporal_quarter"), "net_temporal_quarter")
     names = dict(zip(nodes["org_id"], nodes["organisation"]))
+    if args.paper:                              # short display names (Part R)
+        names = {k: net_names.short(v) for k, v in names.items()}
     meso = meso_sum = None                      # optional: n7 orders by the stored core
     for nm_, tgt in (("net_meso_node_quarter", "meso"),
                      ("net_meso_summary_quarter", "meso_sum")):
@@ -5595,7 +5688,7 @@ def main() -> None:
 
     if "n5" in todo:
         fig_network_map(qe, names, "transactional-data", window,
-                        "n5_network_map_td.png", args.alpha)
+                        "n5_network_map_td.png", args.alpha, meso)
     if "n6" in todo:
         fig_network_map(qe, names, "payment-initiation", window,
                         "n6_network_map_pi.png", args.alpha)
@@ -5604,7 +5697,7 @@ def main() -> None:
     if "n8" in todo:
         fig_flows_top(qe, names, window)
     if "n9" in todo:
-        fig_temporal_maps(qe, names, args.alpha)
+        fig_temporal_maps(qe, names, args.alpha, meso)
     if "n10" in todo:
         fig_concentration(gw, nm)
     if "n11" in todo:

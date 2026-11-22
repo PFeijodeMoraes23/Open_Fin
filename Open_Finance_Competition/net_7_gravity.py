@@ -113,6 +113,7 @@ sys.path.insert(0, str(CODE / "Open_Finance_Debt"))
 
 from utils import paths  # noqa: E402
 import net_paper  # noqa: E402
+import net_paper_text  # noqa: E402
 from net_paper import txt  # noqa: E402
 from utils.bank_type import normalize_bd  # noqa: E402
 from utils.of_shards import atomic_write_outputs  # noqa: E402
@@ -1354,7 +1355,14 @@ def fig_margins(est: pd.DataFrame) -> None:
                         fontsize=7.5, color="0.45")
     ax.set_xticks(x)
     ax.set_xticklabels([lab for _, lab in bars], fontsize=8)
-    ax.set_ylim(0, min(1.0, top * 1.22))
+    if net_paper.is_paper():
+        # Part S2 (2026-11-22): the same-conglomerate interval rests on 5 dyads and its
+        # normal-approximation upper end passes 1.0, so the report's cap at 1.0 cut the
+        # whisker off. The paper axis clears every bar, whisker and n label.
+        top_all = max(v + e for v, e in zip(y0 + y1, e0 + e1) if np.isfinite(v))
+        ax.set_ylim(0, top_all * 1.12)
+    else:
+        ax.set_ylim(0, min(1.0, top * 1.22))
     ax.set_ylabel("Share of dyads realized")
     ax.set_title("Tie share by co-membership\n(attribute known on both sides)",
                  fontsize=9.5)
@@ -1362,6 +1370,7 @@ def fig_margins(est: pd.DataFrame) -> None:
 
     fig.suptitle("n18 — Realized-tie share across the transactional-data dyad "
                  "universe (4,050 non-self cells; descriptive)", fontsize=11)
+    net_paper_text.apply(fig, "n18_gravity_margins.png")     # Part S: paper only
     out = net_paper.prepare(fig, FIG, "n18_gravity_margins.png", ("net_dyads",))
     fig.tight_layout()
     fig.savefig(out, bbox_inches="tight")
@@ -1454,6 +1463,7 @@ def fig_coefplot(res: pd.DataFrame) -> None:
         sub += (f"; {n_missing} coefficient(s) drawn hollow have no usable two-way "
                 f"SE and carry NO band")
     fig.suptitle(f"n19 — Dyad covariates across specifications\n{sub}", fontsize=10.5)
+    net_paper_text.apply(fig, "n19_gravity_coefplot.png")     # Part S: paper only
     out = net_paper.prepare(fig, FIG, "n19_gravity_coefplot.png", ("net_gravity_results",))
     fig.tight_layout()
     fig.savefig(out, bbox_inches="tight")
@@ -1554,6 +1564,7 @@ def fig_fit(nodefit: pd.DataFrame) -> None:
     fig.suptitle("n20 — Node margins predicted by observables alone (no fixed "
                  "effects; the FE model reproduces the margins exactly by "
                  "construction)", fontsize=11)
+    net_paper_text.apply(fig, "n20_gravity_fit.png")     # Part S: paper only
     out = net_paper.prepare(fig, FIG, "n20_gravity_fit.png", ("net_gravity_nodefit",))
     fig.tight_layout()
     fig.savefig(out, bbox_inches="tight")

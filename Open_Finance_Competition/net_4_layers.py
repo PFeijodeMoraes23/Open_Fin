@@ -106,6 +106,7 @@ sys.path.insert(0, str(CODE / "Open_Finance_Debt"))
 
 from utils import paths                          # noqa: E402
 import net_paper  # noqa: E402
+import net_paper_text  # noqa: E402
 from net_paper import txt  # noqa: E402
 from utils.of_shards import atomic_write_outputs  # noqa: E402
 
@@ -771,6 +772,7 @@ def build_layer_dependency(e: pd.DataFrame) -> pd.DataFrame:
 # ---------------------------------------------------------------------------
 
 def _save(fig, fname: str) -> None:
+    net_paper_text.apply(fig, fname)                     # Part S: paper only
     out = net_paper.prepare(fig, FIG, fname, PAPER_PANELS.get(fname, ()))
     fig.tight_layout()
     fig.savefig(out, bbox_inches="tight")
@@ -886,8 +888,13 @@ def fig_layer_overlap(ov: pd.DataFrame, order: list[str]) -> None:
 def fig_layer_concentration(summary: pd.DataFrame, e: pd.DataFrame, dep: pd.DataFrame,
                             order: list[str], colors: dict) -> None:
     """n15: 2x2 concentration panel — HHI tx/rx by quarter, dep_hhi_in, choke counts."""
-    fig, axes = plt.subplots(2, 2, figsize=(13.5, 9))
-    (ax_a, ax_b), (ax_c, ax_d) = axes
+    if net_paper.is_paper():
+        # Part S4 (Pedro 2026-11-22): the paper keeps panels (a) and (b) only, as one row.
+        fig, (ax_a, ax_b) = plt.subplots(1, 2, figsize=(13.5, 4.8))
+        ax_c = ax_d = None
+    else:
+        fig, axes = plt.subplots(2, 2, figsize=(13.5, 9))
+        (ax_a, ax_b), (ax_c, ax_d) = axes
     td = "transactional-data"
     drawn = 0
 
@@ -939,7 +946,9 @@ def fig_layer_concentration(summary: pd.DataFrame, e: pd.DataFrame, dep: pd.Data
     # (c) dep_hhi_in across receivers, latest quarter, computed here so the panel is
     # at the quarter grain the caption claims (net_layer_node_month is monthly).
     q = e[e["phase"] == td].copy()
-    if q.empty:
+    if ax_c is None:                     # paper variant: no panel (c)
+        pass
+    elif q.empty:
         log.warning("n15: no TD edges for the dependency panel")
     else:
         last_q = sorted(q["quarter"].unique())[-1]
@@ -966,7 +975,9 @@ def fig_layer_concentration(summary: pd.DataFrame, e: pd.DataFrame, dep: pd.Data
         drawn += 1
 
     ch = dep[dep["choke_flag"]]
-    if ch.empty:
+    if ax_d is None:                     # paper variant: no panel (d)
+        pass
+    elif ch.empty:
         log.warning("n15: no choke edges to plot")
     else:
         cnt = (ch.groupby(["semantic_category", "phase"]).size().unstack(fill_value=0)

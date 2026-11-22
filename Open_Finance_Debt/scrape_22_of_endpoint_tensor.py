@@ -18,6 +18,11 @@ Strategy:
     Stage 1  discover per (phase, role, org) ONE axis=endpoint call over the full
                       grid -> that org's TOP-20 endpoints by all-time volume
                       (its "most called endpoints" ranking). 433 requests.
+    Stage 1b uncatalogued  endpoints the dashboard reports but /api/endpoints does
+                      not list (TD 160 from 2026-06-12; PI 159, 161): ids Stage 1 found
+                      outside the catalog, plus one national filtered scan per
+                      (phase, role). Appended to the catalog; listed in
+                      processed/of_endpoint_uncatalogued.csv. --no-uncatalogued skips it.
     Stage 2  series   per (org, endpoint) one axis=date call over the full
                       CATALOG -> 18,096 requests.
 
@@ -309,6 +314,83 @@ async def run_series(active: pd.DataFrame, store: ShardStore, concurrency: int,
 
 
 # --------------------------------------------------------------------------- #
+# Endpoints the dashboard reports but its catalog does not list (Part O, 2026-11-22)
+# --------------------------------------------------------------------------- #
+# Found 2026-11-22: TD endpoint 160 ('accounts', live from 2026-06-12) is absent from
+# /api/endpoints, so a catalog walk never requested it and the tensor fell short of
+# of_org_week by exactly its volume (2026-06-12/19/26 flagged in net_1_quality). The
+# national scan also found PI endpoints 159 and 161. Two sources, unioned:
+#   * discovery — Stage 1 ids missing from the catalog. Each org's list is ALL-TIME
+#     top-20 capped, so a recent endpoint can sit outside it;
+#   * scan      — ONE national axis=endpoint call per (phase, role) whose endpoints
+#     filter is every numeric id 1..UNCAT_SCAN_MAX_ID NOT in the catalog: the server
+#     returns only ids with volume (capped at 20 rows; a full page is logged as such).
+UNCAT_SCAN_MAX_ID = 400          # catalog max id was 144 (open-data) on 2026-11-22
+UNCAT_SCAN_WEEKS = 26            # national scan window (most recent Fridays)
+UNCAT_SIDECAR = "of_endpoint_uncatalogued.csv"
+
+
+def find_uncatalogued(phase: str, roles: list[str], catalog_ids: set[int],
+                      dates: list[str], alltime: pd.DataFrame | None) -> list[dict]:
+    """[{phase, endpoint_id, api, api_name, source, n_orgs_discovered, national_total}]."""
+    found: dict[int, dict] = {}
+    if alltime is not None and not alltime.empty:
+        d = alltime[(alltime["phase"] == phase) & ~alltime["endpoint_id"].isin(catalog_ids)]
+        for eid, g in d.groupby("endpoint_id"):
+            found[int(eid)] = {"source": {"discovery"}, "n_orgs_discovered": g["org_id"].nunique(),
+                               "national_total": 0}
+    top = max(UNCAT_SCAN_MAX_ID, 2 * max(catalog_ids, default=0))
+    cand = [i for i in range(1, top + 1) if i not in catalog_ids]
+    # axis=endpoint is the heavy axis: over the full grid the filtered call times out
+    # (HTTP 504, 2026-11-22), so scan the recent window in 5-week chunks. The scan is
+    # for endpoints live NOW; discovery above covers the all-time history.
+    recent = dates[-UNCAT_SCAN_WEEKS:]
+    for role in roles:
+        tot: dict[int, int] = {}
+        for k in range(0, len(recent), 5):
+            try:
+                got = dh.post_json("/api/api-requests",
+                                   dh.api_requests_payload("endpoint", phase, role=role,
+                                                           dates=recent[k:k + 5],
+                                                           endpoints=cand))
+            except Exception as exc:
+                log.error("[uncatalogued] %s/%s scan chunk %s failed (%s) — relying on "
+                          "discovery for these weeks", phase, role, recent[k][:10], exc)
+                continue
+            for r in got:
+                if r.get("_id") is not None and r.get("total"):
+                    tot[int(r["_id"])] = tot.get(int(r["_id"]), 0) + int(r["total"])
+        rows = [{"_id": e, "total": t} for e, t in tot.items()]
+        if len(rows) >= 20:
+            log.warning("[uncatalogued] %s/%s scan returned 20 or more ids — a chunk may "
+                        "have been capped; more uncatalogued endpoints may exist", phase, role)
+        for r in rows:
+            rec = found.setdefault(int(r["_id"]), {"source": set(), "n_orgs_discovered": 0,
+                                                   "national_total": 0})
+            rec["source"].add("scan")
+            rec["national_total"] = max(rec["national_total"], int(r["total"]))
+    out = []
+    for eid, rec in sorted(found.items()):
+        try:
+            api = dh.post_json("/api/api-requests",
+                               dh.api_requests_payload("api", phase, role=roles[0],
+                                                       dates=recent[-5:], endpoints=[eid]))
+        except Exception as exc:
+            log.error("[uncatalogued] API lookup for %s endpoint %d failed: %s", phase, eid, exc)
+            api = []
+        api = max(api, key=lambda r: r.get("total") or 0) if api else {}
+        out.append({"phase": phase, "endpoint_id": eid, "api": api.get("_id"),
+                    "api_name": api.get("name") or api.get("api"),
+                    "source": "+".join(sorted(rec["source"])),
+                    "n_orgs_discovered": rec["n_orgs_discovered"],
+                    "national_total": rec["national_total"]})
+        log.warning("[uncatalogued] %s endpoint %d (API %s / %s) is not in /api/endpoints — "
+                    "found by %s; adding it to the collection", phase, eid, api.get("_id"),
+                    api.get("name"), out[-1]["source"])
+    return out
+
+
+# --------------------------------------------------------------------------- #
 def main() -> None:
     ap = argparse.ArgumentParser(description="Per-institution x endpoint weekly tensor (Phase C).")
     ap.add_argument("--phases", nargs="*", default=list(dh.PHASES))
@@ -326,6 +408,9 @@ def main() -> None:
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--smoke", action="store_true", help="probe + one org, then exit")
     ap.add_argument("--fresh", action="store_true")
+    ap.add_argument("--no-uncatalogued", action="store_true",
+                    help="skip Stage 1b (endpoints the dashboard reports but /api/endpoints "
+                         "does not list; see find_uncatalogued)")
     ap.add_argument("--force-fallback", action="store_true",
                     help="skip the probe and use month-batched axis=endpoint")
     ap.add_argument("--max-miss", type=int, default=0)
@@ -419,6 +504,27 @@ def main() -> None:
     if not args.smoke:
         atomic_write_outputs(alltime, paths.PROCESSED, "of_org_endpoint_alltime",
                              ["phase", "role", "org_id", "rank_in_org"], log)
+
+    # --- Stage 1b: endpoints missing from the catalog (Part O) --------------- #
+    if not args.no_uncatalogued:
+        uncat = []
+        for phase in sorted(catalogs):
+            ids = {int(ep["_id"]) for ep in catalogs[phase]}
+            if args.smoke:      # smoke truncates the catalog; scan against the full one
+                ids = {int(ep["_id"]) for ep in dh.list_endpoints(phase)}
+            roles = sorted({r for p, r in rosters if p == phase})
+            extra = find_uncatalogued(phase, roles, ids, dates_by_phase[phase], alltime)
+            catalogs[phase] = catalogs[phase] + [
+                {"_id": e["endpoint_id"], "label": f"uncatalogued:{e['endpoint_id']}"}
+                for e in extra]
+            uncat += extra
+        side = (parts if args.smoke else paths.PROCESSED) / UNCAT_SIDECAR
+        cols = ["phase", "endpoint_id", "api", "api_name", "source", "n_orgs_discovered",
+                "national_total"]
+        pd.DataFrame(uncat, columns=cols).assign(run_date=str(_dt.date.today())).to_csv(
+            side, index=False)
+        log.info("[uncatalogued] %d endpoint(s) added to the collection -> %s",
+                 len(uncat), side)
 
     # --- Stage 2: weekly series -------------------------------------------- #
     if args.only_discovered:

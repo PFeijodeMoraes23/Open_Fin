@@ -79,6 +79,7 @@ sys.path.insert(0, str(CODE / "Open_Finance_Debt"))
 
 from utils import paths  # noqa: E402
 import net_paper  # noqa: E402
+import net_paper_text  # noqa: E402
 from net_paper import txt  # noqa: E402
 from utils.bank_type import bank_type_map, normalize_bd  # noqa: E402
 from utils.of_shards import atomic_write_outputs  # noqa: E402
@@ -1072,6 +1073,7 @@ def fig_event_study(res: pd.DataFrame) -> None:
                  "quarter\nDescriptive: exposure is measured from 2023 onward; bands are "
                  "asymptotic +/-1.96 cluster SE, which over-reject at this cluster count",
                  fontsize=11)
+    net_paper_text.apply(fig, "n16_event_study.png")     # Part S: paper only
     out = net_paper.prepare(fig, FIG, "n16_event_study.png", ("net_outcome_results",))
     fig.tight_layout()
     fig.savefig(out, bbox_inches="tight")

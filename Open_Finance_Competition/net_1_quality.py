@@ -81,6 +81,7 @@ from utils import paths  # noqa: E402
 from utils.of_shards import atomic_write_outputs  # noqa: E402
 import net_asof  # noqa: E402
 import net_paper  # noqa: E402
+import net_paper_text  # noqa: E402
 import net_paper_numbers  # noqa: E402
 from net_paper import txt  # noqa: E402
 
@@ -205,6 +206,7 @@ def _date_axis(ax, rotate: int = 30) -> None:
 
 def _save(fig, fname: str, panels: tuple[str, ...] = ()) -> None:
     FIGS.mkdir(parents=True, exist_ok=True)
+    net_paper_text.apply(fig, fname)                     # Part S: paper only
     path = net_paper.prepare(fig, FIGS, fname, panels)   # FIGS/fname unless --paper
     fig.tight_layout()
     fig.savefig(path, bbox_inches="tight")
@@ -768,6 +770,8 @@ def fig_continuity(pt: pd.DataFrame, cov: pd.DataFrame) -> None:
 
 def fig_success(succ: pd.DataFrame, flags: pd.DataFrame) -> None:
     obs = succ[(~succ["succ_imputed"]) & (succ["role"] == "server")]
+    # All three phases under --paper too (Part K, Pedro 2026-11-20): exempt from
+    # net_paper.PAPER_PHASES, like n1_quality_coverage and n22_funnels.
     phases = ["transactional-data", "payment-initiation", "open-data"]
     fig, axes = plt.subplots(3, 1, figsize=(11, 7.6), sharex=True)
     for ax, ph in zip(axes, phases):
