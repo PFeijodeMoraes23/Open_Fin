@@ -388,8 +388,11 @@ def _tex_layout_tabular(df: pd.DataFrame, layout: dict) -> str:
              f">{{\\raggedleft\\arraybackslash}}p{{{wd.get(c, width)}}}")
             for i, c in enumerate(cols)) + "@{}"
     else:
+        # `rpad` (T3): room after the last column for the \rlap'd stars and closing
+        # brackets of the global style, which would otherwise hang past the rules
         spec = (f"@{{}}{flex_spec}"
-                f"*{{{n_num}}}{{>{{\\raggedleft\\arraybackslash}}p{{{width}}}}}@{{}}")
+                f"*{{{n_num}}}{{>{{\\raggedleft\\arraybackslash}}p{{{width}}}}}"
+                + (f"@{{\\hspace{{{layout['rpad']}}}}}" if layout.get("rpad") else "@{}"))
     lines = [f"\\begin{{tabularx}}{{\\linewidth}}{{{spec}}}", "    \\toprule"]
     groups = layout.get("group", [])
     if groups:
@@ -449,19 +452,82 @@ def _cell_tex(v) -> str:
     """Escape a table BODY cell and fix number signs (Part S3, Pedro 2026-11-22): a
     positive number carries no sign, so a leading "+" is dropped, and a negative number
     gets a typeset minus ("$-$") instead of a text hyphen. Only a sign that starts a
-    number is touched: "2023Q1-2026Q2", "t-1" and dates keep their hyphens."""
-    s = _tex_escape(v)
-    s = re.sub(r"(?<![\w.$])\+(?=\.?\d)", "", s)
-    return re.sub(r"(?<![\w.$\\-])-(?=\.?\d)", "$-$", s)
+    number is touched: "2023Q1-2026Q2", "t-1" and dates keep their hyphens.
+
+    Style markers (global table style, round 5 section 13.2) become zero-width LaTeX so
+    that decimal points stay aligned in right-aligned columns: [[s1]] [[s2]] [[s3]] are
+    stars in \\rlap, [[rb]] / [[rc]] a closing bracket / brace in \\rlap, [[pad2]] /
+    [[pad3]] an \\hphantom of two / three decimals after an integer."""
+    parts = re.split(r"\[\[(s1|s2|s3|rb|rc|pad2|pad3)\]\]", str(v))
+    out = []
+    for i, part in enumerate(parts):
+        if i % 2 == 0:
+            s = _tex_escape(part)
+            s = re.sub(r"(?<![\w.$])\+(?=\.?\d)", "", s)
+            out.append(re.sub(r"(?<![\w.$\\-])-(?=\.?\d)", "$-$", s))
+        else:
+            out.append(STYLE_MARK[part])
+    return "".join(out)
+
+
+STYLE_MARK = {"s1": "\\rlap{$^{*}$}", "s2": "\\rlap{$^{**}$}", "s3": "\\rlap{$^{***}$}",
+              "rb": "\\rlap{]}", "rc": "\\rlap{\\}}", "pad2": "\\hphantom{.00}",
+              "pad3": "\\hphantom{.000}"}
+
+
+# Global regression-table style (round 5, section 13.2, Pedro 2026-12-01): bootstrap
+# p-values only, stars on the coefficient from its bootstrap p-value, the p-value in
+# brackets on the line below, decimal points aligned, sample sizes in closing rows.
+def sty_coef(b, p, d: int = 3) -> str:
+    """Coefficient with stars from its bootstrap p-value (none if p is missing)."""
+    if pd.isna(b):
+        return ""
+    st = "" if pd.isna(p) else ("[[s3]]" if p < 0.01 else "[[s2]]" if p < 0.05
+                                else "[[s1]]" if p < 0.10 else "")
+    return f"{b:.{d}f}{st}"
+
+
+def sty_p(p, d: int = 3, open_: str = "[", close: str = "[[rb]]") -> str:
+    """Bootstrap p-value in brackets (or braces); a dash when no bootstrap reaches it."""
+    return "—" if pd.isna(p) else f"{open_}{p:.{d}f}{close}"
+
+
+def sty_band(lo, hi, d: int = 3) -> str:
+    return f"[{lo:.{d}f}, {hi:.{d}f}[[rb]]"
+
+
+def sty_n(n, d: int = 3) -> str:
+    """Integer count padded so its last digit sits where the decimal columns end."""
+    return f"{int(n):,}" + ("[[pad3]]" if d == 3 else "[[pad2]]" if d == 2 else "")
+
+
+# N2 (round 2, Pedro 2026-12-01): float specifiers that used to be hand edits in the
+# committed fragments (Drafts commit f457a3b, 2026-11-24), now set here so a regeneration
+# reproduces them. A layout's own "float" key wins; every other fragment keeps htbp.
+# net_funnel_growth is committed as [htpb] (same placement as the default), reproduced as is.
+TABLE_FLOAT = {"net_core_members": "H", "net_global_transactional": "H",
+               "net_gravity_panel": "H", "net_gravity_universe": "H",
+               "net_gravity_volume": "H", "net_meso_quarter": "H",
+               "net_funnel_growth": "htpb"}
+
+
+def _tex_float(name: str, layout: dict | None) -> str:
+    return (layout or {}).get("float") or TABLE_FLOAT.get(name, "htbp")
 
 
 def _note_tex(note: str) -> str:
     """Escape a table note, turning each ``[[ref:label]]`` marker into
-    ``Table~\\ref{label}`` (Part T: later outcome tables point to the first one's note).
+    ``Table~\\ref{label}`` (Part T: later outcome tables point to the first one's note)
+    and each ``[[math:x]]`` marker into inline math ``$x$`` (round 4: the horizon $h$).
     A note without markers is escaped exactly as before."""
-    parts = re.split(r"\[\[ref:([A-Za-z0-9_:]+)\]\]", note)
-    return "".join(_tex_escape(p) if i % 2 == 0 else f"Table~\\ref{{{p}}}"
-                   for i, p in enumerate(parts))
+    parts = re.split(r"\[\[(ref|math):([A-Za-z0-9_:]+)\]\]", note)
+    out = []
+    for i in range(0, len(parts), 3):
+        out.append(_tex_escape(parts[i]))
+        if i + 2 < len(parts):
+            kind, body = parts[i + 1], parts[i + 2]
+            out.append(f"Table~\\ref{{{body}}}" if kind == "ref" else f"${body}$")
+    return "".join(out)
 
 
 def _tex_size(layout: dict | None) -> str:
@@ -509,7 +575,7 @@ def write_tex_tables(out_dir: Path) -> int:
             "% Generated by Open_Finance_Competition/make_network_report.py --tex\n"
             "% Regenerate rather than editing by hand; numbers come from "
             "Open_Finance_Debt/processed/net_*.\n"
-            "\\begin{table}[htbp]\n\\centering"
+            f"\\begin{{table}}[{_tex_float(name, layout)}]\n\\centering"
             f"{_tex_size(layout)}\n"
             "\\setlength{\\tabcolsep}{5pt}\n"
             f"{tpt_open}"
@@ -3509,6 +3575,7 @@ BIG5 = ["BANCO DO BRASIL", "CAIXA ECONOMICA FEDERAL", "ITAÚ UNIBANCO", "BRADESC
         "SANTANDER BRASIL"]
 AGGREGATORS = ["KLAVI", "PLUGGY", "BELVO", "QUANTO", "FINNET", "MUEVY", "GOOGLE PAY",
                "INICIADOR", "LINA", "DLOCAL"]
+DIGITAL2 = ["NUBANK", "MERCADO PAGO"]    # the two largest digital entrants (Part U)
 
 
 CHOKE_EDGES_LAYOUT = {
@@ -4815,16 +4882,16 @@ GRAV_REFLECT = [
 # Table notes of the two main-text gravity .tex fragments. They describe what
 # net_7_gravity.py stores, so the bootstrap sentence follows `p_boot` (the larger of
 # the transmitter- and the receiver-clustered bootstrap), not receiver clustering alone.
-GRAV_EXTENSIVE_NOTE = (   # Part T: four sentences
+GRAV_EXTENSIVE_NOTE = (   # T3 global style, 2026-12-01
     "The unit is a directed dyad of a rostered transactional data (TD) transmitter and a "
     "rostered TD receiver, excluding self pairs, and the outcome equals one if the pair "
     "ever appears in the bilateral panel. Rows report linear probability model (LPM) "
-    "coefficients with standard errors (SE) two-way clustered on transmitter and "
-    "receiver, and one-way errors are shown for comparison. Bootstrap p-values are the "
-    "larger of the transmitter- and receiver-clustered restricted wild cluster bootstrap "
-    "values. Support counts dyads equal to one on a binary covariate, SD marks a "
-    "covariate measured in standard deviations, and under fixed effects (FE) only dyad "
-    "covariates are identified.")
+    "coefficients. Bootstrap p-values are the larger of the transmitter-clustered and the "
+    "receiver-clustered restricted wild cluster bootstrap values, with the null imposed "
+    "and 999 draws. Stars mark bootstrap p-values below 0.10, 0.05 and 0.01. Support "
+    "counts dyads equal to one on a binary covariate, SD marks a covariate measured in "
+    "standard deviations, and under fixed effects (FE) only dyad covariates are "
+    "identified. Observations count the dyads of each panel.")
 # Paper layout of the extensive-margin fragment (`_tex_layout_tabular`): each
 # specification becomes a panel row carrying its N, and headers wrap.
 GRAV_EXTENSIVE_LAYOUT = {
@@ -4875,6 +4942,27 @@ GRAV_PANEL_LAYOUT = _grav_layout({
     "PPML, transmitter x quarter + receiver x quarter FE":
         "PPML, transmitter by quarter and receiver by quarter FE"},
     size="\\scriptsize")   # with its note, 51.6pt too tall at footnotesize
+
+
+def _grav_style_layout(spec_map: dict, size: str | None = None) -> dict:
+    """Layout of a long-format gravity table in the global style (T3): one panel per
+    specification, columns Coefficient, Bootstrap p-value and Support, sizes in an
+    Observations row instead of the panel heading."""
+    lay = {"panels": [{"cols": ["Spec"], "fmt": "\\textit{{Panel {letter}. {Spec}}}",
+                       "map": {"Spec": spec_map}}],
+           "width": "2.0cm",
+           "header": {"Covariate": "", "Coefficient": "Coefficient",
+                      "Bootstrap p-value": "Bootstrap $p$-value", "Support": "Support"}}
+    if size:
+        lay["size"] = size
+    return lay
+
+
+GRAV_EXTENSIVE_STYLE = _grav_style_layout(GRAV_EXTENSIVE_LAYOUT["panels"][0]["map"]["Spec"])
+GRAV_VOLUME_STYLE = _grav_style_layout(GRAV_VOLUME_LAYOUT["panels"][0]["map"]["Spec"],
+                                       size="\\scriptsize")
+GRAV_PANEL_STYLE = _grav_style_layout(GRAV_PANEL_LAYOUT["panels"][0]["map"]["Spec"],
+                                      size="\\scriptsize")
 GRAV_REFLECT_LAYOUT = _grav_layout({
     "LPM + FE, plus Louvain co-membership":
         "LPM with transmitter and receiver FE, plus Louvain co-membership",
@@ -4957,16 +5045,18 @@ OUTCOMES_LAYOUT = {
 PI_STRUCTURE_LAYOUT = {"width": "1.9cm", "landscape": True,
                        "header": {"Reciprocity (binary)": "Reciprocity, by count",
                                   "Reciprocity (weighted)": "Reciprocity, by volume"}}
-GRAV_VOLUME_NOTE = (   # Part T: four sentences
-    "Poisson pseudo-maximum-likelihood (PPML) estimates over the full dyad grid, zeros "
-    "included, of all-time adjusted call volume in millions; coefficients are "
-    "semi-elasticities of expected volume. The adjusted-volume rows drop the dyads of "
-    "transmitters with zero adjusted volume in every week, the raw-volume specification "
-    "keeps every dyad, and the last specification is ordinary least squares (OLS) on log "
-    "volume over realized ties. Standard errors (SE) are two-way clustered on transmitter "
-    "and receiver, one-way errors are shown for comparison, and PPML carries no "
-    "bootstrap. FE denotes fixed effects, and SD marks a covariate measured in standard "
-    "deviations.")
+GRAV_VOLUME_NOTE = (   # T3 global style, 2026-12-01
+    "Panels A to C are Poisson pseudo-maximum-likelihood (PPML) estimates over the full "
+    "dyad grid, zeros included, of all-time call volume in millions, and coefficients are "
+    "semi-elasticities of expected volume. The adjusted-volume panels drop the dyads of "
+    "transmitters with zero adjusted volume in every week, and the raw-volume panel keeps "
+    "every dyad. Panel D is ordinary least squares (OLS) on log volume over realized "
+    "ties. Bootstrap p-values come from the wild score bootstrap of Kline and Santos "
+    "(2012) for PPML and the restricted wild cluster bootstrap for OLS, with the null "
+    "imposed and 999 draws, and are the larger of the transmitter-clustered and the "
+    "receiver-clustered values. Stars mark bootstrap p-values below 0.10, 0.05 and 0.01. "
+    "Observations count the dyads of each panel, FE denotes fixed effects, and SD marks "
+    "a covariate measured in standard deviations.")
 
 # --------------------------------------------------------------------------- #
 # Paper notes for the table fragments (Part B, 2026-11-18). Plain text: no semicolons,
@@ -4988,16 +5078,16 @@ CORE_MEMBERS_NOTE = (   # Parts R and T: panels, millions, three sentences
     "all weeks only. In-strength and out-strength are the adjusted calls an institution "
     "received and transmitted in June 2026, in millions, and <0.1 marks fewer than "
     "50,000 calls. Self pairs are excluded.")
-GRAV_PANEL_NOTE = (   # Part T: four sentences
+GRAV_PANEL_NOTE = (   # T3 global style, 2026-12-01
     "Panels A to C are linear discrete-time hazards of a first link on the dyad-quarters "
     "at risk, 2023Q1 to 2026Q2, and Panel C drops the dyads already active in 2023Q1. "
     "Panel D is a Poisson pseudo-maximum-likelihood (PPML) model of quarterly adjusted "
-    "volume. Standard errors (SE) are two-way clustered on transmitter and receiver, "
-    "one-way errors are shown for comparison, and bootstrap p-values, not computed for "
-    "Panel D, are the larger of the transmitter- and receiver-clustered restricted wild "
-    "cluster bootstrap values. Support counts dyad-quarters equal to one on a binary "
-    "covariate, SD marks a covariate measured in standard deviations, and FE denotes "
-    "fixed effects.")
+    "volume. Bootstrap p-values come from the restricted wild cluster bootstrap in Panels "
+    "A to C and the wild score bootstrap of Kline and Santos (2012) in Panel D, with the "
+    "null imposed and 999 draws, and are the larger of the transmitter-clustered and the "
+    "receiver-clustered values. Stars mark bootstrap p-values below 0.10, 0.05 and 0.01. "
+    "Support and Observations count dyad-quarters, SD marks a covariate measured in "
+    "standard deviations, and FE denotes fixed effects.")
 GRAV_REFLECT_NOTE = (
     "The specifications add an indicator for two institutions in the same Louvain "
     "community. The partition is fitted to the realized links, so the indicator descends "
@@ -5251,8 +5341,83 @@ def _grav_table(res: pd.DataFrame | None,
     return pd.DataFrame(out) if out else None
 
 
+def _grav_with_boot(res: pd.DataFrame | None) -> pd.DataFrame | None:
+    """net_gravity_results with the bootstrap p-values of net_7c_gravity_boot.py filled
+    in (T3, 2026-12-01). Where net_7 already bootstrapped a cell the two agree exactly
+    (net_7c asserts it), so only the cells that had none change."""
+    boot = load_table("net_gravity_boot")
+    if res is None or boot is None or not len(boot):
+        return res
+    key = ["spec", "sample", "term"]
+    b = boot[key + ["p_boot", "p_boot_tx", "p_boot_rx"]].copy()
+    for c in key:
+        b[c] = b[c].astype(str)
+    out = res.copy()
+    for c in key:
+        out[c] = out[c].astype(str)
+    out = out.merge(b, on=key, how="left", suffixes=("", "_7c"))
+    for c in ("p_boot", "p_boot_tx", "p_boot_rx"):
+        out[c] = pd.to_numeric(out[f"{c}_7c"], errors="coerce").combine_first(
+            pd.to_numeric(out[c], errors="coerce"))
+        out = out.drop(columns=f"{c}_7c")
+    return out
 
-GRAV_OVERLAP_TERMS = [("logC_z", "Expected common customers, log (SD)"),
+
+def _grav_table_styled(res: pd.DataFrame | None,
+                       rows: list[tuple[str, str, str]]) -> pd.DataFrame | None:
+    """Long-format gravity table in the global style (T3): per specification a panel of
+    covariates with Coefficient (stars from the bootstrap p-value), Bootstrap p-value and
+    Support, closed by an Observations row. No standard errors, no analytic p-values.
+    Every printed cell is still registered as a paper number, as before."""
+    if res is None:
+        return None
+    out: list[dict] = []
+    for spec, sample, label in rows:
+        d = _grav_rows(res, spec, sample)
+        if d is None:
+            continue
+        d = d[d["term"].astype(str).isin(GRAV_TERMS)]
+        if not len(d):
+            continue
+        d = d.set_index(d["term"].astype(str))
+        r = None
+        for t in GRAV_TERMS:
+            if t not in d.index:
+                continue
+            r = d.loc[t]
+            cands = [pd.to_numeric(r.get(c), errors="coerce") for c in ("se_tx", "se_rx")]
+            se1 = max([v for v in cands if pd.notna(v)], default=float("nan"))
+            _register_grav_cell(spec, sample, t, r, se1)
+            pb = pd.to_numeric(r.get("p_boot"), errors="coerce")
+            sup = pd.to_numeric(r.get("n_ones"), errors="coerce")
+            out.append({"Spec": label, "Covariate": GRAV_TERM_LABEL.get(t, t),
+                        "Coefficient": sty_coef(float(r.get("beta")), pb),
+                        "Bootstrap p-value": "—" if pd.isna(pb) else f"{pb:.3f}",
+                        "Support": "" if pd.isna(sup) else f"{int(sup):,}"})
+        out.append({"Spec": label, "Covariate": "Observations",
+                    "Coefficient": sty_n(r.get("nobs")), "Bootstrap p-value": "",
+                    "Support": ""})
+    return pd.DataFrame(out) if out else None
+
+
+def _grav_unreached(res: pd.DataFrame | None, rows: list[tuple[str, str, str]]) -> int:
+    """Printed cells whose bootstrap p-value is missing (they print a dash)."""
+    n = 0
+    for spec, sample, _ in rows:
+        d = _grav_rows(res, spec, sample)
+        if d is not None:
+            d = d[d["term"].astype(str).isin(GRAV_TERMS)]
+            n += int(pd.to_numeric(d["p_boot"], errors="coerce").isna().sum())
+    return n
+
+
+GRAV_UNREACHED_SENTENCE = (
+    " A dash marks a coefficient that the bootstrap cannot reach, because the fixed "
+    "effects separate it or a cluster dimension carries no variation, and it carries no "
+    "stars.")
+
+
+GRAV_OVERLAP_TERMS =[("logC_z", "Expected common customers, log (SD)"),
                       ("O_z", "Footprint overlap (SD)"),
                       ("size_prod_z", "size product (SD)"),
                       ("size_absdiff_z", "size gap (SD)"),
@@ -5538,13 +5703,14 @@ def _grav_extensive(res: pd.DataFrame | None) -> list[str]:
             "are to each other — the only thing the fixed effects leave for the dyad "
             "covariates to explain — adds almost nothing. The covariates are not "
             "uninformative about the network. They are uninformative about *pairing*.")
-    t = _grav_table(res, GRAV_EXTENSIVE)
+    t = _grav_table_styled(res, GRAV_EXTENSIVE)
     if t is None:
         return p + [pending_note("net_7_gravity.py")]
     p.append(md_table_fixed(t, tex=("net_gravity_extensive",
                                     "Link formation on the extensive margin, "
                                     "transactional data",
-                                    GRAV_EXTENSIVE_NOTE, GRAV_EXTENSIVE_LAYOUT)))
+                                    GRAV_EXTENSIVE_NOTE + (GRAV_UNREACHED_SENTENCE if _grav_unreached(res, GRAV_EXTENSIVE) else ""),
+                                    GRAV_EXTENSIVE_STYLE)))
     bb_p = _grav_term_scalar(res, "lpm_fe", "td", "both_bank", "pvalue")
     bb_b = _grav_term_scalar(res, "lpm_fe", "td", "both_bank", "p_boot")
     tail = ""
@@ -5556,7 +5722,7 @@ def _grav_extensive(res: pd.DataFrame | None) -> list[str]:
         "dyads carrying a 0/1 covariate, in the estimation sample: `same conglomerate` is "
         "carried by five dyads, four of them realized, so its coefficient describes those "
         "five cells and is not an estimate of anything more general, however small its "
-        "*p*-value looks. **p (wild boot)** is the restricted wild cluster bootstrap, 999 "
+        "*p*-value looks. **Bootstrap p-value** is the restricted wild cluster bootstrap, 999 "
         "replications, run separately on the transmitter and the receiver clustering and "
         "reported as the larger of the two; with only 46 receiver and 89 transmitter "
         "clusters the analytic *p* over-rejects, and where the two disagree the bootstrap "
@@ -5572,30 +5738,33 @@ def _grav_volume(res: pd.DataFrame | None) -> list[str]:
         "headline rather than a log-linear regression on realized ties: the zeros are "
         "half the sample and they are informative. Coefficients read as proportional "
         "effects on volume.")
-    t = _grav_table(res, GRAV_VOLUME)
+    t = _grav_table_styled(res, GRAV_VOLUME)
     if t is None:
         return p + [pending_note("net_7_gravity.py")]
     p.append(md_table_fixed(t, tex=("net_gravity_volume",
                                     "Link formation on the intensive margin, "
                                     "transactional data",
-                                    GRAV_VOLUME_NOTE, GRAV_VOLUME_LAYOUT)))
+                                    GRAV_VOLUME_NOTE + (GRAV_UNREACHED_SENTENCE if _grav_unreached(res, GRAV_VOLUME) else ""),
+                                    GRAV_VOLUME_STYLE)))
     # Support and p-values read from the same stored rows the table prints; the
     # hand-typed "thousands of dyads, p near 0.02" had drifted from the table.
     sup = [_grav_term_scalar(res, "ppml_fe", "td", t, "n_ones")
            for t in ("same_tcb", "same_cohort")]
-    pvs = [_grav_term_scalar(res, "ppml_fe", "td", t, "pvalue")
+    pvs = [_grav_term_scalar(res, "ppml_fe", "td", t, "p_boot")
            for t in ("same_tcb", "same_cohort")]
     if None in sup or None in pvs:
         evid = "support and *p*-values as in the headline rows above"
     else:
-        evid = (f"supported by {sup[0]:,.0f} and {sup[1]:,.0f} dyads, with analytic *p* "
+        evid = (f"supported by {sup[0]:,.0f} and {sup[1]:,.0f} dyads, with bootstrap *p* "
                 f"of {fpv(pvs[0])} and {fpv(pvs[1])}")
     p.append(
         "Here something does survive the fixed effects. Pairs of the **same institution "
         "type** move materially more traffic once connected, and pairs from the **same "
-        f"founding cohort** move less - {evid}. PPML rows carry no bootstrap column: a score bootstrap "
-        "for Poisson is out of scope here, so those *p*-values are analytic two-way "
-        "clustered and deserve the scepticism the cluster count invites. Read together "
+        f"founding cohort** move less - {evid}. The PPML *p*-values come from the wild score "
+        "bootstrap of Kline and Santos (2012), with the null imposed and the larger of the "
+        "transmitter- and receiver-clustered values; same institution type moves from "
+        "below 0.05 analytically to just above it, and the same-conglomerate coefficient, "
+        "five dyads of support, loses its significance entirely. Read together "
         "with 11.1, the pattern is that similarity does not decide **whether** two "
         "institutions connect, but it does track **how much** they exchange once they "
         "have.")
@@ -5622,12 +5791,13 @@ def _grav_panel(res: pd.DataFrame | None) -> list[str]:
         "dyads that have not yet formed, which form *next*. The estimator is a "
         "discrete-time hazard on the at-risk set - every dyad-quarter up to and including "
         "the quarter of first activity, with never-formed dyads at risk throughout.")
-    t = _grav_table(res, GRAV_PANEL)
+    t = _grav_table_styled(res, GRAV_PANEL)
     if t is None:
         return p + [pending_note("net_7_gravity.py")]
     p.append(md_table_fixed(t, tex=("net_gravity_panel",
                                     "Entry hazard and densification, transactional data",
-                                    GRAV_PANEL_NOTE, GRAV_PANEL_LAYOUT)))
+                                    GRAV_PANEL_NOTE + (GRAV_UNREACHED_SENTENCE if _grav_unreached(res, GRAV_PANEL) else ""),
+                                    GRAV_PANEL_STYLE)))
     n_a = _grav_scalar(res, "entry_lpm", "td_atrisk", "nobs")
     n_b = _grav_scalar(res, "entry_lpm_nodefe", "td_atrisk", "nobs")
     same = (n_a is not None and n_b is not None and int(n_a) == int(n_b))
@@ -5789,6 +5959,7 @@ def sec11_gravity(T: dict, name_map: dict) -> str:
     res = T.get("net_gravity_results")
     if res is not None and not len(res):
         res = None
+    res = _grav_with_boot(res)   # T3: bootstrap p-values for every printed cell
     parts = _grav_lead(T, res)
     parts += _grav_extensive(res)
     parts += _grav_volume(res)
@@ -7840,6 +8011,173 @@ TRAPS: list[tuple[str, str | Callable[[dict], str]]] = [
 ]
 
 
+CONSENT_RESPONSE_NOTE = (       # round 5 with the 13.1 / 13.2 amendments
+    "Panel A regresses the change in log data calls from the week before the shock to "
+    "[[math:h]] weeks after on the log of a receiver's implied new consents, with an indicator "
+    "for weeks without new consents. Panel B uses only weeks with new consents in the current "
+    "and four previous weeks, and the reverse projection regresses log new consents on the "
+    "growth of log data calls. Brackets give restricted wild "
+    "cluster bootstrap [[math:p]]-values by receiver, or 95 percent bootstrap bands for the "
+    "VAR. Stars mark bootstrap [[math:p]]-values below 0.10, 0.05 and 0.01. Observations and "
+    "receivers refer to the first row of each panel. Source: Open Finance Brasil dashboard, "
+    "author's calculations.")
+CONSENT_STOCK_NOTE = (
+    "Each cell regresses the change in log data calls over [[math:h]] weeks on the change in "
+    "the log of the implied consent stock. The sample keeps receiver-weeks whose 52-week "
+    "window is complete at both ends and excludes receivers that open no intents of their "
+    "own. Account data and card data use week effects. Brackets give bootstrap "
+    "[[math:p]]-values for a zero "
+    "elasticity and braces for an elasticity of one, from a restricted wild cluster bootstrap "
+    "by receiver and, for the national series, a moving block bootstrap of weekly "
+    "observations. Stars mark bootstrap "
+    "[[math:p]]-values below 0.10, 0.05 and 0.01. Cells with fewer than 20 receivers carry no "
+    "test. Observations and receivers refer to the first row. Source: Open Finance Brasil "
+    "dashboard, "
+    "author's calculations.")
+CONSENT_FIG_CAP = (
+    "Consents and data calls on the paper sample (weeks to 2026-06-26). (a) Response of log "
+    "data calls to log implied new consents, with an indicator for weeks without consents: "
+    "all receivers with the 95 percent band clustered by receiver (leads -4 to -1, base t-5), "
+    "and receivers with their own intents (dashed). (b) Weeks with new consents in the "
+    "current and four previous weeks: panel VAR(4) of (log new consents, growth of log data "
+    "calls), response of log data calls to a consent shock with consents first and of log "
+    "new consents to a call shock with calls first, 95 percent bootstrap bands.")
+
+
+def _consent_tables(res: pd.DataFrame) -> tuple:
+    """Round 5 tables in the global style (13.2): (net_consent_response, net_consent_stock).
+    Coefficients carry stars from their bootstrap p-values, p-values sit in brackets below,
+    VAR rows show bands, and each panel closes with its sample sizes."""
+    hk = [0, 1, 4, 13, 26]
+    rows = []
+    pa = "All weeks, log new consents with an indicator for weeks without consents"
+    pb = "Weeks with new consents in the current and four previous weeks"
+
+    def lp_block(panel, spec, label):
+        x = res[(res["block"] == "lpz") & (res["spec"] == spec)].set_index("h")
+        rows.append({"Panel": panel, "Row": label,
+                     **{str(h): sty_coef(x.loc[h, "est"], x.loc[h, "p_boot"]) for h in hk}})
+        rows.append({"Panel": panel, "Row": "",
+                     **{str(h): sty_p(x.loc[h, "p_boot"]) for h in hk}})
+        return x
+
+    def counts(panel, x):
+        rows.append({"Panel": panel, "Row": "Observations",
+                     **{str(h): sty_n(x.loc[h, "n_obs"]) for h in hk}})
+        rows.append({"Panel": panel, "Row": "Receivers",
+                     **{str(h): sty_n(x.loc[h, "n_rx"]) for h in hk}})
+
+    x1 = lp_block(pa, "Z1", "All receivers")
+    lp_block(pa, "Z2", "Receivers with their own intents")
+    counts(pa, x1)
+    xv = lp_block(pb, "ZV", "Local projection")
+    lp_block(pb, "ZR", "Reverse projection")
+    v = res[res["block"] == "varz"]
+    for order, imp, resp, label in (
+            ("consents first", "c", "logy", "VAR, calls after a consent shock"),
+            ("calls first", "g", "c", "VAR, consents after a call shock"),
+            ("consents first", "c", "c", "VAR, consents after their own shock")):
+        x = v[(v["ordering"] == order) & (v["impulse"] == imp)
+              & (v["response"] == resp)].set_index("h")
+        rows.append({"Panel": pb, "Row": label,
+                     **{str(h): f"{x.loc[h, 'est']:.3f}" for h in hk}})
+        rows.append({"Panel": pb, "Row": "",
+                     **{str(h): sty_band(x.loc[h, "lo"], x.loc[h, "hi"]) for h in hk}})
+    counts(pb, xv)
+    t3 = pd.DataFrame(rows)
+
+    hs = [4, 13, 26, 52]
+    rows = []
+    s = res[res["block"] == "stock"]
+    for variant, fe, label in (("data calls", "week", "Data calls, week effects"),
+                               ("data calls", "week + receiver",
+                                "Data calls, week and receiver effects"),
+                               ("account data", "week", "Account data"),
+                               ("card data", "week", "Card data"),
+                               ("national series", "none (constant)",
+                                "National series, published stock")):
+        x = s[(s["variant"] == variant) & (s["fe"] == fe)].set_index("h")
+        desc = {h: bool(x.loc[h, "descriptive_only"] == 1) for h in hs}
+        rows.append({"Row": label, **{str(h): sty_coef(x.loc[h, "est"],
+                                                       np.nan if desc[h] else x.loc[h, "p_boot"],
+                                                       2) for h in hs}})
+        rows.append({"Row": "", **{str(h): "—" if desc[h] else sty_p(x.loc[h, "p_boot"], 2)
+                                   for h in hs}})
+        rows.append({"Row": "", **{str(h): "" if desc[h] else
+                                   sty_p(x.loc[h, "p_boot_one"], 2, "{", "[[rc]]")
+                                   for h in hs}})
+    x = s[(s["variant"] == "data calls") & (s["fe"] == "week")].set_index("h")
+    rows.append({"Row": "Observations", **{str(h): sty_n(x.loc[h, "n_obs"], 2) for h in hs}})
+    rows.append({"Row": "Receivers", **{str(h): sty_n(x.loc[h, "n_rx"], 2) for h in hs}})
+    return t3, pd.DataFrame(rows)
+
+
+def sec16_consents(T: dict) -> str:
+    """Round 3 of consent_response_handoff_2026-11-30: the consent analysis of paper Section 7,
+    on the paper sample (to 2026-06-26), from net_14_consent_paper.py. Registers the
+    net.consent.td.* keys of P2, the fragments net_consent_response and net_consent_stock,
+    and embeds figure n24."""
+    parts = ["## 16 Consents and the demand for calls"]
+    pk, pr = PROC / "net_consent_paper_keys.parquet", PROC / "net_consent_paper.parquet"
+    if not pk.exists() or not pr.exists():
+        return "\n\n".join(parts + [pending_note("net_14_consent_paper.py")])
+    keys = pd.read_parquet(pk)
+    for r in keys.itertuples(index=False):
+        register_number(r.key, int(round(r.value)) if r.kind == "count" else float(r.value),
+                        r.kind, r.source)
+    kv = dict(zip(keys["key"], keys["value"]))
+    # T5 (exploratory, 2026-12-01): lending-profile interactions, registered for the reply;
+    # whether they enter the paper is Pedro's call
+    lk = PROC / "net_consent_lending_keys.parquet"
+    if lk.exists():
+        for r in pd.read_parquet(lk).itertuples(index=False):
+            register_number(r.key, int(round(r.value)) if r.kind == "count" else float(r.value),
+                            r.kind, r.source)
+    res = pd.read_parquet(pr)
+    t3, t4 = _consent_tables(res)
+    parts.append(
+        "Exploratory analysis requested by Open Finance Brasil's Genaro Lins and moved into "
+        "the paper as Section 7 (Pedro, 2026-12-01); its checks and the exploratory "
+        "extensions are in `claude/reply_2026-12-01.md`. Everything below is on the paper "
+        f"sample (weeks to {net_asof.NET_ASOF}), transactional data, receiver perspective. "
+        "Implied new consents are consent intents (endpoint 21) times the receiver's own "
+        "conversion rate; the implied stock sums them over 52 weeks and has no outflow.")
+    parts.append(
+        f"**The weekly response (round 5 specification).** "
+        f"{100 * kv['net.consent.td.lpz.zero_share']:.1f} percent of receiver-weeks with an "
+        "observed rate have no implied new consents, so the shock is log new consents with an "
+        "indicator for those weeks, since coefficients on asinh or log(1 + c) would depend on "
+        "the units in which consents are counted (they stay in `net_consent_paper`, block "
+        "lpc). The elasticity is "
+        f"{kv['net.consent.td.lpz.h0.b']:.3f} in the same week (bootstrap p "
+        f"{kv['net.consent.td.lpz.h0.p_boot']:.3f}) and fades over a few weeks; on weeks with "
+        f"new consents it is {kv['net.consent.td.lpz_var.h0.b']:.3f}, and the reverse "
+        f"projection is {kv['net.consent.td.lpz_rev.h0.b']:.3f}, so the direction inside the "
+        "week is still not identified.")
+    parts.append(md_table_fixed(t3, tex=(
+        "net_consent_response", "Response of data calls to new consents",
+        CONSENT_RESPONSE_NOTE,
+        {"panels": [{"cols": ["Panel"], "fmt": "\\textit{{Panel {letter}. {Panel}}}"}],
+         "width": "1.85cm", "float": "htbp", "size": "\\scriptsize", "header": {"Row": ""},
+         "rpad": "1.2em", "group": [("Weeks after the shock", "0", "26")]})))
+    parts.append(
+        f"**Over months, data calls grow less than one for one with the stock.** The "
+        f"elasticity is {kv['net.consent.td.stock.h4.b']:.2f} at 4 weeks, "
+        f"{kv['net.consent.td.stock.h13.b']:.2f} at 13 and "
+        f"{kv['net.consent.td.stock.h26.b']:.2f} at 26; the national series, with the "
+        f"published stock and no proxy, gives {kv['net.consent.td.stock_nat.h13.b']:.2f} to "
+        f"{kv['net.consent.td.stock_nat.h26.b']:.2f}. Measurement error in the proxy biases "
+        "the receiver estimates toward zero.")
+    parts.append(md_table_fixed(t4, tex=(
+        "net_consent_stock", "Elasticity of data calls to the stock of consents",
+        CONSENT_STOCK_NOTE,
+        {"width": "1.7cm", "float": "htbp", "header": {"Row": ""}, "rpad": "0.8em",
+         "group": [("Length of the difference in weeks", "4", "52")]})))
+    parts.append(fig_block(24, "consent_response", CONSENT_FIG_CAP,
+                           producer="net_14_consent_paper.py"))
+    return "\n\n".join(parts)
+
+
 def sec15_repro(T: dict) -> str:
     parts = ["## 15 Reproduction and maintenance"]
     parts.append(
@@ -7988,6 +8326,131 @@ def _register_of_contrast(T: dict) -> tuple[int, int] | None:
     return len(of), int((of["ex"].fillna(0) == 0).sum())
 
 
+def _register_margins(T: dict) -> None:
+    """Part U (coding_handoff_2026-11-22): split strength into counterparties and volume
+    per counterparty, TD only, keys net.margins.td.*. Numbers only — no table, figure or
+    report text. Input: net_edges_quarter, as in section 9 (self pairs excluded, adjusted
+    volume, the four latest quarters as the window). A link is an ordered pair with
+    positive adjusted volume in the window (or quarter), so volume per link is never
+    diluted by pairs whose calls all failed.
+
+    s = k * (s / k) gives log s = log k + log(s/k); the extensive share is
+    cov(log s, log k) / var(log s) and the intensive share cov(log s, log(s/k)) / var(log s),
+    which sum to one. Volume per link mixes how many customers consented on the link with
+    how often the receiver queries each, so it is not demand per consent."""
+    eq = T.get("net_edges_quarter")
+    if eq is None:
+        return
+    td = "transactional-data"
+    e = eq[(eq["phase"] == td) & (eq["transmitter_id"] != eq["receiver_id"])].copy()
+    e["quarter"] = e["quarter"].astype(str)
+    e = e[e["quarter"] != "alltime"]
+    qs = sorted(e["quarter"].unique())
+    if len(qs) < 2:
+        return
+    window = qs[-4:]
+    pair = (e[e["quarter"].isin(window)]
+            .groupby(["transmitter_id", "receiver_id"], as_index=False)["total_adj"].sum())
+    pair = pair[pair["total_adj"] > 0]
+    src = f"derived: net_edges_quarter, TD, {window[0]} to {window[-1]}"
+    by_side = {}
+    for side, col in (("rx", "receiver_id"), ("tx", "transmitter_id")):
+        g = pair.groupby(col)["total_adj"].agg(s="sum", k="count")
+        g = g[g["s"] > 0]
+        y, a = np.log(g["s"]), np.log(g["k"])
+        v = float(y.var(ddof=1))
+        k = f"net.margins.td.{side}"
+        register_number(f"{k}.n", len(g), "count", src)
+        register_number(f"{k}.share_extensive", float(a.cov(y)) / v, "share", src)
+        register_number(f"{k}.share_intensive", float((y - a).cov(y)) / v, "share", src)
+        by_side[side] = g
+    rx = by_side["rx"]
+    name_map = build_name_map(T)
+    nm = pd.Series([name_map.get(i, i) for i in rx.index], index=rx.index)
+    blocs = {"big5": nm.isin(BIG5), "digital2": nm.isin(DIGITAL2),
+             "agg": nm.str.contains("|".join(AGGREGATORS), case=False, na=False)}
+    for b, mask in blocs.items():
+        g = rx[mask.values]
+        if g.empty:
+            continue
+        kmed = float(g["k"].median())
+        register_number(f"net.margins.td.bloc.{b}.indegree_median",
+                        int(kmed) if kmed.is_integer() else kmed,
+                        "count" if kmed.is_integer() else "real", src)
+        register_number(f"net.margins.td.bloc.{b}.calls_per_link_median",
+                        float((g["s"] / g["k"]).median()) / 1e6, "real",
+                        src + ", millions of adjusted calls")
+    q0, q1 = qs[0], qs[-1]
+    gsrc = f"derived: net_edges_quarter, TD, {q0} against {q1}"
+    vol, npairs = {}, {}
+    for q in (q0, q1):
+        x = e[(e["quarter"] == q)].groupby(["transmitter_id", "receiver_id"])["total_adj"].sum()
+        x = x[x > 0]
+        vol[q], npairs[q] = float(x.sum()), len(x)
+    d_pairs = math.log(npairs[q1] / npairs[q0])
+    d_total = math.log(vol[q1] / vol[q0])
+    d_per = d_total - d_pairs
+    register_number("net.margins.td.growth.pairs.logdiff", d_pairs, "real", gsrc)
+    register_number("net.margins.td.growth.per_pair.logdiff", d_per, "real", gsrc)
+    register_number("net.margins.td.growth.share_extensive", d_pairs / d_total, "share", gsrc)
+    register_number("net.margins.td.growth.share_intensive", d_per / d_total, "share", gsrc)
+
+
+def _register_consent_keys(T: dict) -> None:
+    """N1 (round 2 of consent_response_handoff_2026-11-30, Pedro 2026-12-01): the national
+    stock of active consents and data calls per active consent, paper sample (NET_ASOF),
+    transactional data, receiver perspective. Keys net.consent.td.*; no paper text.
+
+    Active consents: consents_active_panel, role client (national only). Data calls:
+    calls_data of net_consent_national_week (every TD endpoint outside consent-mgmt, raw).
+    Adjusted calls: weekly national adjusted TD volume, net_edges_week total_adj summed
+    over pairs without self pairs (the basis of net.margins.td.growth.*); it includes
+    consent polling. "Per active consent" divides a weekly flow by a stock."""
+    end = net_asof.NET_ASOF or "9999-12-31"
+    src_a = PROC / "consents_active_panel.csv"
+    src_n = PROC / "net_consent_national_week.parquet"
+    if not src_a.exists() or not src_n.exists():
+        log.warning("consent keys: %s or %s missing — skipped", src_a.name, src_n.name)
+        return
+    ac = pd.read_csv(src_a)
+    ac = ac[ac["role"] == "client"].assign(date=lambda x: pd.to_datetime(x["date"])
+                                           .dt.strftime("%Y-%m-%d"))
+    nat = pd.read_parquet(src_n).assign(date=lambda x: pd.to_datetime(x["date"])
+                                        .dt.strftime("%Y-%m-%d"))
+    s = (ac.set_index("date")["value"].rename("active").to_frame()
+         .join(nat.set_index("date")["calls_data"]))
+    ew = T.get("net_edges_week")
+    if ew is not None:
+        e = ew[(ew["phase"] == "transactional-data")
+               & (ew["transmitter_id"] != ew["receiver_id"])]
+        adj = e.groupby(e["date"].astype(str))["total_adj"].sum().rename("calls_adj")
+        s = s.join(adj)
+    s = s[s.index <= end].sort_index().dropna(subset=["active", "calls_data"])
+    src = f"derived: consents_active_panel (client), net_consent_national_week, to {end}"
+    k = "net.consent.td"
+    register_number(f"{k}.active.first", s["active"].iloc[0] / 1e6, "real", src)
+    register_number(f"{k}.active.last", s["active"].iloc[-1] / 1e6, "real", src)
+    register_number(f"{k}.active.growth", s["active"].iloc[-1] / s["active"].iloc[0],
+                    "real", src)
+    register_number(f"{k}.calls_data.growth",
+                    s["calls_data"].iloc[-4:].mean() / s["calls_data"].iloc[:4].mean(),
+                    "real", src)
+    per = s["calls_data"] / s["active"]
+    register_number(f"{k}.calls_data_per_active.first26", per.iloc[:26].mean(), "real", src)
+    register_number(f"{k}.calls_data_per_active.last26", per.iloc[-26:].mean(), "real", src)
+    register_number(f"{k}.calls_data_per_active.min", per.min(), "real", src)
+    register_number(f"{k}.calls_data_per_active.max", per.max(), "real", src)
+    if "calls_adj" in s.columns and s["calls_adj"].notna().all():
+        pa = s["calls_adj"] / s["active"]
+        register_number(f"{k}.calls_adj_per_active.first26", pa.iloc[:26].mean(), "real",
+                        src + ", net_edges_week total_adj")
+        register_number(f"{k}.calls_adj_per_active.last26", pa.iloc[-26:].mean(), "real",
+                        src + ", net_edges_week total_adj")
+    else:
+        log.warning("consent keys: weekly adjusted volume not available for every week — "
+                    "calls_adj_per_active keys not registered")
+
+
 def _register_td_keys(T: dict) -> None:
     """Part H: TD left-censoring keys, computed as the PI ones are. Part I4: TD-only
     counterparts of keys that pool the layers (the pooled keys are left unchanged)."""
@@ -8083,6 +8546,8 @@ def sec13_methods(T: dict) -> str:
     """
     _register_top100(T)
     _register_td_keys(T)
+    _register_margins(T)
+    _register_consent_keys(T)
     _ofc = _register_of_contrast(T)
     _ofc_txt = (f"{_ofc[1]} of the {_ofc[0]}" if _ofc else "most of the")
     items = [
@@ -9068,7 +9533,7 @@ def main() -> None:
              sec7_dynamics(T), sec8_layers(T), sec9_position(T, name_map),
              sec10_outcomes(T, name_map), sec11_gravity(T, name_map),
              sec12_payment_initiation(T, name_map),
-             sec13_methods(T), sec14_caveats(T), sec15_repro(T)]
+             sec13_methods(T), sec14_caveats(T), sec15_repro(T), sec16_consents(T)]
     md = "\n\n".join(parts) + "\n"
     for n in range(1, 16):
         assert f"## {n} " in md, f"section {n} missing from assembled report"
