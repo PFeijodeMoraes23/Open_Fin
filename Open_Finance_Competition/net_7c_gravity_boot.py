@@ -11,10 +11,12 @@ panels, asserts that the point estimates reproduce `net_gravity_results`, and bo
 each printed term.
 
     OLS (LPM, entry hazard, OLS on log volume)
-        restricted wild cluster bootstrap, net_7_gravity.boot_p8 unchanged: Rademacher
-        weights, null imposed, 999 draws, run on transmitter and on receiver clusters,
-        p_boot is the larger of the two. The no-fixed-effect LPM absorbs its intercept as
-        a one-group fixed effect.
+        restricted wild cluster bootstrap, net_7_gravity.boot_p8: Rademacher weights, null
+        imposed, 999 draws, run on transmitter and on receiver clusters, p_boot is the
+        larger of the two. The no-fixed-effect LPM absorbs its intercept as a one-group
+        fixed effect. Since 2026-12-07 boot_p8 delegates to net_boot.boot_wcr, which
+        re-projects the bootstrap outcome on the absorbed effects (B1 of handoff
+        2026-12-05, Round 2).
     PPML
         wild score bootstrap (Kline and Santos 2012) with the null imposed. The model is
         re-fitted without the tested term; its score for that term is orthogonalized
@@ -28,8 +30,10 @@ A cell the bootstrap cannot reach (the restricted PPML separates more rows than 
 unrestricted one, a zero score variance, a term the estimator dropped) stores p_boot NaN
 and a reason in `status`; the report prints the coefficient without stars and a dash.
 
-Checks: every refitted coefficient equals the stored beta (relative 1e-6); boot_p8
-reproduces the stored p_boot of lpm_fe / same_tcb exactly (same seed); the restricted
+Checks: every refitted coefficient equals the stored beta (relative 1e-6); every p_boot
+stored by net_7 is reproduced exactly with the same seed, by the fixed scheme or, for a
+net_gravity_results written before 2026-12-07, by the earlier one
+(net_boot._boot_p8_legacy), so the frames and the draws are net_7's; the restricted
 PPML satisfies its first-order conditions (residuals sum to zero in every fixed-effect
 group); the efficient score sums to the raw score.
 
@@ -53,6 +57,7 @@ import numpy as np       # noqa: E402
 import pandas as pd      # noqa: E402
 
 import net_7_gravity as g  # noqa: E402
+import net_boot  # noqa: E402  (the scheme of before 2026-12-07, for the stored-p check)
 from utils import paths  # noqa: E402
 from utils.of_shards import atomic_write_outputs  # noqa: E402
 
@@ -225,6 +230,7 @@ def main() -> None:
     F = frames()
     stored = g._load("net_gravity_results")
     rows: list[dict] = []
+    n_rep = {"fixed": 0, "earlier": 0}
     for sp in specs():
         d0 = F[sp["frame"]].reset_index(drop=True)
         x = g._fe_safe_x(sp["x"], sp["fe"])
@@ -273,14 +279,26 @@ def main() -> None:
                      "analytic p=%.3f stored p_boot=%s %s", sp["spec"], sp["sample"], t,
                      coef[t], pb, p_tx, p_rx, float(st.loc[t, "pvalue"]),
                      f"{old:.3f}" if np.isfinite(old) else "-", status)
-            # where net_7 already bootstrapped, the same seed must give the same p
+            # where net_7 already bootstrapped, the same seed must reproduce its stored p, so
+            # the frames and the draws are net_7's: with the fixed scheme if
+            # net_gravity_results was written after the B1 fix of 2026-12-07, with the
+            # earlier one (net_boot._boot_p8_legacy) if before, as the current file was
             if np.isfinite(old) and sp["kind"] == "ols" and args.boot_reps == g.BOOT_REPS:
-                assert abs(old - pb) < 1e-12, \
-                    f"{sp['spec']}/{t}: boot_p8 {pb} does not reproduce stored {old}"
+                if abs(old - pb) < 1e-12:
+                    n_rep["fixed"] += 1
+                else:
+                    p_old = max(net_boot._boot_p8_legacy(est, sp["y"], keep, t, fe_cols, c,
+                                                         args.boot_reps, g.BOOT_SEED)
+                                for c in ("transmitter_id", "receiver_id"))
+                    assert abs(old - p_old) < 1e-12, \
+                        f"{sp['spec']}/{t}: neither scheme reproduces stored {old} " \
+                        f"(fixed {pb}, earlier {p_old})"
+                    n_rep["earlier"] += 1
     res = pd.DataFrame(rows, columns=OUT_COLS)
-    n_rep = int(((res["spec"] == "lpm_fe") & res["p_boot"].notna()).sum())
-    log.info("check OK: refits reproduce net_gravity_results; %d stored lpm_fe p_boot "
-             "reproduced exactly", n_rep)
+    log.info("check OK: refits reproduce net_gravity_results; the %d p_boot stored by net_7 "
+             "are reproduced exactly, %d by the fixed scheme (the fix leaves them unchanged) "
+             "and %d only by the earlier one (stored before the fix)", sum(n_rep.values()),
+             n_rep["fixed"], n_rep["earlier"])
     log.info("unreachable cells: %d", int(res["p_boot"].isna().sum()))
     del pf
     atomic_write_outputs(res, g.PROC, "net_gravity_boot",

@@ -69,7 +69,9 @@ Design decisions
   `both_digital` in every PPML rung.
   The wild cluster bootstrap (net_7's hand-rolled kit; pyfixest's own
   wildboottest dies in numba on string cluster ids) runs on the substantive LPM
-  terms at BOTH one-way dimensions, and `p_boot` reports the maximum. Clustering
+  terms at BOTH one-way dimensions, and `p_boot` reports the maximum. Since
+  2026-12-07 `boot_p8` delegates to net_boot.boot_wcr, which re-projects the
+  bootstrap outcome on the absorbed effects (they cross the clusters here). Clustering
   on receivers alone was once justified here as "the coarser, more conservative
   dimension" — that was wrong: measured against the two-way p-value it is the
   less conservative choice in 21 of 24 bootstrapped rows, which made the
@@ -112,6 +114,7 @@ CODE = HERE.parent
 sys.path.insert(0, str(CODE / "Open_Finance_Debt"))
 
 from utils import paths  # noqa: E402
+import net_asof  # noqa: E402  (E0: the sample end NET_ASOF, default 2026-06-26)
 import net_paper  # noqa: E402
 import net_paper_text  # noqa: E402
 from net_paper import txt  # noqa: E402
@@ -130,6 +133,7 @@ from net_6_outcomes import (  # noqa: E402
     _qidx, _qlabel, _root8, _demean, _ols_cluster,
     BOOT_REPS, BOOT_SEED, FOUND_BINS, OKABE,
 )
+import net_boot  # noqa: E402  (the shared wild cluster bootstrap, B1 of 2026-12-07)
 
 PROC = paths.PROCESSED
 FIG = paths.OPEN_FINANCE / "Drafts" / "Open_Fin" / "Open_Finance_Competition" / "figures"
@@ -306,12 +310,33 @@ def _guard_inputs() -> None:
 
 
 def _load(name: str) -> pd.DataFrame:
-    """Load a processed panel (parquet preferred)."""
+    """Load a processed panel (parquet preferred).
+
+    E0 (handoff 2026-12-08): the pooled raw panels `of_pair_totals` and `of_pair_api_mix`
+    run past the sample end, so they are rebuilt from their weekly sources cut at NET_ASOF,
+    as net_1, net_2 and the report do (net_asof.finish). Before this the roster was cut and
+    these two were not, and the roster check failed. The net_* panels are already cut."""
+    df = _read(name)
+    if name in ("of_pair_totals", "of_pair_api_mix"):
+        df = net_asof.finish(name, df, lambda n: net_asof.apply(n, _iso_dates(_read(n))), log)
+    return df
+
+
+def _read(name: str) -> pd.DataFrame:
     for ext in (".parquet", ".csv"):
         p = PROC / f"{name}{ext}"
         if p.exists():
             return pd.read_parquet(p) if ext == ".parquet" else pd.read_csv(p)
     raise FileNotFoundError(f"{name} not found in {PROC}")
+
+
+def _iso_dates(df: pd.DataFrame) -> pd.DataFrame:
+    """Dates as ISO strings, so that net_asof.apply can cut them (as the report's loader)."""
+    if "date" in df.columns:
+        d = pd.to_datetime(df["date"], errors="coerce")
+        df["date"] = df["date"].astype(str)
+        df.loc[d.notna(), "date"] = d[d.notna()].dt.strftime("%Y-%m-%d")
+    return df
 
 
 def _has(name: str) -> bool:
@@ -825,36 +850,18 @@ def boot_p8(frame: pd.DataFrame, ycol: str, keep: list[str], param: str,
             reps: int = BOOT_REPS, seed: int = BOOT_SEED) -> float:
     """Wild cluster bootstrap p (Rademacher, null imposed) for one coefficient.
 
-    Identical algorithm to net_6_outcomes.boot_p, with the absorbed dimensions
-    and the cluster dimension as arguments instead of the hardcoded (cnpj_root,
-    q). Works on the FWL-demeaned data, as validated there.
+    The absorbed dimensions and the cluster dimension are arguments. Delegates to
+    net_boot.boot_wcr (handoff 2026-12-05, Round 2, B1): the same algorithm and draws as
+    before, with the bootstrap outcome re-projected on the absorbed effects. Until
+    2026-12-07 it was not, which is exact only when every absorbed effect is nested in the
+    clusters; the old scheme is kept as net_boot._boot_p8_legacy, for the tests and two
+    self-checks (net_18, net_7c), never for a reported number. The signature is unchanged,
+    and a failure still returns NaN instead of stopping the run.
     """
     if param not in keep:
         return float("nan")
     try:
-        y, X, gc = _prep8(frame, ycol, keep, fe_cols, gc_col)
-        k = keep.index(param)
-        b, se = _ols_cluster(y, X, gc)
-        if not np.isfinite(se[k]) or se[k] <= 0:
-            return float("nan")
-        t_obs = b[k] / se[k]
-        rest = [j for j in range(X.shape[1]) if j != k]
-        if rest:
-            Xr = X[:, rest]
-            br = np.linalg.pinv(Xr.T @ Xr) @ (Xr.T @ y)
-            fit_r, u_r = Xr @ br, y - Xr @ br
-        else:
-            fit_r, u_r = np.zeros_like(y), y.copy()
-        rng = np.random.default_rng(seed)
-        G = int(gc.max()) + 1
-        XtX_inv = np.linalg.pinv(X.T @ X)   # loop invariant: only y is resampled
-        hits = 0
-        for _ in range(reps):
-            w = rng.choice(np.array([-1.0, 1.0]), size=G)[gc]
-            bs, ses = _ols_cluster_pre(fit_r + w * u_r, X, gc, G, XtX_inv)
-            if ses[k] > 0 and np.isfinite(ses[k]) and abs(bs[k] / ses[k]) >= abs(t_obs) - 1e-12:
-                hits += 1
-        return (hits + 1) / (reps + 1)
+        return net_boot.boot_wcr(frame, ycol, keep, param, fe_cols, gc_col, reps, seed)
     except Exception as exc:                                   # never kill a run
         log.warning("bootstrap failed for %s/%s: %s", ycol, param, exc)
         return float("nan")

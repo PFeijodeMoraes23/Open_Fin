@@ -1,0 +1,75 @@
+endpoint_id,endpoint_label,api_group,kind,rule
+21,Criar novo pedido de consentimento,Consentimento,consent management,semantic_category consent-mgmt
+22,Obter detalhes do consentimento identificado por consentId,Consentimento,consent management,semantic_category consent-mgmt
+23,Obtém a lista de recursos consentidos pelo cliente,Resources,consent management,semantic_category consent-mgmt
+24,Identificação pessoa natural,Dados cadastrais,static,every other data endpoint
+25,Identificação pessoa jurídica,Dados cadastrais,static,every other data endpoint
+26,Qualificação pessoa natural,Dados cadastrais,static,every other data endpoint
+27,Qualificação pessoa jurídica,Dados cadastrais,static,every other data endpoint
+28,Relacionamento pessoa natural,Dados cadastrais,static,every other data endpoint
+29,Relacionamento pessoa jurídica,Dados cadastrais,static,every other data endpoint
+30,Lista de cartões de crédito,Cartão de Crédito,static,every other data endpoint
+31,Identificação de cartão de crédito,Cartão de Crédito,static,every other data endpoint
+32,Limites de cartão de crédito,Cartão de Crédito,current,label: limites
+33,Transações de cartão de crédito,Cartão de Crédito,history,label: transacoes
+34,Transações recentes de cartão de crédito,Cartão de Crédito,current,label: recentes
+35,Fatura de Cartão de Crédito,Cartão de Crédito,current,label: fatura de
+36,Transações de cartão de crédito por fatura,Cartão de Crédito,history,label: transacoes
+37,Lista de Contas,Contas,static,every other data endpoint
+38,Identificação da Conta,Contas,static,every other data endpoint
+39,Saldos da Conta,Contas,current,label: saldo
+40,Transações da Conta,Contas,history,label: transacoes
+41,Transações recentes da Conta,Contas,current,label: recentes
+42,Limites da Conta,Contas,current,label: limites
+43,Empréstimos,Empréstimos,static,every other data endpoint
+44,Identificação do Contrato,Empréstimos,static,every other data endpoint
+45,Garantias do Contrato,Empréstimos,static,every other data endpoint
+46,Pagamentos do Contrato,Empréstimos,current,label: pagamentos do contrato
+47,Parcelas do Contrato,Empréstimos,current,label: parcelas do contrato
+48,Lista de financiamentos,Financiamentos,static,every other data endpoint
+49,Identificação do Contrato,Financiamentos,static,every other data endpoint
+50,Garantias do Contrato,Financiamentos,static,every other data endpoint
+51,Pagamentos do Contrato,Financiamentos,current,label: pagamentos do contrato
+52,Parcelas do Contrato,Financiamentos,current,label: parcelas do contrato
+53,Adiantamento a Depositantes,Adiantamento a Depositantes,static,every other data endpoint
+54,Contrato,Adiantamento a Depositantes,static,every other data endpoint
+55,Garantias do Contrato,Adiantamento a Depositantes,static,every other data endpoint
+56,Pagamentos do Contrato,Adiantamento a Depositantes,current,label: pagamentos do contrato
+57,Parcelas do Contrato,Adiantamento a Depositantes,current,label: parcelas do contrato
+58,Lista de Contratos,Direitos Creditórios Descontados,static,every other data endpoint
+59,Identificação do Contrato,Direitos Creditórios Descontados,static,every other data endpoint
+60,Garantias do Contrato,Direitos Creditórios Descontados,static,every other data endpoint
+61,Pagamentos do Contrato,Direitos Creditórios Descontados,current,label: pagamentos do contrato
+62,Parcelas do Contrato,Direitos Creditórios Descontados,current,label: parcelas do contrato
+80,Deletar / Revogar o consentimento identificado por consentId,Consentimento,consent management,semantic_category consent-mgmt
+82,Lista de Investimentos,Renda Fixa Crédito,static,every other data endpoint
+83,Identificação do Investimento,Renda Fixa Crédito,static,every other data endpoint
+84,Saldos,Renda Fixa Crédito,current,label: saldo
+85,Transações,Renda Fixa Crédito,history,label: transacoes
+86,Transações recentes,Renda Fixa Crédito,current,label: recentes
+87,Lista de Investimentos,Renda Fixa Bancária,static,every other data endpoint
+88,Identificação do Investimento,Renda Fixa Bancária,static,every other data endpoint
+89,Saldos,Renda Fixa Bancária,current,label: saldo
+90,Transações,Renda Fixa Bancária,history,label: transacoes
+91,Transações recentes,Renda Fixa Bancária,current,label: recentes
+92,Lista de Investimentos,Renda Variável,static,every other data endpoint
+93,Identificação do Investimento,Renda Variável,static,every other data endpoint
+94,Saldos,Renda Variável,current,label: saldo
+95,Transações,Renda Variável,history,label: transacoes
+96,Transações recentes,Renda Variável,current,label: recentes
+97,Detalhes da nota de negociação,Renda Variável,static,every other data endpoint
+98,Lista de Investimentos,Títulos do Tesouro Direto,static,every other data endpoint
+99,Identificação do Investimento,Títulos do Tesouro Direto,static,every other data endpoint
+100,Saldos,Títulos do Tesouro Direto,current,label: saldo
+101,Transações,Títulos do Tesouro Direto,history,label: transacoes
+102,Transações recentes,Títulos do Tesouro Direto,current,label: recentes
+103,Lista de Investimentos,Fundos de Investimento,static,every other data endpoint
+104,Identificação do Investimento,Fundos de Investimento,static,every other data endpoint
+105,Saldos,Fundos de Investimento,current,label: saldo
+106,Transações,Fundos de Investimento,history,label: transacoes
+107,Transações recentes,Fundos de Investimento,current,label: recentes
+108,Lista de produtos,Câmbio,static,every other data endpoint
+109,Identificação do produto,Câmbio,static,every other data endpoint
+110,Eventos,Câmbio,static,every other data endpoint
+111,Obter detalhes de extensões feitas no consentimento,Consentimento,consent management,semantic_category consent-mgmt
+112,Renovar consentimento,Consentimento,consent management,semantic_category consent-mgmt

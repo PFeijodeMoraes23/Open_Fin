@@ -95,6 +95,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 # Deposit Competition paper; see the comment there before changing either. Same
 # same-directory import pattern net_7_gravity.py uses to borrow numerics from here.
 from net_8_viz import BD_COLOR, BD_NAME, GRAY  # noqa: E402
+import net_boot  # noqa: E402  (the shared wild cluster bootstrap, B1 of 2026-12-07)
 
 PROC = paths.PROCESSED
 EGAN = paths.OPEN_FINANCE / "BCB" / "Egan_et_al_2025_Rep" / "processed"
@@ -618,32 +619,17 @@ def _prep(frame: pd.DataFrame, ycol: str, keep: list[str]):
 
 def boot_p(frame: pd.DataFrame, ycol: str, keep: list[str], param: str,
            reps: int = BOOT_REPS, seed: int = BOOT_SEED) -> float:
-    """Wild cluster bootstrap p (Rademacher, null imposed) for one coefficient."""
+    """Wild cluster bootstrap p (Rademacher, null imposed) for one coefficient.
+
+    Conglomerate and quarter effects absorbed, conglomerate clusters. Delegates to
+    net_boot.boot_wcr (handoff 2026-12-05, Round 2, B1), which re-projects the bootstrap
+    outcome on the absorbed effects; the quarter effects cross the clusters, so the
+    scheme used here until 2026-12-07 left part of each bootstrap residual in place."""
     if param not in keep:
         return float("nan")
     try:
-        y, X, gc = _prep(frame, ycol, keep)
-        k = keep.index(param)
-        b, se = _ols_cluster(y, X, gc)
-        if not np.isfinite(se[k]) or se[k] <= 0:
-            return float("nan")
-        t_obs = b[k] / se[k]
-        rest = [j for j in range(X.shape[1]) if j != k]
-        if rest:
-            Xr = X[:, rest]
-            br = np.linalg.pinv(Xr.T @ Xr) @ (Xr.T @ y)
-            fit_r, u_r = Xr @ br, y - Xr @ br
-        else:
-            fit_r, u_r = np.zeros_like(y), y.copy()
-        rng = np.random.default_rng(seed)
-        G = int(gc.max()) + 1
-        hits = 0
-        for _ in range(reps):
-            w = rng.choice(np.array([-1.0, 1.0]), size=G)[gc]
-            bs, ses = _ols_cluster(fit_r + w * u_r, X, gc)
-            if ses[k] > 0 and np.isfinite(ses[k]) and abs(bs[k] / ses[k]) >= abs(t_obs) - 1e-12:
-                hits += 1
-        return (hits + 1) / (reps + 1)
+        return net_boot.boot_wcr(frame, ycol, keep, param, ("cnpj_root", "q"), "cnpj_root",
+                                 reps, seed)
     except Exception as exc:                                   # never kill a run for this
         log.warning("bootstrap failed for %s/%s: %s", ycol, param, exc)
         return float("nan")

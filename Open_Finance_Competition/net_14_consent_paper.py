@@ -21,6 +21,14 @@ Outputs (csv + parquet, paths.PROCESSED; new names):
     net_consent_paper_keys  key, value, kind, source — registered by make_network_report.py
 Figures: figures/n24_consent_response.png (report) and figures/paper/n24_consent_response.png
 (paper variant, no title inside the image; sidecar entry via net_paper.prepare).
+
+R2 (2026-12-01): panel (a) draws a 95 percent bootstrap band for Z1 (restricted wild cluster
+bootstrap on receivers, percentile-t, 999 draws; rows block "lpz_band"). `--band-only` adds
+the band to the stored results and redraws the figure without re-estimating anything else.
+
+B1 (handoff 2026-12-05, Round 2, 2026-12-07): every bootstrap p-value and the band come from
+net_boot (through net_7_gravity.boot_p8 and boot_band), which re-projects the bootstrap
+outcome on the receiver and week effects. The week effects cross the receiver clusters.
 """
 from __future__ import annotations
 
@@ -50,6 +58,7 @@ import net_paper                                      # noqa: E402
 import net_11_consent_response as lp                  # noqa: E402
 import net_12_consent_pvar as pv                      # noqa: E402
 import net_13_consent_stock as st                     # noqa: E402
+import net_boot                                       # noqa: E402  (R2 band, B1)
 
 PROC = paths.PROCESSED
 FIG = paths.OPEN_FINANCE / "Drafts" / "Open_Fin" / "Open_Finance_Competition" / "figures"
@@ -472,6 +481,61 @@ def keys(res: pd.DataFrame, p: pd.DataFrame, fv: pd.DataFrame, meta: pd.DataFram
     return k
 
 
+# --------------------------------------------------------------------------- R2 band
+def boot_band(d: pd.DataFrame, reps: int = lp.REPS, seed: int = lp.SEED) -> dict:
+    """95 percent band for the shock coefficient of a Z frame: restricted wild cluster
+    bootstrap on receivers (Rademacher, null imposed), percentile-t, from
+    net_boot.boot_wcr_band (handoff 2026-12-05, Round 2, B1: the bootstrap outcome is
+    re-projected on the receiver and week effects, which it was not until 2026-12-07).
+    net_7_gravity.boot_p8 delegates to the same scheme with the same seed, so the p-value
+    computed here must equal the stored p_boot (checked by the caller). Band: b +/- q * se,
+    q the interpolated 95th percentile of |t*|, so the band excludes zero when p_boot <
+    0.05, up to ties and the interpolation."""
+    d = d.replace([np.inf, -np.inf], np.nan)
+    keep = ["shock"] + [c for c in d.columns
+                        if c not in ("org_id", "date", "bloc", "lhs", "shock")]
+    d = d.dropna(subset=["lhs"] + keep).reset_index(drop=True)
+    return net_boot.boot_wcr_band(d, "lhs", keep, "shock", lp.FE, "org_id", reps, seed)
+
+
+def band_rows(p: pd.DataFrame) -> list:
+    rows = []
+    for spec, hs in (("Z1", range(0, 27)), ("Z1L", range(-4, 0))):
+        for h in hs:
+            r = boot_band(_z_frame(p, spec, h))
+            rows.append({"block": "lpz_band", "spec": spec, "h": h, **r,
+                         "note": "95 percent band: restricted wild cluster bootstrap on "
+                                 "receivers, percentile-t, 999 draws"})
+    log.info("R2 bootstrap band done (%d horizons)", len(rows))
+    return rows
+
+
+def _check_band(res: pd.DataFrame) -> None:
+    """The band's p-value must reproduce the stored bootstrap p (same draws)."""
+    z = res[(res["block"] == "lpz") & res["spec"].isin(["Z1", "Z1L"])].set_index(["spec", "h"])
+    bd = res[res["block"] == "lpz_band"].set_index(["spec", "h"])
+    gap = float((bd["p_boot"] - z.loc[bd.index, "p_boot"]).abs().max())
+    gb = float((bd["est"] - z.loc[bd.index, "est"]).abs().max())
+    assert gap < 1e-12 and gb < 1e-10, f"band does not reproduce lpz (p gap {gap}, b gap {gb})"
+    log.info("check OK: band p-values and coefficients reproduce Z1/Z1L at %d horizons",
+             len(bd))
+
+
+def save_figures(res: pd.DataFrame) -> None:
+    FIG.mkdir(parents=True, exist_ok=True)
+    fig = draw(res, paper=False)
+    fig.savefig(FIG / FNAME, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+    net_paper.set_paper(True, "net_14_consent_paper.py")
+    rx = pd.read_parquet(PROC / "net_consent_rx_week.parquet")
+    rx["date"] = pd.to_datetime(rx["date"]).dt.strftime("%Y-%m-%d")
+    net_paper.seen(rx[rx["date"] <= PAPER_END], "net_consent_rx_week")
+    fig = draw(res, paper=True)
+    out = net_paper.prepare(fig, FIG, FNAME, ("net_consent_rx_week",))
+    fig.savefig(out, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+
+
 def draw(res: pd.DataFrame, paper: bool):
     """Round 5 figure n24: (a) Z1 with band and leads, Z2 dashed; (b) VZ in both orderings."""
     z = res[res["block"] == "lpz"]
@@ -483,10 +547,16 @@ def draw(res: pd.DataFrame, paper: bool):
     vb = v[(v["ordering"] == "calls first") & (v["impulse"] == "g")
            & (v["response"] == "c")].sort_values("h")
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11, 4.3), sharex=True)
-    crit = stats.t.ppf(0.975, (a["g_clusters"] - 1).clip(lower=1))
-    ax1.fill_between(a["h"], a["est"] - crit * a["se"], a["est"] + crit * a["se"],
-                     color="#0072B2", alpha=0.18, lw=0,
-                     label="95 percent band, clustered by receiver")
+    bd = res[(res["block"] == "lpz_band") & res["spec"].isin(["Z1", "Z1L"])].sort_values("h")
+    if len(bd):                                  # R2: bootstrap band (bootstrap-only rule)
+        assert list(bd["h"]) == list(a["h"]), "band horizons differ from the estimates"
+        ax1.fill_between(bd["h"], bd["lo"], bd["hi"], color="#0072B2", alpha=0.18, lw=0,
+                         label="95 percent bootstrap band")
+    else:                                        # older outputs without the band rows
+        crit = stats.t.ppf(0.975, (a["g_clusters"] - 1).clip(lower=1))
+        ax1.fill_between(a["h"], a["est"] - crit * a["se"], a["est"] + crit * a["se"],
+                         color="#0072B2", alpha=0.18, lw=0,
+                         label="95 percent band, clustered by receiver")
     ax1.plot(a["h"], a["est"], color="#0072B2", marker="o", ms=3, lw=1.4,
              label="All receivers")
     ax1.plot(a2["h"], a2["est"], color="#D55E00", lw=1.4, ls="--",
@@ -514,39 +584,43 @@ def draw(res: pd.DataFrame, paper: bool):
     return fig
 
 
+COLS = ["block", "spec", "variant", "fe", "outcome", "ordering", "impulse", "response",
+        "h", "est", "se", "p_cluster", "p_boot", "p_boot_one", "lo", "hi", "n_obs", "n_rx",
+        "g_clusters", "descriptive_only", "note"]
+SORT = ["block", "spec", "variant", "fe", "ordering", "impulse", "response", "h"]
+
+
 def main() -> None:
     _setup_logging()
     assert net_asof.NET_ASOF == PAPER_END, f"paper sample expected, got {net_asof.NET_ASOF}"
+    if "--band-only" in sys.argv:
+        # R2: add the bootstrap band to the STORED results and redraw n24; the keys file
+        # and every other row are left as they are
+        p = panel()
+        res = pd.read_parquet(PROC / "net_consent_paper.parquet")
+        res = res[res["block"] != "lpz_band"]
+        res = pd.concat([res, pd.DataFrame(band_rows(p))], ignore_index=True)
+        res = res.reindex(columns=COLS)
+        _check_band(res)
+        atomic_write_outputs(res, PROC, "net_consent_paper", SORT, log)
+        save_figures(res)
+        log.info("net_consent_paper: %d rows (band added); figures %s redrawn", len(res), FNAME)
+        return
     p = panel()
     log.info("paper sample: %d receiver-weeks, %d receivers, to %s; no-creation receivers %d",
              len(p), p["org_id"].nunique(), p["date"].max(),
              int(p.drop_duplicates("org_id")["flag_no_creation_rx"].sum()))
     vr, fv, meta = var_rows()
     r5, fv5, meta5, dv5 = round5(p)
-    res = pd.DataFrame(lp_rows(p) + stock_rows(p) + vr + r5)
-    cols = ["block", "spec", "variant", "fe", "outcome", "ordering", "impulse", "response",
-            "h", "est", "se", "p_cluster", "p_boot", "p_boot_one", "lo", "hi", "n_obs", "n_rx",
-            "g_clusters", "descriptive_only", "note"]
-    res = res.reindex(columns=cols)
+    res = pd.DataFrame(lp_rows(p) + stock_rows(p) + vr + r5 + band_rows(p))
+    res = res.reindex(columns=COLS)
     assert res.loc[res["descriptive_only"] == 1, ["p_cluster", "p_boot"]].isna().all().all()
+    _check_band(res)
     kd = pd.DataFrame(keys(res, p, fv, meta) + keys5(res, p, fv5, meta5, dv5))
     assert not kd["key"].duplicated().any() and kd["value"].notna().all(), "bad key set"
-    atomic_write_outputs(res, PROC, "net_consent_paper",
-                         ["block", "spec", "variant", "fe", "ordering", "impulse",
-                          "response", "h"], log)
+    atomic_write_outputs(res, PROC, "net_consent_paper", SORT, log)
     atomic_write_outputs(kd, PROC, "net_consent_paper_keys", ["key"], log)
-    FIG.mkdir(parents=True, exist_ok=True)
-    fig = draw(res, paper=False)
-    fig.savefig(FIG / FNAME, dpi=150, bbox_inches="tight")
-    plt.close(fig)
-    net_paper.set_paper(True, "net_14_consent_paper.py")
-    rx = pd.read_parquet(PROC / "net_consent_rx_week.parquet")
-    rx["date"] = pd.to_datetime(rx["date"]).dt.strftime("%Y-%m-%d")
-    net_paper.seen(rx[rx["date"] <= PAPER_END], "net_consent_rx_week")
-    fig = draw(res, paper=True)
-    out = net_paper.prepare(fig, FIG, FNAME, ("net_consent_rx_week",))
-    fig.savefig(out, dpi=150, bbox_inches="tight")
-    plt.close(fig)
+    save_figures(res)
     log.info("net_consent_paper: %d rows; %d keys; figures %s (report, paper)", len(res),
              len(kd), FNAME)
 

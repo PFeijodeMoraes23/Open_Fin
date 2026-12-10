@@ -140,6 +140,17 @@ KNOWN_TABLES: dict[str, tuple[str, str]] = {
         ("quarter × side × class scheme × class", "net_5_attributes.py"),
     "net_pi_institutions": ("window × org × side", "net_5_attributes.py"),
     "net_pi_summary": ("metric × window", "net_5_attributes.py"),
+    # D4 (handoff 2026-12-05): exploratory demand-for-information panels
+    "net_demand_mix": ("spec × term × group × category",
+                       "net_17_demand_mix.py"),
+    "net_demand_cost": ("spec × term", "net_18_demand_cost.py"),
+    "net_demand_limits": ("part × spec × outcome × term × size bin × block",
+                          "net_19_demand_limits.py"),
+    # Round 3 (handoff 2026-12-08): exploratory panels E2 to E4
+    "net_demand_taxonomy": ("classification × class × measure × type",
+                            "net_20_demand_taxonomy.py"),
+    "net_demand_kinds": ("part × kind × group × horizon", "net_21_demand_kinds.py"),
+    "net_demand_exposure": ("spec × term", "net_22_demand_exposure.py"),
 }
 # Non net_* inputs read for fallbacks / the layers section.
 EXTRA_TABLES = ["of_pair_week", "of_pair_totals", "of_pair_api_mix",
@@ -508,7 +519,10 @@ def sty_n(n, d: int = 3) -> str:
 TABLE_FLOAT = {"net_core_members": "H", "net_global_transactional": "H",
                "net_gravity_panel": "H", "net_gravity_universe": "H",
                "net_gravity_volume": "H", "net_meso_quarter": "H",
-               "net_funnel_growth": "htpb"}
+               "net_funnel_growth": "htpb",
+               # T5 of handoff 2026-12-05 (2026-12-07): main-text tables of the restructured
+               # paper; their producers (net_17, net_18) leave "float" out of the layout
+               "net_demand_cost": "H", "net_demand_mix": "H"}
 
 
 def _tex_float(name: str, layout: dict | None) -> str:
@@ -519,15 +533,52 @@ def _note_tex(note: str) -> str:
     """Escape a table note, turning each ``[[ref:label]]`` marker into
     ``Table~\\ref{label}`` (Part T: later outcome tables point to the first one's note)
     and each ``[[math:x]]`` marker into inline math ``$x$`` (round 4: the horizon $h$).
-    A note without markers is escaped exactly as before."""
-    parts = re.split(r"\[\[(ref|math):([A-Za-z0-9_:]+)\]\]", note)
+    A note without markers is escaped exactly as before.
+
+    R1 (Pedro, 2026-12-01: "all table citations should be through BIB"): ``[[cite:key]]``
+    becomes ``\\textcite{key}`` and ``[[pcite:key]]`` ``\\parencite{key}``; the key must
+    exist in References.bib (checked in write_tex_tables). A plain author-year citation in
+    a fragment is refused there.
+
+    T1 (handoff 2026-12-05, section 9): a math body may also hold a backslash and braces,
+    so that ``[[math:-\\log\\sigma_{it}]]`` gives ``$-\\log\\sigma_{it}$``; every marker
+    that parsed before parses the same way."""
+    parts = re.split(r"\[\[(ref|math|cite|pcite):([A-Za-z0-9_:\-\\{}]+)\]\]", note)
     out = []
     for i in range(0, len(parts), 3):
         out.append(_tex_escape(parts[i]))
         if i + 2 < len(parts):
             kind, body = parts[i + 1], parts[i + 2]
-            out.append(f"Table~\\ref{{{body}}}" if kind == "ref" else f"${body}$")
+            out.append({"ref": f"Table~\\ref{{{body}}}", "math": f"${body}$",
+                        "cite": f"\\textcite{{{body}}}",
+                        "pcite": f"\\parencite{{{body}}}"}[kind])
     return "".join(out)
+
+
+# R1: an author-year citation written as text ("Kline and Santos (2012)", "Smith et al.
+# 2008"). Fragments must cite through the bibliography instead.
+PLAIN_CITE = re.compile(
+    r"\b[A-Z][A-Za-z'\-]+(?:(?:,\s+[A-Z][A-Za-z'\-]+)*,?\s+(?:and|&)\s+(?:von\s+|van\s+|de\s+)?"
+    r"[A-Z][A-Za-z'\-]+|\s+et\s+al\.?)?,?\s+\((?:19|20)\d{2}[a-z]?\)"
+    r"|\bet\s+al\.?,?\s+\(?(?:19|20)\d{2}")
+
+
+def _bib_keys() -> set[str]:
+    """Entry keys of References.bib (two levels above the paper, as V_Main.tex says)."""
+    bib = OUT_DIR.parent.parent / "References.bib"
+    if not bib.exists():
+        return set()
+    return set(re.findall(r"^@\w+\{([^,\s]+),", bib.read_text(encoding="utf-8"), re.M))
+
+
+def _check_citations(name: str, text: str, keys: set[str]) -> None:
+    """R1 rule: no plain author-year citation, and every cite key resolves."""
+    hit = PLAIN_CITE.search(re.sub(r"\\(?:text|paren)cite\{[^}]*\}", "", text))
+    if hit:
+        raise ValueError(f"{name}: plain-text citation {hit.group(0)!r}; use [[cite:key]]")
+    for k in re.findall(r"\\(?:text|paren)cite\{([^}]*)\}", text):
+        if keys and k not in keys:
+            raise KeyError(f"{name}: citation key {k!r} not in References.bib")
 
 
 def _tex_size(layout: dict | None) -> str:
@@ -554,6 +605,9 @@ def write_tex_tables(out_dir: Path) -> int:
     if not TEX_TABLES:
         return 0
     out_dir.mkdir(parents=True, exist_ok=True)
+    bib_keys = _bib_keys()
+    if not bib_keys:
+        log.warning("References.bib not found: citation keys in table notes are not checked")
     for name, caption, df, note, layout in TEX_TABLES:
         ncol = len(df.columns)
         align = "l" + "r" * (ncol - 1)
@@ -586,6 +640,7 @@ def write_tex_tables(out_dir: Path) -> int:
         if layout and layout.get("landscape"):
             pre, _, rest = tex.partition("\\begin{table}")
             tex = f"{pre}\\begin{{landscape}}\n\\begin{{table}}{rest}\\end{{landscape}}\n"
+        _check_citations(name, tex, bib_keys)            # R1: citations go through the bib
         (out_dir / f"{name}.tex").write_text(tex, encoding="utf-8")
     log.info("wrote %d LaTeX table fragment(s) -> %s", len(TEX_TABLES), out_dir)
     return len(TEX_TABLES)
@@ -2816,11 +2871,12 @@ def sec6_meso(T: dict, name_map: dict) -> str:
 
 
 MESO_QUARTER_NOTE = (
-    "The core is fitted each quarter with the core and periphery model of Borgatti and "
-    "Everett (2000) on the symmetrized binary graph of the links observed in the quarter. "
+    "The core is fitted each quarter with the core and periphery model of "
+    "[[cite:borgatti2000models]] on the symmetrized binary graph of the links observed in the quarter. "
     "Fit correlation is the correlation between the adjacency and the ideal core and "
-    "periphery pattern. Error share is the share of violations of ideal tiering of Craig "
-    "and von Peter (2014) on the directed graph. NODF is the nestedness metric based on "
+    "periphery pattern. Error share is the share of violations of ideal tiering of "
+    "[[cite:craig2014interbank]] on the directed graph. NODF is the nestedness metric "
+    "[[pcite:almeidaneto2008consistent]] based on "
     "overlap and decreasing fill, from 0 to 100. Core-to-core volume is the share of "
     "adjusted volume on links between two core members. The last row fits the same model "
     "to the links observed in all weeks.")
@@ -3698,7 +3754,7 @@ def _register_sample_summary(ew: pd.DataFrame, tcol: str | None, rcol: str | Non
         "pair-week. A continuous pair is active in more than two weeks and in at least 95 "
         "percent of the weeks between its first and last appearance, and continuity "
         "shares are over pairs of distinct institutions. Raw calls count successful and "
-        "failed application programming interface (API) requests together.",
+        "failed application programming interface (API) calls together.",
         {**SAMPLE_SUMMARY_LAYOUT,
          "header": {PHASE_LABEL[ph]: "" for ph in net_paper.PAPER_PHASES}})
 
@@ -4887,7 +4943,8 @@ GRAV_EXTENSIVE_NOTE = (   # T3 global style, 2026-12-01
     "rostered TD receiver, excluding self pairs, and the outcome equals one if the pair "
     "ever appears in the bilateral panel. Rows report linear probability model (LPM) "
     "coefficients. Bootstrap p-values are the larger of the transmitter-clustered and the "
-    "receiver-clustered restricted wild cluster bootstrap values, with the null imposed "
+    "receiver-clustered restricted wild cluster bootstrap values "
+    "[[pcite:cameron2008bootstrap]], with the null imposed "
     "and 999 draws. Stars mark bootstrap p-values below 0.10, 0.05 and 0.01. Support "
     "counts dyads equal to one on a binary covariate, SD marks a covariate measured in "
     "standard deviations, and under fixed effects (FE) only dyad covariates are "
@@ -5046,13 +5103,15 @@ PI_STRUCTURE_LAYOUT = {"width": "1.9cm", "landscape": True,
                        "header": {"Reciprocity (binary)": "Reciprocity, by count",
                                   "Reciprocity (weighted)": "Reciprocity, by volume"}}
 GRAV_VOLUME_NOTE = (   # T3 global style, 2026-12-01
-    "Panels A to C are Poisson pseudo-maximum-likelihood (PPML) estimates over the full "
+    "Panels A to C are Poisson pseudo-maximum-likelihood (PPML) estimates "
+    "[[pcite:silva2006log]] over the full "
     "dyad grid, zeros included, of all-time call volume in millions, and coefficients are "
     "semi-elasticities of expected volume. The adjusted-volume panels drop the dyads of "
     "transmitters with zero adjusted volume in every week, and the raw-volume panel keeps "
     "every dyad. Panel D is ordinary least squares (OLS) on log volume over realized "
-    "ties. Bootstrap p-values come from the wild score bootstrap of Kline and Santos "
-    "(2012) for PPML and the restricted wild cluster bootstrap for OLS, with the null "
+    "ties. Bootstrap p-values come from the wild score bootstrap of "
+    "[[cite:klinesantos2012]] for PPML and the restricted wild cluster bootstrap "
+    "[[pcite:cameron2008bootstrap]] for OLS, with the null "
     "imposed and 999 draws, and are the larger of the transmitter-clustered and the "
     "receiver-clustered values. Stars mark bootstrap p-values below 0.10, 0.05 and 0.01. "
     "Observations count the dyads of each panel, FE denotes fixed effects, and SD marks "
@@ -5079,21 +5138,24 @@ CORE_MEMBERS_NOTE = (   # Parts R and T: panels, millions, three sentences
     "received and transmitted in June 2026, in millions, and <0.1 marks fewer than "
     "50,000 calls. Self pairs are excluded.")
 GRAV_PANEL_NOTE = (   # T3 global style, 2026-12-01
-    "Panels A to C are linear discrete-time hazards of a first link on the dyad-quarters "
+    "Panels A to C are linear discrete-time hazards [[pcite:allison1982discrete]] of a "
+    "first link on the dyad-quarters "
     "at risk, 2023Q1 to 2026Q2, and Panel C drops the dyads already active in 2023Q1. "
-    "Panel D is a Poisson pseudo-maximum-likelihood (PPML) model of quarterly adjusted "
-    "volume. Bootstrap p-values come from the restricted wild cluster bootstrap in Panels "
-    "A to C and the wild score bootstrap of Kline and Santos (2012) in Panel D, with the "
+    "Panel D is a Poisson pseudo-maximum-likelihood (PPML) model [[pcite:silva2006log]] of "
+    "quarterly adjusted volume. Bootstrap p-values come from the restricted wild cluster "
+    "bootstrap [[pcite:cameron2008bootstrap]] in Panels "
+    "A to C and the wild score bootstrap of [[cite:klinesantos2012]] in Panel D, with the "
     "null imposed and 999 draws, and are the larger of the transmitter-clustered and the "
     "receiver-clustered values. Stars mark bootstrap p-values below 0.10, 0.05 and 0.01. "
     "Support and Observations count dyad-quarters, SD marks a covariate measured in "
     "standard deviations, and FE denotes fixed effects.")
 GRAV_REFLECT_NOTE = (
     "The specifications add an indicator for two institutions in the same Louvain "
-    "community. The partition is fitted to the realized links, so the indicator descends "
+    "community [[pcite:blondel2008fast]]. The partition is fitted to the realized links, so the indicator descends "
     "from the outcome and its coefficient does not measure a driver of link formation. "
     "Panel A is the linear probability model (LPM) with transmitter and receiver fixed "
-    "effects (FE) on dyads, and Panel B is the entry hazard on dyad-quarters. Standard "
+    "effects (FE) on dyads, and Panel B is the linear discrete-time entry hazard "
+    "[[pcite:allison1982discrete]] on dyad-quarters. Standard "
     "errors (SE) are two-way clustered on transmitter and receiver, and one-way errors are "
     "shown for comparison. No bootstrap was run for these specifications. SD marks a covariate measured in standard deviations.")
 GRAV_NODEFIT_NOTE = (
@@ -5112,7 +5174,8 @@ GLOBAL_NOTE = (
     "call volume. GWCC and GSCC are the giant weakly and strongly connected components. "
     "HHI is the Herfindahl-Hirschman index of volume shares on the zero to one scale. CR4 "
     "and CR8 are the combined shares of the four and eight largest institutions, in "
-    "percent.")
+    "percent."
+    " Reciprocity by volume is the weighted reciprocity of [[cite:squartini2013reciprocity]], and weighted clustering is the directed clustering coefficient of [[cite:fagiolo2007clustering]].")
 # Part P: the paper's single TD table of global measures, in the evolution quarters.
 GLOBAL_TD_QUARTERS = ("2024Q2", "2025Q2", "2026Q2")
 GLOBAL_TD_NOTE = (
@@ -5122,12 +5185,14 @@ GLOBAL_TD_NOTE = (
     "Weighted measures use adjusted call volume. GWCC and GSCC are the giant weakly and "
     "strongly connected components. HHI is the Herfindahl-Hirschman index of volume "
     "shares on the zero to one scale. CR4 and CR8 are the combined shares of the four "
-    "and eight largest institutions, in percent.")
+    "and eight largest institutions, in percent."
+    " Reciprocity by volume is the weighted reciprocity of [[cite:squartini2013reciprocity]], and weighted clustering is the directed clustering coefficient of [[cite:fagiolo2007clustering]].")
 GLOBAL_EVOLUTION_NOTE = (
     "Each measure is computed on the weekly graph and averaged over the weeks of the "
     "quarter. Edges are directed and exclude self pairs. Weighted measures use adjusted "
     "call volume. HHI is the Herfindahl-Hirschman index of volume shares on the zero to "
-    "one scale.")
+    "one scale."
+    " Reciprocity by volume is the weighted reciprocity of [[cite:squartini2013reciprocity]], and weighted clustering is the directed clustering coefficient of [[cite:fagiolo2007clustering]].")
 FUNNEL_GROWTH_NOTE = (
     "The funnel columns are quarterly means of the dashboard's weekly national conversion "
     "rates, consents over consent intents, at receivers and at transmitters. Institutions "
@@ -5154,14 +5219,17 @@ PI_COMPOSITION_NOTE = (
 PI_STRUCTURE_NOTE = (
     "Measures are computed on the union graph of each quarter of the payment initiation "
     "(PI) layer, so their levels are not comparable with the weekly means of the global "
-    "measures table. Reciprocity is the share of directed links that are returned, by "
-    "count and by volume. HHI reception is the Herfindahl-Hirschman index (HHI) of inflow "
+    "measures table. Reciprocity by count is the share of directed links that are "
+    "returned, and reciprocity by volume is the weighted measure of "
+    "[[cite:squartini2013reciprocity]]. HHI reception is the Herfindahl-Hirschman index (HHI) of inflow "
     "shares, on the zero to one scale. Core size and the core's share of volume come from "
-    "the core and periphery fit. NODF is the nestedness metric based on overlap and "
-    "decreasing fill, from 0 to 100.")
+    "the core and periphery fit. NODF is the nestedness metric "
+    "[[pcite:almeidaneto2008consistent]] based on overlap and decreasing fill, from 0 to "
+    "100.")
 PI_GRAVITY_NOTE = (
     "The unit is a directed dyad. PI is payment initiation and TD is transactional data. "
-    "LPM is the linear probability model, PPML is Poisson pseudo-maximum-likelihood, and "
+    "LPM is the linear probability model, PPML is Poisson pseudo-maximum-likelihood "
+    "[[pcite:silva2006log]], and "
     "FE denotes fixed effects. Standard errors (SE) are two-way clustered on transmitter "
     "and receiver, and one-way errors are shown for comparison. Bootstrap p-values are "
     "reported for the TD linear probability model only, so the column is blank for PI by "
@@ -5177,11 +5245,12 @@ _OUTCOME_COMMON = (
     "conglomerate's own position one quarter earlier. All specifications include "
     "conglomerate and quarter fixed effects. {outcome} Standard errors (SE) are "
     "clustered on the conglomerate, and bootstrap p-values come from a restricted wild "
-    "cluster bootstrap with 999 replications. Exposed counts conglomerates with positive "
+    "cluster bootstrap [[pcite:cameron2008bootstrap]] with 999 replications. Exposed "
+    "counts conglomerates with positive "
     "exposure. With variation counts those that contribute a contrast before and after "
     "the cutoff. Top-1 share is the largest conglomerate's share of the residualized "
-    "variation of the regressor. G* is the effective number of clusters of Carter, "
-    "Schnepel and Steigerwald (2017). The estimates are exploratory and are not effects.")
+    "variation of the regressor. G* is the effective number of clusters of "
+    "[[cite:carter2017asymptotic]]. The estimates are exploratory and are not effects.")
 _OUT_DEP = ("Coefficients are in log points of deposits per standard deviation of "
             "exposure.")
 _OUT_SPREAD = ("Coefficients are in percentage points (pp) of the spread per standard "
@@ -5201,10 +5270,10 @@ GLOBAL_LABELS = {
     "Active nodes": "Active institutions",
     "Directed edges (self-loops excl.)": "Directed edges",
     "Reciprocity (binary)": "Reciprocity, by count",
-    "Reciprocity (weighted, Squartini)": "Reciprocity, by volume (Squartini)",
+    "Reciprocity (weighted, Squartini)": "Reciprocity, by volume",
     "GWCC node share": "Share of institutions in the GWCC",
     "GSCC node share": "Share of institutions in the GSCC",
-    "Avg clustering (weighted, Fagiolo)": "Average clustering, weighted (Fagiolo)",
+    "Avg clustering (weighted, Fagiolo)": "Average clustering, weighted",
     "Degree assortativity (out→in)": "Degree assortativity, out to in",
     "HHI transmission (adj)": "HHI, transmission",
     "HHI reception (adj)": "HHI, reception",
@@ -5343,8 +5412,11 @@ def _grav_table(res: pd.DataFrame | None,
 
 def _grav_with_boot(res: pd.DataFrame | None) -> pd.DataFrame | None:
     """net_gravity_results with the bootstrap p-values of net_7c_gravity_boot.py filled
-    in (T3, 2026-12-01). Where net_7 already bootstrapped a cell the two agree exactly
-    (net_7c asserts it), so only the cells that had none change."""
+    in (T3, 2026-12-01). net_7c's value replaces net_7's in every cell it covers. Since
+    the B1 fix of 2026-12-07 the two differ where net_7 bootstrapped (24 cells): net_7's
+    stored values predate the fix and net_7c's are re-projected. Every section that prints
+    or registers a gravity p-value must read it through this function, or the key
+    registry sees two values for one key."""
     boot = load_table("net_gravity_boot")
     if res is None or boot is None or not len(boot):
         return res
@@ -5544,11 +5616,12 @@ def _grav_overlap_block(T: dict) -> None:
         f"The sample is the {int(bank.sum())} dyads between brick-and-mortar commercial "
         "banks, and both overlap measures are standardized on it (SD marks a covariate "
         "measured in standard deviations). LPM is the linear probability model, PPML is "
-        "Poisson pseudo-maximum-likelihood, and FE denotes transmitter (Tx) and receiver "
-        "(Rx) fixed effects. Standard errors in parentheses are two-way clustered on "
-        "transmitter and receiver, a dagger marks a one-way error where the two-way "
-        "estimate is degenerate, and brackets report restricted wild cluster bootstrap "
-        "p-values, the larger of the transmitter- and receiver-clustered values. PPML "
+        "Poisson pseudo-maximum-likelihood [[pcite:silva2006log]], and FE denotes "
+        "transmitter (Tx) and receiver (Rx) fixed effects. Standard errors in parentheses "
+        "are two-way clustered on transmitter and receiver, a dagger marks a one-way error "
+        "where the two-way estimate is degenerate, and brackets report p-values from a "
+        "restricted wild cluster bootstrap [[pcite:cameron2008bootstrap]], the larger of "
+        "the transmitter- and receiver-clustered values. PPML "
         "rows carry no bootstrap and show a dash for a covariate that the fixed effects "
         "separate.")
     register_tex(pd.DataFrame(rows), "net_gravity_overlap",
@@ -7361,6 +7434,10 @@ def _pi_gravity(T: dict) -> list[str]:
     res = T.get("net_gravity_results")
     if res is not None and not len(res):
         res = None
+    # B1 (2026-12-07): the TD rows below register the same net.grav.* keys as section 11, so
+    # they must read the same bootstrap p-values (net_7c's), or the key registry raises on
+    # the second registration of a key with a different value
+    res = _grav_with_boot(res)
     # NB the spec labels carry no pipe: `md_table_fixed` renders one row per dict and a
     # literal "|" inside a cell splits it into an extra column, silently shifting every
     # value one place right in the rendered table only.
@@ -8012,13 +8089,15 @@ TRAPS: list[tuple[str, str | Callable[[dict], str]]] = [
 
 
 CONSENT_RESPONSE_NOTE = (       # round 5 with the 13.1 / 13.2 amendments
-    "Panel A regresses the change in log data calls from the week before the shock to "
+    "Panel A reports local projections [[pcite:jorda2005estimation]] of the change in log "
+    "data calls from the week before the shock to "
     "[[math:h]] weeks after on the log of a receiver's implied new consents, with an indicator "
     "for weeks without new consents. Panel B uses only weeks with new consents in the current "
     "and four previous weeks, and the reverse projection regresses log new consents on the "
-    "growth of log data calls. Brackets give restricted wild "
-    "cluster bootstrap [[math:p]]-values by receiver, or 95 percent bootstrap bands for the "
-    "VAR. Stars mark bootstrap [[math:p]]-values below 0.10, 0.05 and 0.01. Observations and "
+    "growth of log data calls. Brackets give [[math:p]]-values from a restricted wild "
+    "cluster bootstrap by receiver [[pcite:cameron2008bootstrap]], or 95 percent bootstrap "
+    "bands for the panel vector autoregression (VAR) [[pcite:holtz1988estimating]]. Stars "
+    "mark bootstrap [[math:p]]-values below 0.10, 0.05 and 0.01. Observations and "
     "receivers refer to the first row of each panel. Source: Open Finance Brasil dashboard, "
     "author's calculations.")
 CONSENT_STOCK_NOTE = (
@@ -8028,8 +8107,9 @@ CONSENT_STOCK_NOTE = (
     "own. Account data and card data use week effects. Brackets give bootstrap "
     "[[math:p]]-values for a zero "
     "elasticity and braces for an elasticity of one, from a restricted wild cluster bootstrap "
-    "by receiver and, for the national series, a moving block bootstrap of weekly "
-    "observations. Stars mark bootstrap "
+    "by receiver [[pcite:cameron2008bootstrap]] and, for the national series, a moving "
+    "block bootstrap of weekly observations [[pcite:kunsch1989jackknife]]. Stars mark "
+    "bootstrap "
     "[[math:p]]-values below 0.10, 0.05 and 0.01. Cells with fewer than 20 receivers carry no "
     "test. Observations and receivers refer to the first row. Source: Open Finance Brasil "
     "dashboard, "
@@ -8037,7 +8117,7 @@ CONSENT_STOCK_NOTE = (
 CONSENT_FIG_CAP = (
     "Consents and data calls on the paper sample (weeks to 2026-06-26). (a) Response of log "
     "data calls to log implied new consents, with an indicator for weeks without consents: "
-    "all receivers with the 95 percent band clustered by receiver (leads -4 to -1, base t-5), "
+    "all receivers with a 95 percent restricted wild cluster bootstrap band (leads -4 to -1, base t-5), "
     "and receivers with their own intents (dashed). (b) Weeks with new consents in the "
     "current and four previous weeks: panel VAR(4) of (log new consents, growth of log data "
     "calls), response of log data calls to a consent shock with consents first and of log "
@@ -8525,6 +8605,32 @@ def _register_td_keys(T: dict) -> None:
                             "count", "derived: net_node_attrs, TD-active")
 
 
+def _register_demand_keys(T: dict) -> None:
+    """D4 (handoff 2026-12-05, demand for information): the net.demand.td.* keys of the
+    three exploratory analyses, paper sample (NET_ASOF), transactional data. Each producer
+    writes its keys as (key, value, kind, source): net_17_demand_mix (D1, information mix
+    by receiver), net_18_demand_cost (D2, calls and the effective cost of a call),
+    net_19_demand_limits (D3, do the limits bind). Registered for the reply; no report
+    or paper text uses them until Pedro decides."""
+    n = 0
+    for name in DEMAND_KEY_FILES:
+        f = PROC / f"{name}.parquet"
+        if not f.exists():
+            log.warning("demand keys: %s missing — skipped (run %s)", f.name,
+                        KNOWN_TABLES.get(name.removesuffix("_keys"), ("", "?"))[1])
+            continue
+        for r in pd.read_parquet(f).itertuples(index=False):
+            register_number(r.key, int(round(r.value)) if r.kind == "count"
+                            else float(r.value), r.kind, r.source)
+            n += 1
+    log.info("demand keys: %d registered", n)
+
+
+DEMAND_KEY_FILES = ("net_demand_mix_keys", "net_demand_cost_keys", "net_demand_limits_keys",
+                    "net_demand_taxonomy_keys", "net_demand_kinds_keys",
+                    "net_demand_exposure_keys")      # E2 to E4, handoff 2026-12-08
+
+
 def _register_top100(T: dict) -> None:
     """A3: the top-100 pair share the method prose types ("over 90%"), computed with
     net_1_quality's rule: all pairs of of_pair_totals, both phases, self pairs in."""
@@ -8548,6 +8654,7 @@ def sec13_methods(T: dict) -> str:
     _register_td_keys(T)
     _register_margins(T)
     _register_consent_keys(T)
+    _register_demand_keys(T)
     _ofc = _register_of_contrast(T)
     _ofc_txt = (f"{_ofc[1]} of the {_ofc[0]}" if _ofc else "most of the")
     items = [
