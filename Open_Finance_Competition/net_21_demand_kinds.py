@@ -316,7 +316,7 @@ def table(res: pd.DataFrame) -> pd.DataFrame:
 NOTE = (
     "Each endpoint of the transactional-data APIs is classified by its label: current data "
     "are balances, limits, recent transactions, card bills and loan payments and "
-    "installments; history is the full transaction record; static data are every other "
+    "installments. History is the full transaction record. Static data are every other "
     "data endpoint, such as identification, account lists and contract terms. Panel A gives "
     "each kind's share of data calls over the paper sample and its first and last four "
     "quarters. Panel B reports local projections [[pcite:jorda2005estimation]] of the log "
@@ -365,6 +365,8 @@ def keys(res: pd.DataFrame) -> list[dict]:
         elif r.part == "E3d_level" and r.group == "q_new":     # Section 8: q_new, not xi
             add(f"first.{r.kind}.q_new", r.b)
             add(f"first.{r.kind}.p_boot", r.p_boot)
+        elif r.part == "E3d_level" and r.group == "q_mean":    # F1
+            add(f"first.{r.kind}.q_mean", r.b)
         elif r.part == "E3d_level" and r.group == "share_first":
             add(f"first.{r.kind}.share_first", r.b, "share")
     return out

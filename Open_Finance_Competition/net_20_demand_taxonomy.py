@@ -220,7 +220,7 @@ def table(res: pd.DataFrame) -> pd.DataFrame:
 NOTE = (
     "Receivers with data calls from 2025Q3 to 2026Q2. Digital and brick-and-mortar "
     "institutions follow the registry's classification, and large institutions are those "
-    "in prudential segments S1 and S2; receivers without either are unclassified. Panel A "
+    "in prudential segments S1 and S2. Receivers without either are unclassified. Panel A "
     "gives the number of receivers, their share of all receivers' data calls, the median "
     "share of each type of data in a receiver's data calls, the median depth, monthly data "
     "calls per implied consent among receivers that open their own consent intents, and "
@@ -229,7 +229,7 @@ NOTE = (
     "unreliable. Panel B reports Poisson pseudo-maximum-likelihood estimates "
     "[[pcite:silva2006log]] of calls by pair, type of data and quarter over the paper "
     "sample, with pair-by-quarter and transmitter-by-type-by-quarter effects and the class "
-    "indicators interacted with the type, accounts as the base; unclassified receivers are "
+    "indicators interacted with the type, accounts as the base. Unclassified receivers are "
     "left out. Brackets give bootstrap [[math:p]]-values from a score wild bootstrap with "
     "receivers as clusters [[pcite:klinesantos2012]]. Stars mark bootstrap "
     "[[math:p]]-values below 0.10, 0.05 and 0.01. Source: Open Finance Brasil dashboard, "
@@ -244,6 +244,7 @@ def keys(res: pd.DataFrame) -> list[dict]:
             out.append({"key": f"net.demand.td.tax.{k}", "value": float(v), "kind": kind,
                         "source": SOURCE})
     names = {"m1_receivers": ("n_rx", "count"), "m2_vol_share": ("vol_share", "share"),
+             "m3_breadth_median": ("breadth_median", "real"),
              "m5_depth_median": ("depth_median", "real"),
              "m7_current_share_median": ("current_share_median", "share")}
     for r in res.itertuples(index=False):
@@ -255,7 +256,8 @@ def keys(res: pd.DataFrame) -> list[dict]:
         elif r.classification == "K1xK2" and r.measure == "m4_mix_median" and \
                 r._1 != "unclassified":
             add(f"{r._1}.mix.{r.type}", r.value, "share")
-        elif r.classification == "K3" and r.measure in names:
+        elif r.classification == "K3" and r.measure in names and \
+                r.measure != "m3_breadth_median":            # F1: breadth for K1xK2 only
             nm, kind = names[r.measure]
             add(f"{r._1}.{nm}", r.value, kind)
         elif r.classification == "M4":
@@ -309,7 +311,10 @@ def main() -> None:
     d17.write_keys(keys(res), f"{NAME}_keys", log)
     t, head = table(res)
     d17.write_fragment(t, NAME, "Which institutions collect which data", NOTE,
-                       {"width": "1.6cm", "landscape": True,   # wide table: Pedro, Q-L
+                       {"width": "1.45cm", "landscape": True,   # wide table: Pedro, Q-L
+                        # F2: single-word headers keep their width, the row labels get the rest
+                        "flex": "Row", "widths": {"rx": "1.7cm", "investments": "1.9cm",
+                                                  "registration": "1.9cm"},
                         "header": {"Row": "", **head},
                         "rpad": "1.2em", "panels": [{"cols": ["Panel"],
                                                      "fmt": "\\textit{{Panel {letter}. "
