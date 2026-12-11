@@ -1053,11 +1053,25 @@ def _sanity(summary: pd.DataFrame, ov: pd.DataFrame, nm: pd.DataFrame,
 
 # Panels behind each figure, for the paper sidecar (net_paper.prepare).
 PAPER_PANELS = {
-    "n13_layer_volume_mix.png": ("net_layer_edges_week",),
+    "n13_layer_volume_mix.png": ("of_pair_api_week",),   # paper: types (2026-12-10)
     "n14_layer_overlap.png": ("net_layer_overlap",),
     "n15_layer_concentration.png": ("net_layer_summary", "net_layer_edges_week",
                                     "net_layer_dependency_alltime"),
 }
+
+
+def fig_types_paper() -> None:
+    """n13 under --paper (Appendix A.3, 2026-12-10): weekly raw calls by type of data
+    (net_17's grouping) and consent management, transactional data, self pairs out."""
+    import net_17_demand_mix as d17
+    import net_23_layer_types as n23
+    import matplotlib.dates as mdates
+    d = net_paper.cut(d17.load_pair_api(), "of_pair_api_week")
+    fig, ax = plt.subplots(figsize=(11, 5.0))
+    n23.draw_types(ax, d17.pair_week(d))
+    ax.xaxis.set_major_locator(mdates.MonthLocator(bymonth=(1, 7)))
+    ax.xaxis.set_major_formatter(mdates.DateFormatter("%Y-%m"))
+    _save(fig, "n13_layer_volume_mix.png")
 
 
 def _paper_figures() -> None:
@@ -1078,7 +1092,7 @@ def _paper_figures() -> None:
                          "net_layer_dependency_alltime")
     order = _cat_order(e["semantic_category"])
     colors = _cat_colors(order)
-    _guarded("n13_layer_volume_mix.png", fig_layer_volume_mix, e, order, colors)
+    _guarded("n13_layer_volume_mix.png", fig_types_paper)
     _guarded("n14_layer_overlap.png", fig_layer_overlap, overlap, order)
     _guarded("n15_layer_concentration.png", fig_layer_concentration, summary, e, dep,
              order, colors)

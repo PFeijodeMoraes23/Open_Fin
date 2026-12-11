@@ -2409,7 +2409,7 @@ REMOVAL_SUMMARY_NOTE = (   # Part T: four sentences
     "graph, and removing one deletes every edge it sends or receives. Volume at risk is "
     "the cumulative share of adjusted call volume on edges that touch a removed "
     "institution, and a dash marks that no depth halves volume. The area under the curve "
-    "(AUC) of the GWCC share is the mean share of surviving institutions in the giant "
+    "of the GWCC share is the mean share of surviving institutions in the giant "
     "weakly connected component (GWCC) across removal depths, and receivers hit counts "
     "surviving receivers left with less than half of their intact inflow. Random is the "
     "mean over 100 seeded random orders.")
@@ -2433,7 +2433,7 @@ REMOVAL_SUMMARY_LAYOUT = {
     "width": "1.55cm",
     "header": {"At risk, k=1": "$k=1$", "k=3": "$k=3$", "k=5": "$k=5$",
                "k to halve volume": "Removals to halve volume",
-               "AUC GWCC": "AUC of GWCC share",
+               "AUC GWCC": "Area under the GWCC curve",   # H6, 2026-12-10
                "Receivers hit at k=3": "Receivers hit at $k=3$"},
     "group": [("Volume at risk after $k$ removals", "At risk, k=1", "k=5")],
     "values": {"Ranked by": {STRATEGY_LABEL[s]: STRATEGY_PAPER_LABEL[s]
@@ -8628,7 +8628,8 @@ def _register_demand_keys(T: dict) -> None:
 
 DEMAND_KEY_FILES = ("net_demand_mix_keys", "net_demand_cost_keys", "net_demand_limits_keys",
                     "net_demand_taxonomy_keys", "net_demand_kinds_keys",
-                    "net_demand_exposure_keys")      # E2 to E4, handoff 2026-12-08
+                    "net_demand_exposure_keys",      # E2 to E4, handoff 2026-12-08
+                    "net_layer_types_keys")          # Appendix A.3, handoff 2026-12-10
 
 
 def _register_top100(T: dict) -> None:

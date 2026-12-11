@@ -133,6 +133,9 @@ FUNNEL_LABEL = {
     ("payment", "payments"): "PI payment funnel (single payments)",
     ("payment", "automatic-payments"): "PI payment funnel (automatic payments)",
 }
+# Paper legend (2026-12-10): plain wording, TD rates only
+FUNNEL_PAPER = {("consents", "receivers"): "Consents over consent intents, at receivers",
+                ("consents", "transmitters"): "Consents over consent intents, at transmitters"}
 
 log = logging.getLogger("net_quality")
 
@@ -703,13 +706,16 @@ def fig_coverage(pt: pd.DataFrame) -> None:
         x = pd.to_datetime(fills.index)
         net_paper.number("n1_quality_coverage.png",
                          f"net.fig.n1.pairs.{PH_ABBR[ph].lower()}", f"{fills.iloc[-1]:,}")
+        if ph not in net_paper.phases(BILATERAL):      # paper: TD only (2026-12-10)
+            continue
         ax.step(x, fills.values, where="post", color=PH_COLORS[ph], lw=2,
                 label=txt(f"{PH_ABBR[ph]} ({fills.iloc[-1]:,} pairs)", PAPER_PH[ph]))
     ax.set_title(txt("Cumulative realized pairs (fill curve)", "Cumulative realized pairs"))
     ax.set_xlabel("Week of the pair's first appearance")
     ax.set_ylabel(txt("Distinct transmitter→receiver pairs",
                       "Pairs of distinct institutions"))
-    ax.legend(fontsize=8, loc="upper left")
+    if not net_paper.is_paper():               # one curve in the paper: no legend
+        ax.legend(fontsize=8, loc="upper left")
     _date_axis(ax)
     _save(fig, "n1_quality_coverage.png", ("of_pair_totals",))
 
@@ -770,10 +776,13 @@ def fig_continuity(pt: pd.DataFrame, cov: pd.DataFrame) -> None:
 
 def fig_success(succ: pd.DataFrame, flags: pd.DataFrame) -> None:
     obs = succ[(~succ["succ_imputed"]) & (succ["role"] == "server")]
-    # All three phases under --paper too (Part K, Pedro 2026-11-20): exempt from
-    # net_paper.PAPER_PHASES, like n1_quality_coverage and n22_funnels.
-    phases = ["transactional-data", "payment-initiation", "open-data"]
-    fig, axes = plt.subplots(3, 1, figsize=(11, 7.6), sharex=True)
+    # Under --paper, transactional data only (Pedro 2026-12-10, "only the TD matters for
+    # the paper"); this ends the Part K exemption for n1, n3 and n22.
+    phases = net_paper.phases(["transactional-data", "payment-initiation", "open-data"])
+    fig, axes = plt.subplots(len(phases), 1,
+                             figsize=(11, 7.6 if len(phases) > 1 else 4.2),
+                             sharex=True, squeeze=False)
+    axes = axes[:, 0]
     for ax, ph in zip(axes, phases):
         g = obs[obs["phase"] == ph]
         nat = (g.groupby("date")[["n_200", "n_500"]].sum().sort_index())
@@ -798,8 +807,13 @@ def fig_success(succ: pd.DataFrame, flags: pd.DataFrame) -> None:
         name = f"{PH_ABBR[ph]} (open-data)" if ph == "open-data" else PH_ABBR[ph]
         letter = "abc"[phases.index(ph)]
         ax.set_title(txt(f"{name} — weekly success share (server role)",
-                         f"({letter}) {PAPER_PH.get(ph, name)}"), fontsize=10)
-        ax.legend(fontsize=7, loc="lower left", framealpha=0.9)
+                         f"({letter}) {PAPER_PH.get(ph, name)}" if len(phases) > 1
+                         else ""), fontsize=10)
+        if len(phases) > 1:
+            ax.legend(fontsize=7, loc="lower left", framealpha=0.9)
+        else:                                  # one panel: legend above, off the data
+            ax.legend(fontsize=8, loc="lower center", bbox_to_anchor=(0.5, 1.01),
+                      ncol=3, frameon=False)
     axes[-1].set_xlabel("Week")
     _date_axis(axes[-1])
     fig.suptitle("HTTP success share: national line, p10 org band, failure rug", y=1.0)
@@ -832,6 +846,27 @@ def fig_semantic(sem: pd.DataFrame, flags: pd.DataFrame) -> None:
     _save(fig, "n4_quality_semantic_mix.png", ("of_org_endpoint_week",))
 
 
+def fig_semantic_paper(tensor: pd.DataFrame, flags: pd.DataFrame) -> None:
+    """n4 under --paper (Appendix A.3, 2026-12-10): national weekly calls by kind of data
+    (net_21's of_endpoint_kind.csv) and consent management, stacked; flagged weeks
+    hatched as in the report version."""
+    import net_23_layer_types as n23
+    kinds = pd.read_csv(REF / "of_endpoint_kind.csv",
+                        encoding="utf-8")
+    fig, ax = plt.subplots(figsize=(11, 5.0))
+    n23.draw_kinds(ax, tensor, kinds)
+    bad = sorted(set(flags.loc[(flags["flag"] == "endpoint_tensor_incomplete")
+                               & (flags["phase"] == "transactional-data"), "date"]))
+    for i, d in enumerate(bad):
+        dd = pd.Timestamp(d)
+        ax.axvspan(dd - pd.Timedelta(days=3.5), dd + pd.Timedelta(days=3.5),
+                   facecolor="none", edgecolor="0.25", hatch="///", lw=0.7, zorder=5,
+                   label="Endpoint breakdown incomplete" if i == 0 else None)
+    n23.legend(ax, 4)
+    _date_axis(ax)
+    _save(fig, "n4_quality_semantic_mix.png", ("of_org_endpoint_week",))
+
+
 def fig_funnels(fw: pd.DataFrame, pair: pd.DataFrame) -> None:
     """n22 - the dashboard's conversion funnels against the network's weekly traffic.
 
@@ -849,6 +884,8 @@ def fig_funnels(fw: pd.DataFrame, pair: pd.DataFrame) -> None:
     ax = axes[0]
     gap_marked = False
     for fn, va in FUNNEL_ORDER:
+        if FUNNEL_PHASE[fn] not in net_paper.phases(BILATERAL):
+            continue
         g = fw[(fw["funnel"] == fn) & (fw["variant"] == va)].sort_values("date")
         if not len(g):
             continue
@@ -856,7 +893,8 @@ def fig_funnels(fw: pd.DataFrame, pair: pd.DataFrame) -> None:
         # Reindex onto the complete Friday grid: the NaNs ARE the visible breaks.
         s = s.reindex(pd.date_range(s.index.min(), s.index.max(), freq="W-FRI"))
         n_gap = int(s.isna().sum())
-        lab = FUNNEL_LABEL[(fn, va)] + (txt(f" [{n_gap} wk missing]") if n_gap else "")
+        lab = (txt(FUNNEL_LABEL[(fn, va)], FUNNEL_PAPER.get((fn, va), ""))
+               + (txt(f" [{n_gap} wk missing]") if n_gap else ""))
         c = PH_COLORS[FUNNEL_PHASE[fn]]
         ax.plot(s.index, s.to_numpy(), color=c, ls=FUNNEL_LS[va], lw=1.7, alpha=0.95,
                 label=lab)
@@ -881,7 +919,7 @@ def fig_funnels(fw: pd.DataFrame, pair: pd.DataFrame) -> None:
     ax.set_title(txt("Dashboard conversion funnels, national weekly rates - the two "
                      "consents variants have different denominators and are not "
                      "comparable to each other",
-                     "(a) Dashboard conversion funnels, national weekly rates"),
+                     "(a) Consent conversion rates"),
                  fontsize=9.5)
 
     ax = axes[1]
@@ -894,13 +932,16 @@ def fig_funnels(fw: pd.DataFrame, pair: pd.DataFrame) -> None:
         net_paper.number("n22_funnels.png",
                          f"net.fig.n22.active_pairs_last.{PH_ABBR[ph].lower()}",
                          f"{g.iloc[-1]:,}")
+        if ph not in net_paper.phases(BILATERAL):
+            ax.lines[-1].remove()              # counted for the macro, not drawn
     ax.set_ylabel(txt("Active pairs / week\n(self-loops excluded)",
                       "Active pairs per week\n(distinct institutions)"))
     ax.set_xlabel("Week")
     ax.set_title(txt("Network traffic on the same axis: distinct transmitter→receiver "
                      "pairs observed per week",
                      "(b) Pairs of distinct institutions active each week"), fontsize=9.5)
-    ax.legend(fontsize=7.5, loc="upper left", framealpha=0.9)
+    if not net_paper.is_paper():               # one series in the paper: no legend
+        ax.legend(fontsize=7.5, loc="upper left", framealpha=0.9)
 
     # One-source spans: hatch, not fill, so the series underneath stay readable.
     fd, nd = set(fw["date"]), set(pair["date"])
@@ -1001,11 +1042,14 @@ def main() -> None:
         net_paper.seen(tensor, "of_org_endpoint_week")
         pair = net_paper.cut(pair, "of_pair_week")
         if fw is not None:
-            fw = net_paper.seen(fw, "net_funnel_week")
+            fw = net_paper.cut(fw, "net_funnel_week")     # 2026-12-10: ends with the sample
         fig_coverage(pt)
         fig_continuity(pt, cov)
         fig_success(succ, flags)
-        fig_semantic(sem, flags)
+        if net_paper.is_paper():
+            fig_semantic_paper(net_paper.cut(tensor, "of_org_endpoint_week"), flags)
+        else:
+            fig_semantic(sem, flags)
         if fw is not None:
             fig_funnels(fw, pair)
 
